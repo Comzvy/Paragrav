@@ -40,6 +40,8 @@ var engineUiState = {
 };
 
 var enginePollTimer = 0;
+var engineModalA11y = null;
+var engineModalEscHandler = null;
 
 function stopEngineDownloadPolling() {
   if (enginePollTimer) {
@@ -113,6 +115,14 @@ function hydrateEngineStateFromAndroidSync() {
 }
 
 function closeEngineSwitcherModal() {
+  if (engineModalA11y) {
+    try { engineModalA11y.detach(); } catch (_) {}
+    engineModalA11y = null;
+  }
+  if (engineModalEscHandler && typeof document !== 'undefined') {
+    try { document.removeEventListener('keydown', engineModalEscHandler, true); } catch (_) {}
+    engineModalEscHandler = null;
+  }
   var el = document.getElementById(ENGINE_SWITCHER_MODAL_ID);
   if (el && el.parentNode) el.parentNode.removeChild(el);
   if (!engineSwitcherState.downloading) {
@@ -976,6 +986,14 @@ function renderEnginePaneBody(pane) {
 }
 
 function renderEngineSwitcherModal() {
+  if (engineModalA11y) {
+    try { engineModalA11y.detach(); } catch (_) {}
+    engineModalA11y = null;
+  }
+  if (engineModalEscHandler && typeof document !== 'undefined') {
+    try { document.removeEventListener('keydown', engineModalEscHandler, true); } catch (_) {}
+    engineModalEscHandler = null;
+  }
   var existing = document.getElementById(ENGINE_SWITCHER_MODAL_ID);
   if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
   ensureEngineSwitcherStyles();
@@ -987,10 +1005,14 @@ function renderEngineSwitcherModal() {
   });
 
   var modal = makeEngineEl('div', 'agy-eng-modal');
+  modal.setAttribute('role', 'dialog');
+  modal.setAttribute('aria-modal', 'true');
+  modal.setAttribute('aria-label', 'Engine');
   var head = makeEngineEl('div', 'agy-eng-modal-head');
   head.appendChild(makeEngineEl('h3', 'agy-eng-modal-title', 'Engine'));
   var closeBtn = makeEngineEl('button', 'agy-eng-modal-close', '✕');
   closeBtn.type = 'button';
+  closeBtn.setAttribute('aria-label', 'Close');
   closeBtn.addEventListener('click', closeEngineSwitcherModal);
   head.appendChild(closeBtn);
   modal.appendChild(head);
@@ -998,6 +1020,17 @@ function renderEngineSwitcherModal() {
   buildEngineControlsContent(modal, {});
   backdrop.appendChild(modal);
   (document.body || document.documentElement).appendChild(backdrop);
+
+  if (typeof window !== 'undefined' && window.__agModalA11y && typeof window.__agModalA11y.attach === 'function') {
+    engineModalA11y = window.__agModalA11y.attach(backdrop, modal, closeEngineSwitcherModal, { label: 'Engine' });
+  } else {
+    engineModalEscHandler = function (ev) {
+      if (ev && (ev.key === 'Escape' || ev.keyCode === 27)) {
+        closeEngineSwitcherModal();
+      }
+    };
+    document.addEventListener('keydown', engineModalEscHandler, true);
+  }
 }
 
 function performEngineSwitch(engineId) {

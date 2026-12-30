@@ -917,8 +917,17 @@ func intFieldDefault(m map[string]any, key string, fallback int) int {
 	if !ok || v == nil {
 		return fallback
 	}
-	if n := jsonInt(v); n != 0 {
+	switch n := v.(type) {
+	case int:
 		return n
+	case int64:
+		return int(n)
+	case float64:
+		return int(n)
+	case json.Number:
+		if i, err := n.Int64(); err == nil {
+			return int(i)
+		}
 	}
 	return fallback
 }
@@ -931,8 +940,17 @@ func int64FieldDefault(m map[string]any, key string, fallback int64) int64 {
 	if !ok || v == nil {
 		return fallback
 	}
-	if n := jsonInt64(v); n != 0 {
+	switch n := v.(type) {
+	case int:
+		return int64(n)
+	case int64:
 		return n
+	case float64:
+		return int64(n)
+	case json.Number:
+		if i, err := n.Int64(); err == nil {
+			return i
+		}
 	}
 	return fallback
 }

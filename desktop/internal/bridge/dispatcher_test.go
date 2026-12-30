@@ -934,6 +934,7 @@ func (g *mockGatewayService) SaveAIConfigJSON(rawJSON string) (bool, error) {
 	var m map[string]any
 	_ = json.Unmarshal([]byte(rawJSON), &m)
 	g.cfg = m
+	g.reloaded++ // mirrors real gateway.Server.SaveAIConfigJSON hot-reload
 	return true, nil
 }
 func (g *mockGatewayService) ReloadConfig() error {

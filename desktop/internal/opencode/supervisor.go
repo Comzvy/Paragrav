@@ -161,32 +161,29 @@ func (s *Supervisor) start(ctx context.Context, resetBudget bool) error {
 		cmd.Dir = s.opts.HomeDir
 	}
 	env := os.Environ()
-	env = append(env,
-		"OPENCODE_SERVER_USERNAME=opencode",
-		"OPENCODE_SERVER_PASSWORD="+secret,
-		"NO_PROXY=127.0.0.1,localhost,::1",
-		"no_proxy=127.0.0.1,localhost,::1",
-	)
+	overrides := map[string]string{
+		"OPENCODE_SERVER_USERNAME": "opencode",
+		"OPENCODE_SERVER_PASSWORD": secret,
+		"NO_PROXY":                 "127.0.0.1,localhost,::1",
+		"no_proxy":                 "127.0.0.1,localhost,::1",
+	}
 	if s.opts.HomeDir != "" {
-		env = append(env,
-			"HOME="+s.opts.HomeDir,
-			"USERPROFILE="+s.opts.HomeDir,
-			"XDG_CONFIG_HOME="+filepath.Join(s.opts.HomeDir, ".config"),
-			"XDG_DATA_HOME="+filepath.Join(s.opts.HomeDir, ".local", "share"),
-		)
+		overrides["HOME"] = s.opts.HomeDir
+		overrides["USERPROFILE"] = s.opts.HomeDir
+		overrides["XDG_CONFIG_HOME"] = filepath.Join(s.opts.HomeDir, ".config")
+		overrides["XDG_DATA_HOME"] = filepath.Join(s.opts.HomeDir, ".local", "share")
 	}
 	if s.opts.GatewayToken != "" {
-		env = append(env, "PARAGRAV_GATEWAY_TOKEN="+s.opts.GatewayToken)
+		overrides["PARAGRAV_GATEWAY_TOKEN"] = s.opts.GatewayToken
 	}
 	if s.opts.GatewayPort > 0 && s.opts.GatewayToken != "" {
 		proxyURL := fmt.Sprintf("http://agy:%s@127.0.0.1:%d", s.opts.GatewayToken, s.opts.GatewayPort)
-		env = append(env,
-			"HTTP_PROXY="+proxyURL,
-			"http_proxy="+proxyURL,
-			"HTTPS_PROXY="+proxyURL,
-			"https_proxy="+proxyURL,
-		)
+		overrides["HTTP_PROXY"] = proxyURL
+		overrides["http_proxy"] = proxyURL
+		overrides["HTTPS_PROXY"] = proxyURL
+		overrides["https_proxy"] = proxyURL
 	}
+	env = mergeEnvCaseInsensitive(env, overrides)
 	cmd.Env = env
 	applyHiddenWindowAttr(cmd)
 	stdout, err := cmd.StdoutPipe()
@@ -253,12 +250,46 @@ func (s *Supervisor) start(ctx context.Context, resetBudget bool) error {
 	return fmt.Errorf("%s", s.lastError)
 }
 
+func mergeEnvCaseInsensitive(base []string, overrides map[string]string) []string {
+	drop := make(map[string]bool, len(overrides))
+	for k := range overrides {
+		drop[strings.ToUpper(k)] = true
+	}
+	out := make([]string, 0, len(base)+len(overrides))
+	for _, entry := range base {
+		eq := strings.IndexByte(entry, '=')
+		if eq > 0 && drop[strings.ToUpper(entry[:eq])] {
+			continue
+		}
+		out = append(out, entry)
+	}
+	for k, v := range overrides {
+		out = append(out, k+"="+v)
+	}
+	return out
+}
+
 func (s *Supervisor) drainOutput(stdout io.Reader) {
+	s.mu.RLock()
+	pw := s.password
+	gwTok := s.opts.GatewayToken
+	auth := s.authHeader
+	s.mu.RUnlock()
 	r := bufio.NewReader(stdout)
 	for {
 		line, err := r.ReadString('\n')
 		if len(line) > 0 && s.opts.Logger != nil {
-			s.opts.Logger("[opencode] %s", strings.TrimRight(line, "\r\n"))
+			clean := strings.TrimRight(line, "\r\n")
+			if pw != "" {
+				clean = strings.ReplaceAll(clean, pw, "[REDACTED]")
+			}
+			if gwTok != "" {
+				clean = strings.ReplaceAll(clean, gwTok, "[REDACTED]")
+			}
+			if auth != "" {
+				clean = strings.ReplaceAll(clean, auth, "[REDACTED]")
+			}
+			s.opts.Logger("[opencode] %s", clean)
 		}
 		if err != nil {
 			return

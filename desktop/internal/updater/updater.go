@@ -1306,6 +1306,7 @@ func ApplyStagedUpdate(currentExePath, stagedExePath, stagedWebDir string) error
 
 	// If a bundled web/ directory was shipped and an adjacent web/ exists next to the exe,
 	// swap it safely too so UI assets stay in sync with the updated executable.
+	// Roll back the executable swap if updating web/ fails so versions never skew.
 	if stagedWebDir != "" {
 		targetWeb := filepath.Join(installDir, "web")
 		if info, err := os.Stat(targetWeb); err == nil && info.IsDir() {
@@ -1314,16 +1315,19 @@ func ApplyStagedUpdate(currentExePath, stagedExePath, stagedWebDir string) error
 			_ = os.RemoveAll(newWeb)
 			if err := copyDirRecursive(stagedWebDir, newWeb); err != nil {
 				_ = os.RemoveAll(newWeb)
+				_ = os.Rename(backupExe, currentExePath)
 				return fmt.Errorf("stage updated web assets: %w", err)
 			}
 			_ = os.RemoveAll(bakWeb)
 			if rErr := os.Rename(targetWeb, bakWeb); rErr != nil {
 				_ = os.RemoveAll(newWeb)
+				_ = os.Rename(backupExe, currentExePath)
 				return fmt.Errorf("backup existing web assets: %w", rErr)
 			}
 			if rErr2 := os.Rename(newWeb, targetWeb); rErr2 != nil {
 				_ = os.Rename(bakWeb, targetWeb)
 				_ = os.RemoveAll(newWeb)
+				_ = os.Rename(backupExe, currentExePath)
 				return fmt.Errorf("install updated web assets: %w", rErr2)
 			}
 			_ = os.RemoveAll(bakWeb)

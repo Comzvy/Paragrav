@@ -284,11 +284,13 @@ function getAgyHmCss() {
     '  border-radius: 9999px;',
     '  background: color-mix(in srgb, var(--muted-foreground, #6b7280) 10%, var(--card, #ffffff));',
     '  border: 1px solid color-mix(in srgb, var(--border, rgba(128,128,128,0.2)) 70%, transparent);',
-    '  overflow: hidden;',
+    '  overflow: visible;',
     '  box-sizing: border-box;',
     '}',
     '.agy-hm-search-box:focus-within {',
-    '  border-color: color-mix(in srgb, var(--foreground, #111827) 24%, var(--border, rgba(128,128,128,0.22)));',
+    '  border-color: var(--primary, #2563eb);',
+    '  outline: 2px solid color-mix(in srgb, var(--primary, #2563eb) 72%, transparent);',
+    '  outline-offset: 2px;',
     '  background: var(--card, #ffffff);',
     '}',
     '.agy-hm-search-ico {',
@@ -328,6 +330,7 @@ function getAgyHmCss() {
     '}',
     '.agy-hm-search-clear {',
     '  appearance: none;',
+    '  position: relative;',
     '  border: 0;',
     '  background: transparent;',
     '  color: var(--muted-foreground, #6b7280);',
@@ -340,6 +343,13 @@ function getAgyHmCss() {
     '  cursor: pointer;',
     '  padding: 0;',
     '  flex: 0 0 24px;',
+    '}',
+    '@media (pointer: coarse) {',
+    '  .agy-hm-search-clear::after {',
+    '    content: "";',
+    '    position: absolute;',
+    '    inset: -10px;',
+    '  }',
     '}',
     /* Recent chips */
     '.agy-hm-recent-sec {',
@@ -3010,9 +3020,38 @@ function installHybridModeSheet(doc) {
     };
   }
 
-  if (typeof MutationObserver === 'function') {
-    agyHmState.observer = new MutationObserver(function () {
+  var scheduler = (typeof window !== 'undefined') ? window.__agDomScheduler : null;
+  if (scheduler && typeof scheduler.subscribe === 'function') {
+    scheduler.subscribe('hybrid_mode_sheet', function () {
       scheduleHmSync(targetDoc);
+    }, {
+      debounceMs: 60,
+      maxWaitMs: 240,
+      contexts: ['model-picker'],
+      runOnStart: false
+    });
+  } else if (typeof MutationObserver === 'function') {
+    agyHmState.observer = new MutationObserver(function (records) {
+      var relevant = false;
+      for (var i = 0; i < records.length; i++) {
+        var rec = records[i];
+        var lists = [rec.addedNodes, rec.removedNodes];
+        for (var l = 0; l < lists.length && !relevant; l++) {
+          var nodes = lists[l];
+          if (!nodes) continue;
+          for (var j = 0; j < nodes.length; j++) {
+            var n = nodes[j];
+            if (!n || n.nodeType !== 1) continue;
+            if ((typeof n.matches === 'function' && n.matches(AGY_HM_PANEL_SEL)) ||
+                (typeof n.querySelector === 'function' && n.querySelector(AGY_HM_PANEL_SEL))) {
+              relevant = true;
+              break;
+            }
+          }
+        }
+        if (relevant) break;
+      }
+      if (relevant) scheduleHmSync(targetDoc);
     });
     agyHmState.observer.observe(targetDoc.documentElement, {
       childList: true,

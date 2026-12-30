@@ -12,7 +12,11 @@ var FIRST_RUN_TURBO_CARD_ID = 'agy-first-run-turbo-card';
 var TURBO_NOTICE_STORAGE_KEY = 'paragrav.turboNotice.v1';
 var firstRunInstalled = false;
 var firstRunKeyWatchTimer = 0;
+var firstRunKeyWatchAttempts = 0;
+var firstRunKeyWatchStartedAt = 0;
 var firstRunPendingSend = false;
+var FIRST_RUN_KEY_WATCH_MAX_ATTEMPTS = 20;
+var FIRST_RUN_KEY_WATCH_MAX_MS = 60000;
 
 function firstRunIsIndonesian() {
   try {
@@ -125,7 +129,7 @@ function firstRunEnsureStyles() {
   style.textContent = [
     '#' + FIRST_RUN_KEY_CARD_ID + ',#' + FIRST_RUN_TURBO_CARD_ID + '{',
     '  position:fixed;left:50%;bottom:calc(88px + var(--agy-safe-bottom, env(safe-area-inset-bottom, 0px)));',
-    '  transform:translateX(-50%);z-index:100050;width:min(420px, calc(100vw - 24px));',
+    '  transform:translateX(-50%);z-index:var(--agy-z-critical, 100050);width:min(420px, calc(100vw - 24px));',
     '  box-sizing:border-box;padding:16px;border-radius:20px;',
     '  background:var(--card, #ffffff);color:var(--foreground, #111111);',
     '  border:1px solid var(--border, rgba(15,23,42,0.12));',
@@ -239,21 +243,52 @@ function firstRunShowKeyCard() {
   firstRunWatchForKey();
 }
 
+function firstRunStopKeyWatch() {
+  if (firstRunKeyWatchTimer) {
+    clearTimeout(firstRunKeyWatchTimer);
+    firstRunKeyWatchTimer = 0;
+  }
+  firstRunKeyWatchAttempts = 0;
+  firstRunKeyWatchStartedAt = 0;
+}
+
 function firstRunHideKeyCardIfReady() {
   if (firstRunChatNeedsApiKey()) return false;
   firstRunRemoveCard(FIRST_RUN_KEY_CARD_ID);
-  if (firstRunKeyWatchTimer) {
-    clearInterval(firstRunKeyWatchTimer);
-    firstRunKeyWatchTimer = 0;
-  }
+  firstRunStopKeyWatch();
   return true;
 }
 
 function firstRunWatchForKey() {
   if (firstRunKeyWatchTimer) return;
-  firstRunKeyWatchTimer = setInterval(function () {
-    firstRunHideKeyCardIfReady();
-  }, 400);
+  firstRunKeyWatchAttempts = 0;
+  firstRunKeyWatchStartedAt = Date.now();
+
+  function scheduleNext() {
+    if (firstRunKeyWatchAttempts >= FIRST_RUN_KEY_WATCH_MAX_ATTEMPTS ||
+        (Date.now() - firstRunKeyWatchStartedAt) >= FIRST_RUN_KEY_WATCH_MAX_MS) {
+      firstRunStopKeyWatch();
+      return;
+    }
+    var delayMs = Math.min(5000, 400 * Math.pow(1.6, firstRunKeyWatchAttempts));
+    firstRunKeyWatchAttempts++;
+    firstRunKeyWatchTimer = setTimeout(function () {
+      firstRunKeyWatchTimer = 0;
+      if (typeof document !== 'undefined' && document.hidden) {
+        scheduleNext();
+        return;
+      }
+      if (!document.getElementById(FIRST_RUN_KEY_CARD_ID)) {
+        firstRunStopKeyWatch();
+        return;
+      }
+      if (!firstRunHideKeyCardIfReady()) {
+        scheduleNext();
+      }
+    }, delayMs);
+  }
+
+  scheduleNext();
 }
 
 function firstRunOpenPermissions() {
@@ -406,6 +441,13 @@ function installFirstRunUx() {
 
     window.addEventListener('agy:ai-config-changed', function () {
       firstRunHideKeyCardIfReady();
+    });
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden && document.getElementById(FIRST_RUN_KEY_CARD_ID)) {
+        if (!firstRunHideKeyCardIfReady()) {
+          firstRunWatchForKey();
+        }
+      }
     });
 
     var scheduler = window.__agDomScheduler;

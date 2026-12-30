@@ -612,7 +612,7 @@ function getGeminiSheetsCss() {
     '  height: 100%;',
     '  max-height: 100%;',
     '  overflow: hidden;',
-    '  z-index: 100005;',
+    '  z-index: var(--agy-z-submodal, 100005);',
     '  background-color: var(--scrim, rgba(0, 0, 0, 0.21));',
     '  display: flex;',
     '  align-items: flex-end;',

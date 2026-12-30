@@ -2,7 +2,7 @@
  * Paragrav Desktop synchronous bridge shim (`window.Android`, `window.AndroidBridge`,
  * `window.Paragrav`, `window.dialog`) and SSE native-to-JS event receiver.
  *
- * Injected in <head> BEFORE `theme-bootstrap.js` so all 86 `@JavascriptInterface`
+ * Injected in <head> BEFORE `theme-bootstrap.js` so all 132 bridge
  * methods work synchronously with exact Android return types over same-origin
  * loopback HTTP (`POST /__paragrav_bridge/<method>`).
  */
@@ -18,7 +18,7 @@
   var UNAUTHORIZED_JSON = '{"ok":false,"error":"Unauthorized bridge call"}';
   var UNAUTHORIZED_SWITCH_JSON = '{"ok":false,"switched":false,"error":"Unauthorized bridge call"}';
 
-  // Exact 86-method AndroidBridge.kt contract:
+  // Exact 132-method Paragrav Desktop bridge contract:
   //   kind: 'void' | 'bool' | 'string' | 'json'
   //   noToken: true for the 5 no-token getters/helpers
   //   fallback: default value returned if transport/network fails
@@ -177,6 +177,8 @@
     cancelAgentNotificationsForConversation: { kind: 'void' },
     isAppInForeground: { kind: 'bool', fallback: true },
     saveBlob: { kind: 'void' },
+    getClientStorageItems: { kind: 'json', fallback: '{}', unauth: '{}' },
+    updateClientStorageItems: { kind: 'bool', fallback: false },
 
     // --- Windows 11 Desktop Chrome, Zoom, Fullscreen, DevTools & Prefs (11) ---
     desktopStartDrag: { kind: 'void' },
@@ -197,10 +199,18 @@
     desktopRotateRemoteHostToken: { kind: 'json', fallback: UNAUTHORIZED_JSON, unauth: UNAUTHORIZED_JSON },
 
     // --- Windows Desktop Native Notification RPC (1) ---
-    desktopShowNotification: { kind: 'bool', fallback: false }
+    desktopShowNotification: { kind: 'bool', fallback: false },
+
+    // --- Dual-Engine OpenCode Switcher (6) ---
+    getEngineStatus: { kind: 'json', fallback: UNAUTHORIZED_JSON, unauth: UNAUTHORIZED_JSON },
+    switchEngine: { kind: 'bool', fallback: false },
+    installOpenCodeBinary: { kind: 'bool', fallback: false },
+    cancelOpenCodeInstall: { kind: 'bool', fallback: false },
+    importOpenCodeBinary: { kind: 'bool', fallback: false },
+    syncOpenCodeConfig: { kind: 'bool', fallback: false }
   };
 
-  // Canonical allowlist of 18 native->JS callbacks expected by web/src/** + Windows desktop chrome.
+  // Canonical allowlist of 24 native->JS callbacks expected by web/src/** + Windows desktop chrome.
   var ALLOWED_CALLBACKS = {
     __onDirectoryPicked: true,
     __agOnSystemThemeChanged: true,

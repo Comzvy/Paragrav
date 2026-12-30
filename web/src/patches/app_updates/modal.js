@@ -8,6 +8,7 @@ var appUpdateLiveState = null;
 var appUpdateModalOpen = false;
 var appUpdateAutoShownVersion = '';
 var appUpdateModalKeyHandler = null;
+var appUpdateModalA11y = null;
 var appUpdateLastRenderedNotesKey = '';
 
 function createUpdateIconSvg() {
@@ -218,6 +219,10 @@ function invokeUpdateAction(actionName) {
 function closeAppUpdateModal() {
   appUpdateModalOpen = false;
   appUpdateLastRenderedNotesKey = '';
+  if (appUpdateModalA11y) {
+    try { appUpdateModalA11y.detach(); } catch (_) {}
+    appUpdateModalA11y = null;
+  }
   if (appUpdateModalKeyHandler && typeof document !== 'undefined') {
     try {
       document.removeEventListener('keydown', appUpdateModalKeyHandler);
@@ -269,7 +274,14 @@ function openAppUpdateModal(stateOverride) {
   ensureAppUpdatesStyles();
   appUpdateModalOpen = true;
   renderAppUpdateModal(st);
-  if (!appUpdateModalKeyHandler) {
+  if (typeof window !== 'undefined' && window.__agModalA11y && typeof window.__agModalA11y.attach === 'function') {
+    var updBackdrop = document.getElementById(APP_UPDATES_MODAL_BACKDROP_ID);
+    var updModal = updBackdrop ? updBackdrop.querySelector('.agy-upd-modal') : null;
+    if (appUpdateModalA11y) {
+      try { appUpdateModalA11y.detach(); } catch (_) {}
+    }
+    appUpdateModalA11y = window.__agModalA11y.attach(updBackdrop, updModal || updBackdrop, closeAppUpdateModal, { label: 'Software Update' });
+  } else if (!appUpdateModalKeyHandler) {
     appUpdateModalKeyHandler = function (ev) {
       if (ev && ev.key === 'Escape') {
         closeAppUpdateModal();
@@ -314,6 +326,9 @@ function renderAppUpdateModal(st) {
   if (!modal) {
     modal = document.createElement('div');
     modal.className = 'agy-upd-modal';
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+    modal.setAttribute('aria-label', 'Software Update');
     modal.setAttribute('data-testid', 'app-update-modal');
     modal.addEventListener('click', function (ev) {
       ev.stopPropagation();

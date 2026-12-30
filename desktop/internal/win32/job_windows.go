@@ -1,21 +1,26 @@
 //go:build windows
 
-package core
+package win32
 
 import (
 	"fmt"
 	"os/exec"
+	"sync"
 	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
 
-type processJob struct {
+// ProcessJob owns a Windows Job Object configured with KILL_ON_JOB_CLOSE so
+// spawned child processes never leak after the parent exits or closes the job.
+type ProcessJob struct {
+	mu     sync.Mutex
 	handle windows.Handle
 }
 
-func applyHiddenWindowAttr(cmd *exec.Cmd) {
+// ApplyHiddenWindowAttr configures cmd to run without spawning a console window.
+func ApplyHiddenWindowAttr(cmd *exec.Cmd) {
 	if cmd == nil {
 		return
 	}
@@ -25,7 +30,8 @@ func applyHiddenWindowAttr(cmd *exec.Cmd) {
 	}
 }
 
-func createKillOnCloseJob() (*processJob, error) {
+// CreateKillOnCloseJob creates a ProcessJob with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE.
+func CreateKillOnCloseJob() (*ProcessJob, error) {
 	job, err := windows.CreateJobObject(nil, nil)
 	if err != nil {
 		return nil, fmt.Errorf("CreateJobObject: %w", err)
@@ -42,11 +48,18 @@ func createKillOnCloseJob() (*processJob, error) {
 		_ = windows.CloseHandle(job)
 		return nil, fmt.Errorf("SetInformationJobObject: %w", err)
 	}
-	return &processJob{handle: job}, nil
+	return &ProcessJob{handle: job}, nil
 }
 
-func (j *processJob) AssignPID(pid int) error {
-	if j == nil || j.handle == 0 || pid <= 0 {
+// AssignPID binds a running process ID to this job object.
+func (j *ProcessJob) AssignPID(pid int) error {
+	if j == nil || pid <= 0 {
+		return nil
+	}
+	j.mu.Lock()
+	h := j.handle
+	j.mu.Unlock()
+	if h == 0 {
 		return nil
 	}
 	procHandle, err := windows.OpenProcess(
@@ -59,17 +72,23 @@ func (j *processJob) AssignPID(pid int) error {
 	}
 	defer windows.CloseHandle(procHandle)
 
-	if err := windows.AssignProcessToJobObject(j.handle, procHandle); err != nil {
+	if err := windows.AssignProcessToJobObject(h, procHandle); err != nil {
 		return fmt.Errorf("AssignProcessToJobObject(%d): %w", pid, err)
 	}
 	return nil
 }
 
-func (j *processJob) Close() error {
-	if j == nil || j.handle == 0 {
+// Close releases the underlying job handle (terminating assigned processes).
+func (j *ProcessJob) Close() error {
+	if j == nil {
 		return nil
 	}
+	j.mu.Lock()
 	h := j.handle
 	j.handle = 0
+	j.mu.Unlock()
+	if h == 0 {
+		return nil
+	}
 	return windows.CloseHandle(h)
 }

@@ -5,19 +5,22 @@ import android.content.Context
 import android.content.res.Configuration
 import com.paragrav.ui.MainActivity
 import com.paragrav.util.MainThreadPost
+import java.lang.ref.WeakReference
 
 /** Owns the persisted theme mode and resolved current context. */
 class ThemeController(context: Context) {
 
     private val appContext: Context = context.applicationContext ?: context
     @Volatile
-    private var currentContext: Context? = context
+    private var currentContextRef: WeakReference<Context>? = WeakReference(context)
     @Volatile
     private var mode: Int = ThemePrefs.load(appContext)
 
+    private fun currentContext(): Context? = currentContextRef?.get()
+
     fun updateContext(context: Context?) {
         if (context != null) {
-            currentContext = context
+            currentContextRef = WeakReference(context)
         }
     }
 
@@ -52,7 +55,7 @@ class ThemeController(context: Context) {
         if (!MainActivity.isForegroundActive() && MainActivity.canSyncLauncherIconInBackground(appContext)) {
             LauncherIconSwitcher.applyPendingOrSync(appContext, launcherVariant)
         }
-        val activity = currentContext as? Activity
+        val activity = currentContext() as? Activity
         if (activity != null && !activity.isFinishing && !activity.isDestroyed) {
             MainThreadPost.post {
                 if (!activity.isFinishing && !activity.isDestroyed) {
@@ -114,7 +117,7 @@ class ThemeController(context: Context) {
         if (!MainActivity.isForegroundActive() && MainActivity.canSyncLauncherIconInBackground(appContext)) {
             LauncherIconSwitcher.applyPendingOrSync(appContext, launcherVariant)
         }
-        val activity = currentContext as? Activity
+        val activity = currentContext() as? Activity
         if (activity != null && !activity.isFinishing && !activity.isDestroyed) {
             MainThreadPost.post {
                 if (!activity.isFinishing && !activity.isDestroyed) {
@@ -131,7 +134,7 @@ class ThemeController(context: Context) {
     }
 
     /** Raw OS dark-mode state (ignores the persisted in-app mode). */
-    fun isSystemDark(): Boolean = ThemeResolver.isSystemDark(currentContext ?: appContext)
+    fun isSystemDark(): Boolean = ThemeResolver.isSystemDark(currentContext() ?: appContext)
 
     /** Raw OS theme as a "light"/"dark" string. */
     fun getSystemTheme(): String = if (isSystemDark()) ThemeColors.THEME_DARK else ThemeColors.THEME_LIGHT
@@ -139,10 +142,10 @@ class ThemeController(context: Context) {
     /** Effective theme as a "light"/"dark" string (system mode is resolved). */
     fun getTheme(): String = if (isDark()) ThemeColors.THEME_DARK else ThemeColors.THEME_LIGHT
 
-    fun isDark(): Boolean = isDark(currentContext ?: appContext)
+    fun isDark(): Boolean = isDark(currentContext() ?: appContext)
 
     fun isDark(context: Context?): Boolean =
-        ThemeResolver.isDark(mode, context ?: currentContext ?: appContext)
+        ThemeResolver.isDark(mode, context ?: currentContext() ?: appContext)
 
     fun getBackgroundColor(): Int = if (isDark()) ThemeColors.COLOR_DARK else ThemeColors.COLOR_LIGHT
 
@@ -156,7 +159,7 @@ class ThemeController(context: Context) {
         val ambient = AmbientThemePrefs.load(appContext)
         return resolveLauncherDark(
             mode = mode,
-            systemDark = ThemeResolver.isSystemDark(config, currentContext ?: appContext),
+            systemDark = ThemeResolver.isSystemDark(config, currentContext() ?: appContext),
             ambientEnabled = ambient.enabled,
             ambientDark = ambient.isDarkSurface,
         )
@@ -166,7 +169,7 @@ class ThemeController(context: Context) {
         val ambient = AmbientThemePrefs.load(appContext)
         val dark = resolveLauncherDark(
             mode = mode,
-            systemDark = ThemeResolver.isSystemDark(config, currentContext ?: appContext),
+            systemDark = ThemeResolver.isSystemDark(config, currentContext() ?: appContext),
             ambientEnabled = ambient.enabled,
             ambientDark = ambient.isDarkSurface,
         )
@@ -179,7 +182,7 @@ class ThemeController(context: Context) {
     }
 
     fun applyLauncherIcon() {
-        LauncherIconSwitcher.apply(currentContext ?: appContext, resolveLauncherVariant())
+        LauncherIconSwitcher.apply(currentContext() ?: appContext, resolveLauncherVariant())
     }
 
     companion object {

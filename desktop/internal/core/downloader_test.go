@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha512"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -175,4 +176,48 @@ func TestDownloaderSHA512MismatchFailsClosed(t *testing.T) {
 		time.Sleep(15 * time.Millisecond)
 	}
 	t.Fatalf("timed out waiting for SHA-512 mismatch error")
+}
+
+func TestDownloaderEmptySHA512AndBadURLFailClosed(t *testing.T) {
+	payload := []byte("unsigned-bytes")
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/manifest/latest-x64-win.yml":
+			fmt.Fprintf(w, "version: 2.42.0\nfiles:\n  - url: %s/installer/Antigravity-x64.exe\n    size: %d\n", srv.URL, len(payload))
+		case "/installer/Antigravity-x64.exe":
+			_, _ = w.Write(payload)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	dl := NewDownloader(DownloaderOptions{
+		TargetDir:      t.TempDir(),
+		ManifestURL:    srv.URL + "/manifest/latest-x64-win.yml",
+		AllowTestHosts: true,
+		ExtractFn: func(ctx context.Context, installerPath, dstDir string) (string, error) {
+			return "", errors.New("must not extract without SHA-512")
+		},
+	})
+	dl.Start()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		st := dl.Status()
+		if !st.Running && st.State != "idle" {
+			if st.State != "error" || !strings.Contains(st.LastError, "missing required SHA-512") {
+				t.Fatalf("expected missing SHA-512 error, got %+v", st)
+			}
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	if isAllowedCoreURL("https://user:pass@storage.googleapis.com/antigravity-public/antigravity-hub/a.exe", false) {
+		t.Fatal("must reject URL with userinfo")
+	}
+	if isAllowedCoreURL("https://storage.googleapis.com/antigravity-public/antigravity-hub/../secret", false) {
+		t.Fatal("must reject URL with .. traversal")
+	}
 }

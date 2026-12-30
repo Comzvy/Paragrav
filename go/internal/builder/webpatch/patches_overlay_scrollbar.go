@@ -28,8 +28,8 @@ var (
 		`([A-Za-z0-9_$]+)&&\(document\.removeEventListener\("scroll",([A-Za-z0-9_$]+),\{capture:!0\}\),window\.removeEventListener\("resize",([A-Za-z0-9_$]+)\)\);`,
 		false,
 	)
-	reOverlayObsTarget = regexp.MustCompile(`(?:resize|scroll).*?,\s*([A-Za-z0-9_$]+)\.addEventListener\("scroll"`)
-	reOverlayObsCurr   = MustCompileBackref(`var\s+([A-Za-z0-9_$]+)=[A-Za-z0-9_$]+\.current;if\(\1\)\{`, false)
+	reOverlayScrollListener = regexp.MustCompile(`([A-Za-z0-9_$]+)\.addEventListener\("scroll"`)
+	reOverlayObsCurr        = MustCompileBackref(`var\s+([A-Za-z0-9_$]+)=[A-Za-z0-9_$]+\.current;if\(\1\)\{`, false)
 
 	reVerifyOverlaySV      = regexp.MustCompile(`function\s+[A-Za-z0-9_$]+\([A-Za-z0-9_$]+\)\{if\(![A-Za-z0-9_$]+\.isConnected\|\|_agIsDrawerDragActive\(\)\)return!0;`)
 	reVerifyOverlayClip    = regexp.MustCompile(`var _agC=_agApplyOverlayTrackClip\(_agEl,[A-Za-z0-9_$]+,[A-Za-z0-9_$]+,[A-Za-z0-9_$]+,[A-Za-z0-9_$]+,[A-Za-z0-9_$]+\);`)
@@ -167,7 +167,6 @@ func PatchOverlayScrollbarClipping(content string) (string, bool) {
 		trEl, trEl, trEl,
 	)
 	// Argument order fix: _agApplyOverlayTrackClip(el, tr, l, t, len, h) -> (tgtEl, trEl, tgtEl, topVar, rectVar, isHoriz)
-	_ = reOverlayObsTarget
 
 	addVis := submatchGroup(content, addIdx, 1)
 	addResizeCb := submatchGroup(content, addIdx, 3)
@@ -176,7 +175,7 @@ func PatchOverlayScrollbarClipping(content string) (string, bool) {
 	obsWinStart := maxInt(0, addIdx[0]-260)
 	if m := reOverlayObsCurr.FindStringSubmatch(content[obsWinStart:addIdx[0]]); m != nil {
 		obsTarget = m[1]
-	} else if m := regexp.MustCompile(`([A-Za-z0-9_$]+)\.addEventListener\("scroll"`).FindStringSubmatch(content[obsWinStart:addIdx[0]]); m != nil {
+	} else if m := reOverlayScrollListener.FindStringSubmatch(content[obsWinStart:addIdx[0]]); m != nil {
 		obsTarget = m[1]
 	}
 	addListenersRepl := fmt.Sprintf(`var _agObsClip=%s?_agObserveFloatingClip(%s,%s):null;`, addVis, obsTarget, addResizeCb) + content[addIdx[0]:addIdx[1]]

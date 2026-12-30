@@ -6,6 +6,7 @@ import android.util.Log
 import com.paragrav.BuildConfig
 import com.paragrav.ai.AiModelManager
 import com.paragrav.ai.local.LocalLlmManager
+import com.paragrav.ai.local.LocalModelStore
 import com.paragrav.core.CoreEnvironment
 import com.paragrav.core.CoreLauncher
 import com.paragrav.runtime.CoreInstallRecovery
@@ -457,7 +458,7 @@ class OpenCodeSupervisor(
         fun syncConfigForContext(context: Context): Boolean {
             val ctx = context.applicationContext ?: context
             val gwPort = AiModelManager.resolveGatewayPort(ctx)
-            val localPort = 45272
+            val localPort = LocalLlmManager.getActivePort().takeIf { it > 0 } ?: LocalModelStore.DEFAULT_PORT
             val byokModels = try {
                 OpenCodeConfigSync.extractByokModelsFromConfig(AiModelManager.getConfig(ctx))
             } catch (_: Throwable) {

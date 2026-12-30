@@ -444,9 +444,25 @@ function openFullscreenQrScanner(callbacks) {
   });
 }
 
+var activeRemoteModalA11y = null;
+var activeRemoteEscFallback = null;
+var activePairModalA11y = null;
+
 function closeRemoteModal() {
   var el = document.querySelector('.agy-remote-backdrop');
   var hadScanner = closeFullscreenQrScanner();
+  if (activeRemoteModalA11y) {
+    try { activeRemoteModalA11y.detach(); } catch (_) {}
+    activeRemoteModalA11y = null;
+  }
+  if (activeRemoteEscFallback && typeof document !== 'undefined') {
+    try { document.removeEventListener('keydown', activeRemoteEscFallback, true); } catch (_) {}
+    activeRemoteEscFallback = null;
+  }
+  if (activePairModalA11y) {
+    try { activePairModalA11y.detach(); } catch (_) {}
+    activePairModalA11y = null;
+  }
   if (!el && !activeRemoteSwipeCtrl && !hadScanner) {
     return false;
   }
@@ -611,6 +627,9 @@ function mountRemoteUi(autoStartScanner, opts) {
 
     modal = document.createElement('div');
     modal.className = 'agy-remote-modal';
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+    modal.setAttribute('aria-label', 'Remote Desktop');
 
     var handle = document.createElement('div');
     handle.className = 'agy-sheet-handle';
@@ -632,6 +651,21 @@ function mountRemoteUi(autoStartScanner, opts) {
     modal.appendChild(body);
     backdrop.appendChild(modal);
     document.body.appendChild(backdrop);
+
+    if (typeof window !== 'undefined' && window.__agModalA11y && typeof window.__agModalA11y.attach === 'function') {
+      activeRemoteModalA11y = window.__agModalA11y.attach(backdrop, modal, function () {
+        if (activeRemoteSwipeCtrl) activeRemoteSwipeCtrl.dismissAnimated();
+        else closeRemoteModal();
+      }, { label: 'Remote Desktop' });
+    } else {
+      activeRemoteEscFallback = function (ev) {
+        if (ev && (ev.key === 'Escape' || ev.keyCode === 27) && !ev.isComposing && !activePairSheet) {
+          if (activeRemoteSwipeCtrl) activeRemoteSwipeCtrl.dismissAnimated();
+          else closeRemoteModal();
+        }
+      };
+      document.addEventListener('keydown', activeRemoteEscFallback, true);
+    }
 
     if (typeof window.__agAttachSwipeDismiss === 'function') {
       activeRemoteSwipeCtrl = window.__agAttachSwipeDismiss(backdrop, modal, closeRemoteModal, {
@@ -783,6 +817,10 @@ function mountRemoteUi(autoStartScanner, opts) {
   window.__agOnRemoteModalWorkspaceRefresh = onWorkspaceRefreshHandler;
 
   function closePairSheet() {
+    if (activePairModalA11y) {
+      try { activePairModalA11y.detach(); } catch (_) {}
+      activePairModalA11y = null;
+    }
     if (activePairSwipeCtrl) {
       try { activePairSwipeCtrl.destroy(); } catch (_) {}
       activePairSwipeCtrl = null;
@@ -798,7 +836,7 @@ function mountRemoteUi(autoStartScanner, opts) {
     var pairBackdrop = document.createElement('div');
     pairBackdrop.className = 'agy-remote-backdrop agy-remote-pair-backdrop';
     pairBackdrop.setAttribute('data-testid', 'agy-remote-pair-sheet');
-    pairBackdrop.style.zIndex = '100010';
+    pairBackdrop.style.zIndex = 'var(--agy-z-submodal, 100005)';
     pairBackdrop.addEventListener('click', function (ev) {
       if (ev.target === pairBackdrop) {
         closePairSheet();
@@ -808,6 +846,7 @@ function mountRemoteUi(autoStartScanner, opts) {
     var pairModal = document.createElement('div');
     pairModal.className = 'agy-remote-modal agy-remote-modal-dialog';
     pairModal.setAttribute('role', 'dialog');
+    pairModal.setAttribute('aria-modal', 'true');
     pairModal.setAttribute('aria-label', 'Pair New Desktop');
 
     var handle = document.createElement('div');
@@ -934,6 +973,10 @@ function mountRemoteUi(autoStartScanner, opts) {
     pairBackdrop.appendChild(pairModal);
     document.body.appendChild(pairBackdrop);
     activePairSheet = pairBackdrop;
+
+    if (typeof window !== 'undefined' && window.__agModalA11y && typeof window.__agModalA11y.attach === 'function') {
+      activePairModalA11y = window.__agModalA11y.attach(pairBackdrop, pairModal, closePairSheet, { label: 'Pair New Desktop' });
+    }
 
     if (typeof window.__agAttachSwipeDismiss === 'function') {
       activePairSwipeCtrl = window.__agAttachSwipeDismiss(pairBackdrop, pairModal, closePairSheet, {

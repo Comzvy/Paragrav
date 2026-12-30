@@ -12,7 +12,7 @@ import com.paragrav.util.CoreUrl
 /**
  * Builds and configures the single WebView that hosts *our* patched UI
  * (`assets/web/index.html`). The HTML is injected inline but based at the core's
- * https origin. The native object is exposed as `Android`.
+ * loopback HTTP origin. The native object is exposed as `Android`.
  */
 class WebViewHost @JvmOverloads constructor(
     private val context: Context,
@@ -125,8 +125,11 @@ class WebViewHost @JvmOverloads constructor(
         ) {
             val proxyPort = com.paragrav.engine.opencode.EngineManager.getProxyPort()
             if (proxyPort > 0) {
+                val startUrl = com.paragrav.engine.opencode.EngineManager.getProxyStartUrl()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: "http://127.0.0.1:$proxyPort/"
                 webView.stopLoading()
-                webView.loadUrl("http://127.0.0.1:$proxyPort/")
+                webView.loadUrl(startUrl)
                 return
             }
         }

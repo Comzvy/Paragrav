@@ -83,11 +83,35 @@ Function .onInit
     MessageBox MB_OK|MB_ICONSTOP "${APP_NAME} requires 64-bit Windows (x64)."
     Abort
   ${EndIf}
+  nsExec::ExecToStack 'tasklist /FI "IMAGENAME eq ${APP_EXE}" /NH'
+  Pop $0
+  Pop $1
+  ${If} $0 == 0
+    ${If} $1 != ""
+      StrCpy $2 $1 5
+      ${If} $2 != "INFO:"
+        MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION "${APP_NAME} (${APP_EXE}) appears to be running.$\r$\nPlease close it before continuing, or click OK to proceed anyway." IDOK +2
+        Abort
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
 FunctionEnd
 
 Function un.onInit
   SetRegView 64
   SetShellVarContext all
+  nsExec::ExecToStack 'tasklist /FI "IMAGENAME eq ${APP_EXE}" /NH'
+  Pop $0
+  Pop $1
+  ${If} $0 == 0
+    ${If} $1 != ""
+      StrCpy $2 $1 5
+      ${If} $2 != "INFO:"
+        MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION "${APP_NAME} (${APP_EXE}) appears to be running.$\r$\nPlease close it before uninstalling, or click OK to proceed anyway." IDOK +2
+        Abort
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
 FunctionEnd
 
 Section "Paragrav Desktop (required)" SecMain
@@ -143,14 +167,17 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\${APP_NAME}\Uninstall ${APP_NAME}.lnk"
   RMDir "$SMPROGRAMS\${APP_NAME}"
 
-  ; Remove installed program files
+  ; Remove installed program files and updater staging leftovers
   Delete "$INSTDIR\${APP_EXE}"
   Delete "$INSTDIR\${APP_EXE}.bak"
+  Delete "$INSTDIR\.${APP_EXE}.new"
   Delete "$INSTDIR\paragrav.ico"
   Delete "$INSTDIR\LICENSE"
   Delete "$INSTDIR\NOTICE"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir /r "$INSTDIR\web"
+  RMDir /r "$INSTDIR\.web.new"
+  RMDir /r "$INSTDIR\.web.bak"
   RMDir "$INSTDIR"
 
   ; Remove registry entries

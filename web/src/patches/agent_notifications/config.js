@@ -15,6 +15,9 @@ var PERMISSION_TIMEOUT_MS = 60000;
 
 function getBridgeToken() {
   try {
+    if (window.__agBridge && typeof window.__agBridge.getToken === 'function') {
+      return window.__agBridge.getToken();
+    }
     return typeof window.__AG_NATIVE_BRIDGE_TOKEN__ === 'string'
       ? window.__AG_NATIVE_BRIDGE_TOKEN__
       : '';

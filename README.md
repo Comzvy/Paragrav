@@ -59,7 +59,7 @@ Signer: `CN=Paragrav Release, O=Comzvy, C=ID` · RSA-4096 SHA-256: `08:06:EC:BC:
 <a id="key-features"></a><a id="platforms"></a><a id="ui-ux--themes"></a>
 ## What You Can Do
 
-- **Use Your Own AI Keys (No Account Needed):** Start immediately with **Without Account** across **10 popular AI providers** (Gemini, OpenRouter, OpenAI, Claude, DeepSeek, Groq, Grok, Mistral, Ollama, or custom). Add backup providers for automatic fallback and protect your saved keys with a password.
+- **Use Your Own AI Keys (No Account Needed):** Start immediately with **Without Account** across **12 popular AI providers** (Gemini, OpenRouter, OpenAI, Claude, Custom Anthropic, DeepSeek, Groq, Grok, Mistral, CommandCode, OpenCode, or Custom/Ollama). Add backup providers for automatic fallback and protect your saved keys with a password.
 - **Private Offline AI:** Download and run AI models directly on your phone or PC with no internet required — detects your phone's AI chip/GPU or your PC's graphics card automatically, and frees memory when idle.
 - **Multiple Google Accounts:** Save more than one Google account, see remaining usage quota for each, and switch instantly without restarting.
 - **Plugins, Skills & Add-ons:** Browse and manage extra tools, skills, and integrations from one clean built-in catalogue.

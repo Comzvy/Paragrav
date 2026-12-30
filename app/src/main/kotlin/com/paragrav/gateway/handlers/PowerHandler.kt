@@ -170,6 +170,8 @@ class PowerHandler {
         }
         val serviceHolder = CoreServerService.getWakeLockHolder()
         if (serviceHolder != null) {
+            fallbackHolder?.shutdown()
+            fallbackHolder = null
             return serviceHolder
         }
         var fb = fallbackHolder

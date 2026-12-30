@@ -802,14 +802,22 @@ object CoreUpdateManager {
                     setRequestProperty(k, v)
                 }
             }
-            val code = conn.responseCode
+            val code = try {
+                conn.responseCode
+            } catch (t: Throwable) {
+                conn.disconnect()
+                throw t
+            }
             if (code == HttpURLConnection.HTTP_MOVED_PERM ||
                 code == HttpURLConnection.HTTP_MOVED_TEMP ||
                 code == HttpURLConnection.HTTP_SEE_OTHER ||
                 code == 307 || code == 308
             ) {
-                val loc = conn.getHeaderField("Location")
-                conn.disconnect()
+                val loc = try {
+                    conn.getHeaderField("Location")
+                } finally {
+                    conn.disconnect()
+                }
                 if (loc.isNullOrBlank()) throw IOException("Redirect without Location header")
                 if (++redirects > MAX_REDIRECTS) throw IOException("Too many redirects")
                 current = URI(current).resolve(loc).toString()

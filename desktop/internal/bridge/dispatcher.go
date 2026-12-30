@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -24,6 +23,7 @@ import (
 	"agy/pkg/byok"
 	"paragrav-desktop/internal/config"
 	"paragrav-desktop/internal/contracts"
+	"paragrav-desktop/internal/win32"
 )
 
 const (
@@ -96,8 +96,8 @@ type Options struct {
 }
 
 // Dispatcher implements contracts.BridgeDispatcher for all window.Android
-// methods (86 baseline + getAiSlotMap/saveAiSlotMap) plus the 15 Windows
-// desktop shell, preference, notification & remote host methods (103 total).
+// methods (88 baseline + multi-account + client storage + OpenCode switcher)
+// plus the 15 Windows desktop shell, preference, notification & remote host methods (132 total).
 type Dispatcher struct {
 	paths          *config.Paths
 	prefs          *config.PrefsStore
@@ -113,7 +113,7 @@ type Dispatcher struct {
 	catalogue      contracts.CatalogueService
 	remoteHost     contracts.RemoteHostService
 	googleVault    *GoogleAccountVault
-	openCode       contracts.OpenCodeService
+	openCodeMu     sync.RWMutex
 	openCodeDL     contracts.OpenCodeDownloaderService
 	openCodeSwitch contracts.OpenCodeSwitcher
 	onUIReady             func()
@@ -154,19 +154,22 @@ type Dispatcher struct {
 	notifSeq         atomic.Int64
 	cascadeNotifTags map[string]map[string]bool
 	tagToCascade     map[string]string
+	tagOrder         []string
 
 	clientStorageMu     sync.RWMutex
 	clientStorageLoaded bool
 	clientStorage       map[string]string
 
-	methods map[string]methodSpec
-	bgWG    sync.WaitGroup
+	methods  map[string]methodSpec
+	bgCtx    context.Context
+	bgCancel context.CancelFunc
+	bgWG     sync.WaitGroup
 }
 
 var _ contracts.BridgeDispatcher = (*Dispatcher)(nil)
 
-// NewDispatcher constructs a BridgeDispatcher with all 103 registered bridge
-// methods (88 Android + 15 Windows desktop shell/pref/notification/remote-host methods).
+// NewDispatcher constructs a BridgeDispatcher with all 132 registered bridge
+// methods.
 func NewDispatcher(opts Options) *Dispatcher {
 	vault := opts.GoogleVault
 	if vault == nil && opts.Paths != nil {
@@ -183,6 +186,7 @@ func NewDispatcher(opts Options) *Dispatcher {
 		}
 	}
 
+	bgCtx, bgCancel := context.WithCancel(context.Background())
 	d := &Dispatcher{
 		paths:               opts.Paths,
 		prefs:               opts.Prefs,
@@ -227,10 +231,27 @@ func NewDispatcher(opts Options) *Dispatcher {
 		cascadeNotifTags:    make(map[string]map[string]bool),
 		tagToCascade:        make(map[string]string),
 		clientStorage:       make(map[string]string),
-		methods:             make(map[string]methodSpec, 105),
+		methods:             make(map[string]methodSpec, 136),
+		bgCtx:               bgCtx,
+		bgCancel:            bgCancel,
 	}
 	d.registerAllMethods()
 	return d
+}
+
+// Shutdown cancels background bridge operations and waits for them to finish.
+func (d *Dispatcher) Shutdown() {
+	if d.bgCancel != nil {
+		d.bgCancel()
+	}
+	d.bgWG.Wait()
+}
+
+func (d *Dispatcher) bgContext() context.Context {
+	if d.bgCtx != nil {
+		return d.bgCtx
+	}
+	return context.Background()
 }
 
 // WaitBackground waits for any async bridge goroutines to complete (useful in tests/shutdown).
@@ -1200,9 +1221,6 @@ func (d *Dispatcher) handleSaveAIConfig(_ context.Context, args []json.RawMessag
 			return okBool(false)
 		}
 		saved = true
-		if reloader, ok := d.gateway.(configReloader); ok {
-			_ = reloader.ReloadConfig()
-		}
 	} else {
 		var parsed map[string]any
 		if err := json.Unmarshal([]byte(rawJSON), &parsed); err != nil || parsed == nil {
@@ -2381,9 +2399,6 @@ func (d *Dispatcher) updateCommandCodeConfig(mutator func(cfg map[string]any) bo
 		if err != nil || !ok {
 			return false
 		}
-		if reloader, ok := d.gateway.(configReloader); ok {
-			_ = reloader.ReloadConfig()
-		}
 	} else if d.paths != nil && d.paths.BYOKConfigFile != "" {
 		d.byokMu.Lock()
 		var existingSlots map[string]int
@@ -2833,9 +2848,6 @@ func (d *Dispatcher) updateOpenCodeConfig(mutator func(cfg map[string]any) bool)
 		if err != nil || !ok {
 			return false
 		}
-		if reloader, ok := d.gateway.(configReloader); ok {
-			_ = reloader.ReloadConfig()
-		}
 	} else if d.paths != nil && d.paths.BYOKConfigFile != "" {
 		d.byokMu.Lock()
 		var existingSlots map[string]int
@@ -3001,7 +3013,7 @@ func (d *Dispatcher) handleBeginXaiOAuthLogin(_ context.Context, args []json.Raw
 	if !d.xaiLoginInProgress.CompareAndSwap(false, true) {
 		return okBool(false)
 	}
-	go func() {
+	d.runAsync(func() {
 		defer d.xaiLoginInProgress.Store(false)
 		port := 0
 		if p, err := byok.ValidateXaiCallbackPort(callbackPortRaw); err == nil {
@@ -3010,7 +3022,7 @@ func (d *Dispatcher) handleBeginXaiOAuthLogin(_ context.Context, args []json.Raw
 			d.publishEvent(CallbackXaiLoginResult, map[string]any{"ok": false, "error": byok.RedactSecrets(err.Error(), clientSecret)})
 			return
 		}
-		creds, err := byok.RunXaiOAuthBrowserLogin(context.Background(), byok.XaiOAuthLoginOptions{
+		creds, err := byok.RunXaiOAuthBrowserLogin(d.bgContext(), byok.XaiOAuthLoginOptions{
 			Issuer:       byok.XaiOAuthIssuer,
 			ClientID:     clientID,
 			ClientSecret: clientSecret,
@@ -3042,7 +3054,7 @@ func (d *Dispatcher) handleBeginXaiOAuthLogin(_ context.Context, args []json.Raw
 			"userName": strings.TrimSpace(creds.UserName),
 			"error":    saveErr,
 		})
-	}()
+	})
 	return okBool(true)
 }
 
@@ -3073,8 +3085,8 @@ func (d *Dispatcher) handleAddXaiApiKey(_ context.Context, args []json.RawMessag
 	if apiKey == "" {
 		return okBool(false)
 	}
-	go func() {
-		creds, err := byok.ValidateXaiAPIKey(context.Background(), byok.XaiModelsURL, apiKey)
+	d.runAsync(func() {
+		creds, err := byok.ValidateXaiAPIKey(d.bgContext(), byok.XaiModelsURL, apiKey)
 		if err != nil {
 			msg := byok.RedactSecrets(err.Error(), apiKey)
 			d.publishEvent(CallbackXaiLoginResult, map[string]any{"ok": false, "error": msg})
@@ -3093,7 +3105,7 @@ func (d *Dispatcher) handleAddXaiApiKey(_ context.Context, args []json.RawMessag
 			"email":    "",
 			"error":    saveErr,
 		})
-	}()
+	})
 	return okBool(true)
 }
 
@@ -3630,21 +3642,9 @@ func (d *Dispatcher) handleSetRemotePreferences(_ context.Context, args []json.R
 
 func (d *Dispatcher) handleConnectRemoteDesktop(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
 	urlOrUUID, _ := decodeStringArg(args, 1)
-	name, _ := decodeStringArg(args, 2)
 	uuid := ExtractInstanceID(urlOrUUID)
 	if uuid == "" {
 		return okBool(false)
-	}
-	if d.prefs != nil {
-		payload, _ := json.Marshal(map[string]any{
-			"instanceId": uuid,
-			"name":       name,
-			"url":        NormalizeRemoteURL(urlOrUUID),
-		})
-		_ = saveRemoteDesktopJSON(d.prefs, string(payload))
-		_, _ = d.prefs.Update(func(p *config.DesktopPrefs) {
-			p.RemotePrefs.LastRemoteUUID = uuid
-		})
 	}
 	d.runAsync(func() {
 		d.publishEvent(CallbackRemoteConnectResult, map[string]any{
@@ -3653,7 +3653,7 @@ func (d *Dispatcher) handleConnectRemoteDesktop(_ context.Context, args []json.R
 			"error": "Remote Desktop sessions are initiated from mobile clients; this Windows host is already in local desktop mode.",
 		})
 	})
-	return okBool(true)
+	return okBool(false)
 }
 
 func (d *Dispatcher) handleGetRemoteWorkspaceState(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
@@ -3857,10 +3857,21 @@ func (d *Dispatcher) dispatchNotification(tag, title, body string, silent bool, 
 
 	if cleanCascade != "" {
 		d.notifMu.Lock()
-		if len(d.tagToCascade) >= 256 {
-			// Bound tracking map for long-running desktop sessions.
-			d.tagToCascade = make(map[string]string)
-			d.cascadeNotifTags = make(map[string]map[string]bool)
+		if _, exists := d.tagToCascade[cleanTag]; !exists {
+			for len(d.tagToCascade) >= 256 && len(d.tagOrder) > 0 {
+				oldestTag := d.tagOrder[0]
+				d.tagOrder = d.tagOrder[1:]
+				if oldCID, ok := d.tagToCascade[oldestTag]; ok {
+					delete(d.tagToCascade, oldestTag)
+					if tags := d.cascadeNotifTags[oldCID]; tags != nil {
+						delete(tags, oldestTag)
+						if len(tags) == 0 {
+							delete(d.cascadeNotifTags, oldCID)
+						}
+					}
+				}
+			}
+			d.tagOrder = append(d.tagOrder, cleanTag)
 		}
 		if d.cascadeNotifTags[cleanCascade] == nil {
 			d.cascadeNotifTags[cleanCascade] = make(map[string]bool)
@@ -3950,49 +3961,9 @@ func (d *Dispatcher) handleSaveBlob(_ context.Context, args []json.RawMessage) c
 			_, _ = saver.SaveBlob(rawBase64, filename, mimeType)
 			return
 		}
-		_, _ = d.saveBlobFallback(rawBase64, filename)
+		_, _ = win32.SaveBlob(rawBase64, filename, mimeType, d.resolveDownloadsDir())
 	})
 	return okVoid()
-}
-
-func (d *Dispatcher) saveBlobFallback(dataURLOrBase64, filename string) (string, error) {
-	b64 := strings.TrimSpace(dataURLOrBase64)
-	if comma := strings.IndexByte(b64, ','); comma >= 0 {
-		b64 = b64[comma+1:]
-	}
-	b64 = strings.Map(func(r rune) rune {
-		if r == '\r' || r == '\n' || r == ' ' || r == '\t' {
-			return -1
-		}
-		return r
-	}, b64)
-	if int64(len(b64))*3/4 > MaxBlobBytes {
-		return "", fmt.Errorf("blob exceeds 64 MiB limit")
-	}
-	decoded, err := base64.StdEncoding.DecodeString(b64)
-	if err != nil {
-		decoded, err = base64.RawStdEncoding.DecodeString(b64)
-		if err != nil {
-			return "", err
-		}
-	}
-	if int64(len(decoded)) > MaxBlobBytes {
-		return "", fmt.Errorf("blob exceeds 64 MiB limit")
-	}
-
-	destDir := d.resolveDownloadsDir()
-	if err := os.MkdirAll(destDir, 0o755); err != nil {
-		return "", err
-	}
-	safeName := sanitizeDownloadFilename(filename)
-	if safeName == "" {
-		safeName = fmt.Sprintf("download_%d", time.Now().UnixMilli())
-	}
-	target := uniqueFilePath(destDir, safeName)
-	if err := os.WriteFile(target, decoded, 0o644); err != nil {
-		return "", err
-	}
-	return target, nil
 }
 
 func (d *Dispatcher) resolveDownloadsDir() string {
@@ -4854,22 +4825,32 @@ func okJSON(v string) contracts.BridgeResult {
 	}
 }
 
-// SetOpenCodeServices injects optional OpenCode engine supervisor/downloader/switcher.
+// SetOpenCodeServices injects optional OpenCode engine downloader/switcher.
 func (d *Dispatcher) SetOpenCodeServices(
-	oc contracts.OpenCodeService,
+	_ contracts.OpenCodeService,
 	dl contracts.OpenCodeDownloaderService,
 	sw contracts.OpenCodeSwitcher,
 ) {
-	d.openCode = oc
+	d.openCodeMu.Lock()
 	d.openCodeDL = dl
 	d.openCodeSwitch = sw
+	d.openCodeMu.Unlock()
+}
+
+func (d *Dispatcher) getOpenCodeServices() (contracts.OpenCodeDownloaderService, contracts.OpenCodeSwitcher) {
+	d.openCodeMu.RLock()
+	dl := d.openCodeDL
+	sw := d.openCodeSwitch
+	d.openCodeMu.RUnlock()
+	return dl, sw
 }
 
 func (d *Dispatcher) handleGetEngineStatus(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	dl, sw := d.getOpenCodeServices()
 	payload := map[string]any{"ok": true}
-	if d.openCodeSwitch != nil {
-		payload["activeEngine"] = d.openCodeSwitch.ActiveEngine()
-		if raw := d.openCodeSwitch.EngineStatusJSON(); raw != "" {
+	if sw != nil {
+		payload["activeEngine"] = sw.ActiveEngine()
+		if raw := sw.EngineStatusJSON(); raw != "" {
 			var parsed map[string]any
 			if json.Unmarshal([]byte(raw), &parsed) == nil {
 				for k, v := range parsed {
@@ -4878,8 +4859,8 @@ func (d *Dispatcher) handleGetEngineStatus(_ context.Context, _ []json.RawMessag
 			}
 		}
 	}
-	if d.openCodeDL != nil {
-		payload["downloader"] = json.RawMessage(d.openCodeDL.StatusJSON())
+	if dl != nil {
+		payload["downloader"] = json.RawMessage(dl.StatusJSON())
 	}
 	raw, _ := json.Marshal(payload)
 	return okJSON(string(raw))
@@ -4887,43 +4868,48 @@ func (d *Dispatcher) handleGetEngineStatus(_ context.Context, _ []json.RawMessag
 
 func (d *Dispatcher) handleSwitchEngine(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
 	engineID, _ := decodeStringArg(args, 1)
-	if d.openCodeSwitch == nil {
+	_, sw := d.getOpenCodeServices()
+	if sw == nil {
 		return okBool(false)
 	}
-	return okBool(d.openCodeSwitch.SwitchEngine(engineID) == nil)
+	return okBool(sw.SwitchEngine(engineID) == nil)
 }
 
 func (d *Dispatcher) handleInstallOpenCodeBinary(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
 	customURL, _ := decodeStringArg(args, 1)
 	sha, _ := decodeStringArg(args, 2)
-	if d.openCodeDL == nil {
+	dl, _ := d.getOpenCodeServices()
+	if dl == nil {
 		return okBool(false)
 	}
-	return okBool(d.openCodeDL.StartAsync(customURL, sha))
+	return okBool(dl.StartAsync(customURL, sha))
 }
 
 func (d *Dispatcher) handleCancelOpenCodeInstall(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
-	if d.openCodeDL == nil {
+	dl, _ := d.getOpenCodeServices()
+	if dl == nil {
 		return okBool(false)
 	}
-	d.openCodeDL.Cancel()
+	dl.Cancel()
 	return okBool(true)
 }
 
 func (d *Dispatcher) handleImportOpenCodeBinary(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
 	srcPath, _ := decodeStringArg(args, 1)
-	if d.openCodeDL == nil {
+	dl, _ := d.getOpenCodeServices()
+	if dl == nil {
 		return okBool(false)
 	}
-	_, err := d.openCodeDL.ImportLocal(srcPath)
+	_, err := dl.ImportLocal(srcPath)
 	return okBool(err == nil)
 }
 
 func (d *Dispatcher) handleSyncOpenCodeConfig(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
-	if d.openCodeDL == nil {
+	dl, _ := d.getOpenCodeServices()
+	if dl == nil {
 		return okBool(false)
 	}
-	raw := d.openCodeDL.SyncConfigJSON()
+	raw := dl.SyncConfigJSON()
 	var res struct {
 		OK bool `json:"ok"`
 	}
@@ -4976,11 +4962,7 @@ func (d *Dispatcher) persistClientStorageLocked() error {
 	if err != nil {
 		return err
 	}
-	tmpPath := path + ".tmp"
-	if err := os.WriteFile(tmpPath, raw, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmpPath, path)
+	return config.WriteSecretFileAtomic(path, raw)
 }
 
 func (d *Dispatcher) handleGetClientStorageItems(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {

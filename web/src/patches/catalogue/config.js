@@ -1698,7 +1698,10 @@ function redactMcpArgs(args, templateArgs, variables) {
 }
 
 function getCatalogueBridgeToken() {
-  return window.__AG_NATIVE_BRIDGE_TOKEN__ || '';
+  if (typeof window !== 'undefined' && window.__agBridge && typeof window.__agBridge.getToken === 'function') {
+    return window.__agBridge.getToken();
+  }
+  return (typeof window !== 'undefined' && window.__AG_NATIVE_BRIDGE_TOKEN__) || '';
 }
 
 function listInstalledFromBridge() {

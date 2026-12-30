@@ -52,6 +52,7 @@ class RemoteRelayServer {
     private val relayToken: String
     private val bootToken: String
     private val sessionCookieToken: String
+    private val assetVersionNonce: String = RelayCodec.randomHex(4)
 
     private val allActiveStreams: MutableSet<RemoteRelayClient.CancelHandle> =
         Collections.newSetFromMap(ConcurrentHashMap())
@@ -800,8 +801,7 @@ class RemoteRelayServer {
         } else {
             boot + html
         }
-        val nonce = if (relayToken.length >= 8) relayToken.substring(0, 8) else "1"
-        injected = appendVersionToLocalAssetTags(injected, nonce)
+        injected = appendVersionToLocalAssetTags(injected, assetVersionNonce)
 
         val bytes = injected.toByteArray(StandardCharsets.UTF_8)
         val header = StringBuilder()

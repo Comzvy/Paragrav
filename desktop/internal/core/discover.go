@@ -27,7 +27,7 @@ type DiscoveryCandidate struct {
 // per the Paragrav Desktop discovery contract:
 //  1. Explicit CLI flag (--core-bin)
 //  2. Persisted desktop preference (CoreBinaryPath)
-//  3. Managed app-local core path (paths.CoreBinaryFile: %LOCALAPPDATA%\Paragrav\core\v2.42.0\language_server.exe)
+//  3. Managed app-local core path (paths.CoreBinaryFile: %LOCALAPPDATA%\Paragrav\core\v2.43.1\language_server.exe)
 //  4. Sibling to running executable (<exeDir>\core\language_server.exe)
 //  5. Host Antigravity installation (%LOCALAPPDATA%\Programs\antigravity\resources\bin\language_server.exe)
 func DiscoveryCandidates(explicitPath, prefsPath string, paths *config.Paths, exeDir, localAppData string) []DiscoveryCandidate {

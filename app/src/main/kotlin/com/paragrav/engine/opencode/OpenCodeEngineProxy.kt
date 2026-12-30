@@ -14,6 +14,7 @@ import java.io.FileInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLEncoder
@@ -23,8 +24,14 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
-import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.SynchronousQueue
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Same-origin loopback reverse proxy for OpenCode's official built-in v2 web SPA
@@ -47,8 +54,32 @@ class OpenCodeEngineProxy(
     private val appContext: Context = context.applicationContext
     private val running = AtomicBoolean(false)
     private val sessionToken: String = randomHex(32)
+    private val bootToken: String = randomHex(32)
     private var serverSocket: ServerSocket? = null
-    private val pool = Executors.newCachedThreadPool()
+    private val workerSeq = AtomicInteger(1)
+    private val wsPumpSeq = AtomicInteger(1)
+    private val pool = ThreadPoolExecutor(
+        4,
+        MAX_WORKER_THREADS,
+        30L,
+        TimeUnit.SECONDS,
+        LinkedBlockingQueue(WORKER_QUEUE_CAPACITY),
+        ThreadFactory { r ->
+            Thread(r, "OpenCodeProxy-${workerSeq.getAndIncrement()}").apply { isDaemon = true }
+        },
+        ThreadPoolExecutor.AbortPolicy()
+    ).apply { allowCoreThreadTimeOut(true) }
+    private val wsPumpPool = ThreadPoolExecutor(
+        0,
+        MAX_WS_PUMP_THREADS,
+        30L,
+        TimeUnit.SECONDS,
+        SynchronousQueue(),
+        ThreadFactory { r ->
+            Thread(r, "OpenCodeWsPump-${wsPumpSeq.getAndIncrement()}").apply { isDaemon = true }
+        },
+        ThreadPoolExecutor.AbortPolicy()
+    )
 
     @Volatile private var upstreamPort: Int = 0
     @Volatile private var upstreamAuth: String = ""
@@ -58,10 +89,12 @@ class OpenCodeEngineProxy(
 
     fun getSessionToken(): String = sessionToken
 
+    fun getBootToken(): String = bootToken
+
     fun startUrl(csrfToken: String? = null): String {
         val port = if (boundPort > 0) boundPort else 0
-        val base = "http://127.0.0.1:$port/"
-        return if (csrfToken == null) base else "$base?csrf_token=$csrfToken"
+        val base = "http://127.0.0.1:$port/?boot=${URLEncoder.encode(bootToken, "UTF-8")}"
+        return if (csrfToken.isNullOrEmpty()) base else "$base&csrf_token=${URLEncoder.encode(csrfToken, "UTF-8")}"
     }
 
     fun updateUpstream(port: Int, authHeader: String) {
@@ -90,13 +123,22 @@ class OpenCodeEngineProxy(
         serverSocket = null
         boundPort = 0
         try { pool.shutdownNow() } catch (_: Throwable) {}
+        try { wsPumpPool.shutdownNow() } catch (_: Throwable) {}
     }
 
     private fun acceptLoop(ss: ServerSocket) {
         while (running.get() && !ss.isClosed) {
             try {
                 val client = ss.accept()
-                pool.execute { handleClient(client) }
+                try {
+                    pool.execute { handleClient(client) }
+                } catch (_: RejectedExecutionException) {
+                    try {
+                        val outs = BufferedOutputStream(client.getOutputStream())
+                        writeHttpError(outs, 503, "Proxy busy")
+                    } catch (_: Throwable) {}
+                    try { client.close() } catch (_: Throwable) {}
+                }
             } catch (_: Throwable) {
                 if (!running.get()) break
             }
@@ -113,18 +155,62 @@ class OpenCodeEngineProxy(
             if (parts.size < 2) return
             val method = parts[0].uppercase(Locale.US)
             val rawTarget = parts[1]
-            val target = if (rawTarget.startsWith("http://") || rawTarget.startsWith("https://")) {
-                try { java.net.URI(rawTarget).rawPath + (java.net.URI(rawTarget).rawQuery?.let { "?$it" } ?: "") } catch (_: Exception) { "/" }
+            val target = if (rawTarget.regionMatches(0, "http://", 0, 7, ignoreCase = true) ||
+                rawTarget.regionMatches(0, "https://", 0, 8, ignoreCase = true)
+            ) {
+                try {
+                    val uri = java.net.URI(rawTarget)
+                    (uri.rawPath ?: "/") + (uri.rawQuery?.let { "?$it" } ?: "")
+                } catch (_: Exception) {
+                    writeHttpError(outs, 400, "Malformed request target")
+                    return
+                }
             } else rawTarget
 
             val headers = LinkedHashMap<String, String>()
+            var hostHeaderCount = 0
+            var contentLengthHeaderCount = 0
+            var contentLengthValue: String? = null
+            var headerCount = 0
             while (true) {
                 val line = readLineCrLf(ins) ?: break
                 if (line.isEmpty()) break
-                val idx = line.indexOf(':')
-                if (idx > 0) {
-                    headers[line.substring(0, idx).trim().lowercase(Locale.US)] = line.substring(idx + 1).trim()
+                if (++headerCount > MAX_HEADER_COUNT) {
+                    writeHttpError(outs, 400, "Too many headers")
+                    return
                 }
+                val idx = line.indexOf(':')
+                if (idx <= 0) {
+                    writeHttpError(outs, 400, "Malformed header")
+                    return
+                }
+                val name = line.substring(0, idx).trim().lowercase(Locale.US)
+                val value = line.substring(idx + 1).trim()
+                if (name == "host") {
+                    hostHeaderCount++
+                } else if (name == "content-length") {
+                    contentLengthHeaderCount++
+                    if (contentLengthValue != null && contentLengthValue != value) {
+                        writeHttpError(outs, 400, "Conflicting Content-Length headers")
+                        return
+                    }
+                    contentLengthValue = value
+                }
+                if (name == "cookie" && headers.containsKey("cookie")) {
+                    headers["cookie"] = headers["cookie"] + "; " + value
+                } else {
+                    headers[name] = value
+                }
+            }
+
+            if (hostHeaderCount != 1 || !isAllowedHost(headers["host"])) {
+                writeHttpError(outs, 403, "Forbidden Host")
+                return
+            }
+
+            if (contentLengthHeaderCount > 0 && headers.containsKey("transfer-encoding")) {
+                writeHttpError(outs, 400, "Conflicting Content-Length and Transfer-Encoding")
+                return
             }
 
             val pathOnly = target.substringBefore('?')
@@ -147,19 +233,25 @@ class OpenCodeEngineProxy(
                     return
                 }
                 val action = pathOnly.removePrefix("/__paragrav_engine/")
-                val bodyBytes = readRequestBodyOr413(ins, headers, outs) ?: return
+                val bodyBytes = readRequestBodyOrError(ins, headers, outs) ?: return
                 handleEngineAction(action, bodyBytes, outs)
                 return
             }
 
+            val isUpgrade = headers["upgrade"]?.equals("websocket", ignoreCase = true) == true
             val isApiOrProtected = pathOnly.startsWith("/api/") ||
                 pathOnly == "/api" ||
                 pathOnly.startsWith("/__oc_api/") ||
                 pathOnly == "/__oc_api" ||
                 pathOnly.startsWith("/__file_raw")
+            val isStaticGet = !isUpgrade && !isApiOrProtected &&
+                (method == "GET" || method == "HEAD") &&
+                isStaticAssetPath(pathOnly)
+            val validBootRequest = !isUpgrade && !isApiOrProtected && !isStaticGet &&
+                method == "GET" && hasValidBootToken(target)
 
-            if (isApiOrProtected) {
-                if (!isAuthorized(headers, target)) {
+            if (isUpgrade || isApiOrProtected || !isStaticGet) {
+                if (!isAuthorized(headers, target) && !validBootRequest) {
                     writeHttpError(outs, 401, "Unauthorized")
                     return
                 }
@@ -169,15 +261,16 @@ class OpenCodeEngineProxy(
                 }
             }
 
+            val forwardTarget = if (validBootRequest) stripQueryParam(target, "boot") else target
+            val forwardQuerySuffix = if (forwardTarget.contains('?')) forwardTarget.substringAfter('?').let { "?$it" } else ""
             val upstreamPath = when {
                 pathOnly.startsWith("/__oc_api/") -> pathOnly.removePrefix("/__oc_api") + querySuffix
                 pathOnly == "/__oc_api" -> if (querySuffix.isNotEmpty()) "/$querySuffix" else "/"
                 pathOnly.startsWith("/__file_raw") -> "/file/content$querySuffix"
-                else -> target
+                else -> pathOnly + forwardQuerySuffix
             }
 
-            val isUpgrade = headers["upgrade"]?.equals("websocket", ignoreCase = true) == true
-            val bodyBytes = readRequestBodyOr413(ins, headers, outs) ?: return
+            val bodyBytes = readRequestBodyOrError(ins, headers, outs) ?: return
             if (upstreamPort <= 0) {
                 writeHttpError(outs, 503, "OpenCode engine not ready")
                 return
@@ -185,7 +278,7 @@ class OpenCodeEngineProxy(
             if (isUpgrade) {
                 tunnelWebSocket(client, ins, outs, method, upstreamPath, headers)
             } else if (!isApiOrProtected && method == "GET") {
-                forwardHtmlOrStatic(method, upstreamPath, headers, bodyBytes, outs)
+                forwardHtmlOrStatic(method, upstreamPath, headers, bodyBytes, outs, mintSessionCookie = validBootRequest)
             } else {
                 forwardHttp(method, upstreamPath, headers, bodyBytes, outs)
             }
@@ -235,7 +328,7 @@ class OpenCodeEngineProxy(
             put("platform", "android")
             put("activeEngine", OpenCodePrefs.ENGINE_OPENCODE)
             put("useHttpEngineApi", true)
-            put("appVersion", try { com.paragrav.BuildConfig.VERSION_NAME } catch (_: Throwable) { "" })
+            put("appVersion", try { com.paragrav.BuildConfig.APP_VERSION_NAME } catch (_: Throwable) { "" })
             put("workspaceRoot", activeWs)
             put("defaultWorkspace", defaultWs)
             put("activeWorkspace", activeWs)
@@ -709,15 +802,47 @@ class OpenCodeEngineProxy(
     }
 
     private fun readAsset(path: String): ByteArray? = try {
-        appContext.assets.open(path).use { it.readBytes() }
+        appContext.assets.open(path).use { readBoundedBytes(it, MAX_ASSET_BYTES) }
     } catch (_: Throwable) {
         null
     }
 
     private fun readExtractedFile(rel: String): ByteArray? {
         val f = File(runtime.getWebDir(), rel)
-        if (!f.isFile) return null
-        return try { f.readBytes() } catch (_: Throwable) { null }
+        if (!f.isFile || f.length() > MAX_ASSET_BYTES) return null
+        return try { FileInputStream(f).use { readBoundedBytes(it, MAX_ASSET_BYTES) } } catch (_: Throwable) { null }
+    }
+
+    private fun isAllowedHost(rawHost: String?): Boolean {
+        val host = rawHost?.trim()?.lowercase(Locale.US) ?: return false
+        val port = boundPort
+        if (port <= 0) return false
+        return host == "127.0.0.1:$port" || host == "localhost:$port"
+    }
+
+    private fun hasValidBootToken(target: String): Boolean {
+        val q = target.substringAfter('?', "")
+        if (q.isEmpty()) return false
+        for (pair in q.split('&')) {
+            if (pair.startsWith("boot=")) {
+                val valEnc = pair.removePrefix("boot=")
+                val decoded = try { java.net.URLDecoder.decode(valEnc, "UTF-8") } catch (_: Exception) { valEnc }
+                if (constantTimeEquals(decoded, bootToken)) return true
+            }
+        }
+        return false
+    }
+
+    private fun stripQueryParam(target: String, key: String): String {
+        val qIdx = target.indexOf('?')
+        if (qIdx < 0) return target
+        val path = target.substring(0, qIdx)
+        val query = target.substring(qIdx + 1)
+        val kept = query.split('&').filter { pair ->
+            val k = pair.substringBefore('=')
+            k.isNotEmpty() && k != key
+        }
+        return if (kept.isEmpty()) path else "$path?${kept.joinToString("&")}"
     }
 
     private fun isAuthorized(headers: Map<String, String>, target: String): Boolean {
@@ -748,7 +873,7 @@ class OpenCodeEngineProxy(
         return origin == "http://127.0.0.1:$port" || origin == "http://localhost:$port"
     }
 
-    private fun readRequestBodyOr413(
+    private fun readRequestBodyOrError(
         ins: InputStream,
         headers: Map<String, String>,
         outs: BufferedOutputStream
@@ -757,14 +882,39 @@ class OpenCodeEngineProxy(
         if (te.contains("chunked")) {
             val out = ByteArrayOutputStream()
             val buf = ByteArray(8192)
+            var emptyLines = 0
             while (true) {
-                val sizeLine = readLineCrLf(ins) ?: break
+                val sizeLine = readLineCrLf(ins) ?: run {
+                    writeHttpError(outs, 400, "Truncated chunked body")
+                    return null
+                }
                 val hex = sizeLine.substringBefore(';').trim()
-                if (hex.isEmpty()) continue
-                val chunkLen = hex.toIntOrNull(16) ?: break
-                if (chunkLen <= 0) {
-                    // consume trailing empty line / trailers
-                    readLineCrLf(ins)
+                if (hex.isEmpty()) {
+                    if (++emptyLines > 8) {
+                        writeHttpError(outs, 400, "Malformed chunked body")
+                        return null
+                    }
+                    continue
+                }
+                emptyLines = 0
+                val chunkLen = hex.toIntOrNull(16) ?: run {
+                    writeHttpError(outs, 400, "Invalid chunk size")
+                    return null
+                }
+                if (chunkLen < 0) {
+                    writeHttpError(outs, 400, "Invalid chunk size")
+                    return null
+                }
+                if (chunkLen == 0) {
+                    var trailers = 0
+                    while (true) {
+                        val tr = readLineCrLf(ins) ?: break
+                        if (tr.isEmpty()) break
+                        if (++trailers > 64) {
+                            writeHttpError(outs, 400, "Too many chunk trailers")
+                            return null
+                        }
+                    }
                     break
                 }
                 if (out.size().toLong() + chunkLen > MAX_BODY_BYTES) {
@@ -774,7 +924,10 @@ class OpenCodeEngineProxy(
                 var remaining = chunkLen
                 while (remaining > 0) {
                     val n = ins.read(buf, 0, minOf(remaining, buf.size))
-                    if (n <= 0) return out.toByteArray()
+                    if (n <= 0) {
+                        writeHttpError(outs, 400, "Truncated chunked body")
+                        return null
+                    }
                     out.write(buf, 0, n)
                     remaining -= n
                 }
@@ -782,36 +935,60 @@ class OpenCodeEngineProxy(
             }
             return out.toByteArray()
         }
-        val cl = headers["content-length"]?.toLongOrNull() ?: 0L
+        val clRaw = headers["content-length"]?.trim() ?: return ByteArray(0)
+        if (clRaw.isEmpty()) return ByteArray(0)
+        val cl = clRaw.toLongOrNull() ?: run {
+            writeHttpError(outs, 400, "Invalid Content-Length")
+            return null
+        }
+        if (cl < 0L) {
+            writeHttpError(outs, 400, "Invalid Content-Length")
+            return null
+        }
         if (cl > MAX_BODY_BYTES) {
             writeHttpError(outs, 413, "Payload Too Large")
             return null
         }
-        if (cl <= 0L) return ByteArray(0)
+        if (cl == 0L) return ByteArray(0)
         val out = ByteArray(cl.toInt())
         var off = 0
         while (off < out.size) {
             val n = ins.read(out, off, out.size - off)
-            if (n <= 0) break
+            if (n <= 0) {
+                writeHttpError(outs, 400, "Truncated request body")
+                return null
+            }
             off += n
         }
         return out
+    }
+
+    private fun openUpstreamSocket(): Socket {
+        val sock = Socket()
+        try {
+            sock.connect(InetSocketAddress("127.0.0.1", upstreamPort), UPSTREAM_CONNECT_TIMEOUT_MS)
+            return sock
+        } catch (t: Throwable) {
+            try { sock.close() } catch (_: Throwable) {}
+            throw t
+        }
     }
 
     /**
      * Proxies a GET request for OpenCode's native v2 web SPA or static assets.
      * Strips Accept-Encoding so HTML responses arrive uncompressed, injects
      * Paragrav's OpenCode Android boot script on `text/html` documents, and
-     * sets the `HttpOnly; SameSite=Strict` session cookie for `/api/...` calls.
+     * sets the `HttpOnly; SameSite=Strict` session cookie when [mintSessionCookie] is true.
      */
     private fun forwardHtmlOrStatic(
         method: String,
         upstreamPath: String,
         headers: Map<String, String>,
         body: ByteArray,
-        outs: BufferedOutputStream
+        outs: BufferedOutputStream,
+        mintSessionCookie: Boolean = false
     ) {
-        val sock = Socket("127.0.0.1", upstreamPort)
+        val sock = openUpstreamSocket()
         try {
             sock.soTimeout = 30000
             val upOut = sock.getOutputStream()
@@ -837,9 +1014,14 @@ class OpenCodeEngineProxy(
             val respHeaders = ArrayList<String>()
             var isHtml = false
             var isChunked = false
+            var respHeaderCount = 0
             while (true) {
                 val l = readLineCrLf(upIn) ?: break
                 if (l.isEmpty()) break
+                if (++respHeaderCount > MAX_HEADER_COUNT) {
+                    writeHttpError(outs, 502, "Too many upstream headers")
+                    return
+                }
                 val lower = l.lowercase(Locale.US)
                 if (lower.startsWith("content-type:") && lower.contains("text/html")) {
                     isHtml = true
@@ -876,10 +1058,13 @@ class OpenCodeEngineProxy(
                 return
             }
 
-            val rawBytes = if (isChunked) readChunkedDecoded(upIn) else upIn.readBytes()
+            val rawBytes = if (isChunked) {
+                readChunkedDecoded(upIn, MAX_HTML_BYTES)
+            } else {
+                readBoundedBytes(upIn, MAX_HTML_BYTES)
+            }
             val injected = injectBootIntoHtml(String(rawBytes, Charsets.UTF_8), buildBootJson())
                 .toByteArray(Charsets.UTF_8)
-            val cookie = "paragrav_oc_token=$sessionToken; Path=/; HttpOnly; SameSite=Strict"
 
             val outHead = StringBuilder()
             outHead.append(status).append("\r\n")
@@ -893,7 +1078,10 @@ class OpenCodeEngineProxy(
                 ) continue
                 outHead.append(h).append("\r\n")
             }
-            outHead.append("Set-Cookie: ").append(cookie).append("\r\n")
+            if (mintSessionCookie) {
+                val cookie = "paragrav_oc_token=$sessionToken; Path=/; HttpOnly; SameSite=Strict"
+                outHead.append("Set-Cookie: ").append(cookie).append("\r\n")
+            }
             outHead.append("Cache-Control: no-store\r\n")
             outHead.append("Content-Length: ").append(injected.size).append("\r\n")
             outHead.append("Connection: close\r\n\r\n")
@@ -905,9 +1093,9 @@ class OpenCodeEngineProxy(
         }
     }
 
-    private fun readChunkedDecoded(ins: InputStream): ByteArray {
+    private fun readChunkedDecoded(ins: InputStream, maxBytes: Long): ByteArray {
         val out = ByteArrayOutputStream()
-        copyChunkedDecoded(ins, out, flushPerChunk = false)
+        copyChunkedDecoded(ins, out, flushPerChunk = false, maxBytes = maxBytes)
         return out.toByteArray()
     }
 
@@ -918,7 +1106,7 @@ class OpenCodeEngineProxy(
         body: ByteArray,
         outs: BufferedOutputStream
     ) {
-        val sock = Socket("127.0.0.1", upstreamPort)
+        val sock = openUpstreamSocket()
         try {
             sock.soTimeout = 0
             val upOut = sock.getOutputStream()
@@ -943,9 +1131,14 @@ class OpenCodeEngineProxy(
             val respHeaders = ArrayList<String>()
             var isChunked = false
             var isEventStream = false
+            var respHeaderCount = 0
             while (true) {
                 val l = readLineCrLf(upIn) ?: break
                 if (l.isEmpty()) break
+                if (++respHeaderCount > MAX_HEADER_COUNT) {
+                    writeHttpError(outs, 502, "Too many upstream headers")
+                    return
+                }
                 val lower = l.lowercase(Locale.US)
                 if (lower.startsWith("transfer-encoding:") && lower.contains("chunked")) {
                     isChunked = true
@@ -998,7 +1191,7 @@ class OpenCodeEngineProxy(
         upstreamPath: String,
         headers: Map<String, String>
     ) {
-        val up = Socket("127.0.0.1", upstreamPort)
+        val up = openUpstreamSocket()
         try {
             val upOut = up.getOutputStream()
             val sb = StringBuilder()
@@ -1014,21 +1207,30 @@ class OpenCodeEngineProxy(
             upOut.write(sb.toString().toByteArray(Charsets.US_ASCII))
             upOut.flush()
 
-            val tUp = Thread({
-                try {
-                    val buf = ByteArray(8192)
-                    val upIn = up.getInputStream()
-                    while (true) {
-                        val n = upIn.read(buf)
-                        if (n <= 0) break
-                        clientOut.write(buf, 0, n)
-                        clientOut.flush()
+            client.soTimeout = WS_IDLE_TIMEOUT_MS
+            up.soTimeout = WS_IDLE_TIMEOUT_MS
+
+            val pumpFuture = try {
+                wsPumpPool.submit {
+                    try {
+                        val buf = ByteArray(8192)
+                        val upIn = up.getInputStream()
+                        while (true) {
+                            val n = upIn.read(buf)
+                            if (n <= 0) break
+                            clientOut.write(buf, 0, n)
+                            clientOut.flush()
+                        }
+                    } catch (_: Throwable) {
+                    } finally {
+                        try { client.close() } catch (_: Throwable) {}
+                        try { up.close() } catch (_: Throwable) {}
                     }
-                } catch (_: Throwable) {
                 }
-            }, "OpenCodeWsUp")
-            tUp.isDaemon = true
-            tUp.start()
+            } catch (_: RejectedExecutionException) {
+                writeHttpError(clientOut, 503, "WebSocket pump pool saturated")
+                return
+            }
 
             try {
                 val buf = ByteArray(8192)
@@ -1039,9 +1241,11 @@ class OpenCodeEngineProxy(
                     upOut.flush()
                 }
             } catch (_: Throwable) {
+            } finally {
+                try { up.close() } catch (_: Throwable) {}
+                try { client.close() } catch (_: Throwable) {}
+                try { pumpFuture.get(1000L, TimeUnit.MILLISECONDS) } catch (_: Throwable) { pumpFuture.cancel(true) }
             }
-            try { up.close() } catch (_: Throwable) {}
-            tUp.interrupt()
         } finally {
             try { up.close() } catch (_: Throwable) {}
         }
@@ -1053,21 +1257,6 @@ class OpenCodeEngineProxy(
         outs.write(head.toByteArray(Charsets.US_ASCII))
         outs.write(body)
         outs.flush()
-    }
-
-    private fun readLineCrLf(ins: InputStream): String? {
-        val sb = StringBuilder()
-        var prev = -1
-        while (true) {
-            val c = ins.read()
-            if (c < 0) return if (sb.isEmpty()) null else sb.toString()
-            if (c == '\n'.code) {
-                if (prev == '\r'.code && sb.isNotEmpty()) sb.setLength(sb.length - 1)
-                return sb.toString()
-            }
-            sb.append(c.toChar())
-            prev = c
-        }
     }
 
     private fun constantTimeEquals(a: String, b: String): Boolean {
@@ -1084,19 +1273,68 @@ class OpenCodeEngineProxy(
     companion object {
         private const val TAG = "OpenCodeEngineProxy"
         private const val MAX_BODY_BYTES = 64L * 1024L * 1024L
+        private const val MAX_HTML_BYTES = 16L * 1024L * 1024L
+        private const val MAX_ASSET_BYTES = 4L * 1024L * 1024L
         private const val MAX_RULES_BYTES = 256L * 1024L
         private const val MAX_HANDOFF_BYTES = 128L * 1024L
+        private const val MAX_HEADER_LINE_BYTES = 8192
+        private const val MAX_HEADER_COUNT = 128
+        private const val MAX_WORKER_THREADS = 48
+        private const val WORKER_QUEUE_CAPACITY = 64
+        private const val MAX_WS_PUMP_THREADS = 64
+        private const val UPSTREAM_CONNECT_TIMEOUT_MS = 5000
+        private const val WS_IDLE_TIMEOUT_MS = 10 * 60 * 1000
         private val SAFE_ID_REGEX = Regex("^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
+        private val STATIC_ASSET_EXTENSIONS = setOf(
+            "js", "mjs", "css", "png", "jpg", "jpeg", "gif", "webp",
+            "svg", "ico", "woff", "woff2", "ttf", "otf", "wasm", "map", "txt"
+        )
 
-        private fun readLineCrLfStatic(ins: InputStream): String? {
+        internal fun isStaticAssetPath(pathOnly: String): Boolean {
+            if (pathOnly.startsWith("/api/") || pathOnly == "/api" ||
+                pathOnly.startsWith("/__oc_api/") || pathOnly == "/__oc_api" ||
+                pathOnly.startsWith("/__file_raw") ||
+                pathOnly.startsWith("/__paragrav_engine/")
+            ) {
+                return false
+            }
+            if (pathOnly.contains("..") || pathOnly.contains('\\')) return false
+            val lower = pathOnly.lowercase(Locale.US)
+            val dot = lower.lastIndexOf('.')
+            val slash = lower.lastIndexOf('/')
+            if (dot <= slash || dot < 0) return false
+            return lower.substring(dot + 1) in STATIC_ASSET_EXTENSIONS
+        }
+
+        private fun readBoundedBytes(ins: InputStream, maxBytes: Long): ByteArray {
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(8192)
+            var total = 0L
+            while (true) {
+                val n = ins.read(buf)
+                if (n <= 0) break
+                total += n
+                if (total > maxBytes) {
+                    throw IOException("Response exceeded $maxBytes bytes")
+                }
+                out.write(buf, 0, n)
+            }
+            return out.toByteArray()
+        }
+
+        internal fun readLineCrLf(ins: InputStream): String? {
             val sb = StringBuilder()
             var prev = -1
+            var len = 0
             while (true) {
                 val c = ins.read()
                 if (c < 0) return if (sb.isEmpty()) null else sb.toString()
                 if (c == '\n'.code) {
                     if (prev == '\r'.code && sb.isNotEmpty()) sb.setLength(sb.length - 1)
                     return sb.toString()
+                }
+                if (++len > MAX_HEADER_LINE_BYTES) {
+                    throw IOException("HTTP line exceeded $MAX_HEADER_LINE_BYTES bytes")
                 }
                 sb.append(c.toChar())
                 prev = c
@@ -1113,15 +1351,26 @@ class OpenCodeEngineProxy(
         internal fun copyChunkedDecoded(
             ins: InputStream,
             outs: java.io.OutputStream,
-            flushPerChunk: Boolean = true
+            flushPerChunk: Boolean = true,
+            maxBytes: Long = Long.MAX_VALUE
         ) {
             val buf = ByteArray(8192)
+            var total = 0L
+            var emptyLines = 0
             while (true) {
-                val sizeLine = readLineCrLfStatic(ins) ?: break
+                val sizeLine = readLineCrLf(ins) ?: break
                 val hex = sizeLine.substringBefore(';').trim()
-                if (hex.isEmpty()) continue
-                val chunkLen = hex.toIntOrNull(16) ?: break
-                if (chunkLen <= 0) break
+                if (hex.isEmpty()) {
+                    if (++emptyLines > 8) throw IOException("Too many blank lines in chunked stream")
+                    continue
+                }
+                emptyLines = 0
+                val chunkLen = hex.toIntOrNull(16) ?: throw IOException("Invalid chunk size: $hex")
+                if (chunkLen < 0) throw IOException("Negative chunk size: $chunkLen")
+                if (chunkLen == 0) break
+                if (chunkLen.toLong() > maxBytes - total) {
+                    throw IOException("Chunked payload exceeded $maxBytes bytes")
+                }
                 var remaining = chunkLen
                 while (remaining > 0) {
                     val n = ins.read(buf, 0, minOf(remaining, buf.size))
@@ -1130,10 +1379,11 @@ class OpenCodeEngineProxy(
                         return
                     }
                     outs.write(buf, 0, n)
+                    total += n
                     remaining -= n
                 }
                 // consume trailing CRLF after chunk payload
-                readLineCrLfStatic(ins)
+                readLineCrLf(ins)
                 if (flushPerChunk) outs.flush()
             }
             outs.flush()

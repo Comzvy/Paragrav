@@ -139,10 +139,6 @@ static void init_real_exec(void) {
 
 int execve(const char *path, char *const argv[], char *const envp[]) {
     execve_fn fn = __atomic_load_n(&g_real_execve, __ATOMIC_ACQUIRE);
-    if (fn == NULL) {
-        fn = (execve_fn)dlsym(RTLD_NEXT, "execve");
-        __atomic_store_n(&g_real_execve, fn, __ATOMIC_RELEASE);
-    }
     if (fn == NULL || (void *)fn == (void *)execve) {
         errno = ENOSYS;
         return -1;
@@ -156,10 +152,6 @@ int execve(const char *path, char *const argv[], char *const envp[]) {
 
 int execv(const char *path, char *const argv[]) {
     execv_fn fn = __atomic_load_n(&g_real_execv, __ATOMIC_ACQUIRE);
-    if (fn == NULL) {
-        fn = (execv_fn)dlsym(RTLD_NEXT, "execv");
-        __atomic_store_n(&g_real_execv, fn, __ATOMIC_RELEASE);
-    }
     if (fn == NULL || (void *)fn == (void *)execv) {
         errno = ENOSYS;
         return -1;
@@ -173,10 +165,6 @@ int execv(const char *path, char *const argv[]) {
 
 int execvp(const char *file, char *const argv[]) {
     execvp_fn fn = __atomic_load_n(&g_real_execvp, __ATOMIC_ACQUIRE);
-    if (fn == NULL) {
-        fn = (execvp_fn)dlsym(RTLD_NEXT, "execvp");
-        __atomic_store_n(&g_real_execvp, fn, __ATOMIC_RELEASE);
-    }
     if (fn == NULL || (void *)fn == (void *)execvp) {
         errno = ENOSYS;
         return -1;
@@ -190,10 +178,6 @@ int execvp(const char *file, char *const argv[]) {
 
 int execvpe(const char *file, char *const argv[], char *const envp[]) {
     execvpe_fn fn = __atomic_load_n(&g_real_execvpe, __ATOMIC_ACQUIRE);
-    if (fn == NULL) {
-        fn = (execvpe_fn)dlsym(RTLD_NEXT, "execvpe");
-        __atomic_store_n(&g_real_execvpe, fn, __ATOMIC_RELEASE);
-    }
     if (fn == NULL || (void *)fn == (void *)execvpe) {
         errno = ENOSYS;
         return -1;

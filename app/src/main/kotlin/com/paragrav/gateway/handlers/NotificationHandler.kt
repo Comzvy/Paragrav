@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.content.Context
 import android.os.Build
 import android.util.Log
+import com.paragrav.core.AgentNotificationManager
 import org.json.JSONObject
 
 /**
@@ -16,8 +17,6 @@ class NotificationHandler(context: Context) {
     private val context: Context = context.applicationContext ?: context
     private val manager: NotificationManager? =
         this.context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-    @Volatile
-    private var cachedSmallIcon: Int = 0
 
     init {
         initChannels()
@@ -50,8 +49,12 @@ class NotificationHandler(context: Context) {
         try {
             val action = if (payload.isNull("action")) "post" else payload.optString("action", "post")
             val rawTag = if (payload.isNull("tag")) "" else payload.optString("tag", "").trim()
-            val tag = rawTag.ifEmpty { "agy_task" }
-            val id = payload.optInt("id", (System.currentTimeMillis() % 100_000L).toInt())
+            val tag = AgentNotificationManager.sanitizeTag(rawTag.ifEmpty { "agy_task" }, null)
+            val id = if (payload.has("id") && !payload.isNull("id")) {
+                payload.optInt("id", AgentNotificationManager.stableNotificationId(tag))
+            } else {
+                AgentNotificationManager.stableNotificationId(tag)
+            }
 
             if ("cancel".equals(action, ignoreCase = true)) {
                 manager?.cancel(tag, id)
@@ -60,8 +63,16 @@ class NotificationHandler(context: Context) {
                 return resp
             }
 
-            val title = if (payload.isNull("title")) "Paragrav" else payload.optString("title", "Paragrav")
-            val message = if (payload.isNull("message")) "" else payload.optString("message", "")
+            if (!AgentNotificationManager.hasNotificationPermission(context)) {
+                resp.put("ok", false)
+                resp.put("error", "Notification permission not granted")
+                return resp
+            }
+
+            val rawTitle = if (payload.isNull("title")) "Paragrav" else payload.optString("title", "Paragrav")
+            val rawMessage = if (payload.isNull("message")) "" else payload.optString("message", "")
+            val title = AgentNotificationManager.sanitizeTitle(rawTitle)
+            val message = AgentNotificationManager.sanitizeBody(rawMessage)
             val progress = payload.optInt("progress", -1)
             val ongoing = payload.optBoolean("ongoing", false)
             val rawChannel = if (payload.isNull("channel")) CHANNEL_TASKS else payload.optString("channel", CHANNEL_TASKS).trim()
@@ -74,25 +85,7 @@ class NotificationHandler(context: Context) {
                 return resp
             }
 
-            var icon = cachedSmallIcon
-            if (icon == 0) {
-                icon = context.resources.getIdentifier(
-                    "ic_stat_paragrav",
-                    "drawable",
-                    context.packageName,
-                )
-                if (icon == 0) {
-                    icon = context.resources.getIdentifier(
-                        "ic_notification",
-                        "drawable",
-                        context.packageName,
-                    )
-                }
-                if (icon == 0) {
-                    icon = android.R.drawable.ic_dialog_info
-                }
-                cachedSmallIcon = icon
-            }
+            val icon = AgentNotificationManager.resolveSmallIcon(context)
 
             val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 Notification.Builder(context, channel)

@@ -46,7 +46,7 @@ function ensureGaInlineStyles() {
     '.agy-ga-login-btn-full { width: 100%; height: 42px; padding: 0 16px; border-radius: 9999px; font-size: var(--text-sm, 13px); margin-top: 2px; }',
     '.agy-ga-banner {',
     '  position: fixed; top: calc(env(safe-area-inset-top, 0px) + 10px);',
-    '  left: 12px; right: 12px; margin: 0 auto; max-width: 400px; z-index: 99997; box-sizing: border-box;',
+    '  left: 12px; right: 12px; margin: 0 auto; max-width: 400px; z-index: var(--agy-z-banner, 99994); box-sizing: border-box;',
     '  background: var(--card, #1e1f20); color: var(--foreground, #f4f4f5);',
     '  border: 1px solid var(--card-border, var(--primary, #007acc));',
     '  border-radius: 9999px; padding: 6px 8px 6px 14px; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);',

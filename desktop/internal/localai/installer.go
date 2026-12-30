@@ -644,11 +644,19 @@ func extractLlamaZipFlat(zipPath, destDir string) error {
 		return err
 	}
 
+	const maxZipEntries = 512
+	if len(zr.File) > maxZipEntries {
+		return fmt.Errorf("zip archive has too many entries (%d > %d)", len(zr.File), maxZipEntries)
+	}
+
 	var totalExtracted int64
 	seenFiles := make(map[string]string)
 	for _, f := range zr.File {
-		if f.FileInfo().IsDir() || f.Mode()&os.ModeSymlink != 0 {
+		if f.FileInfo().IsDir() {
 			continue
+		}
+		if f.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("blocked symlink entry in zip archive: %s", f.Name)
 		}
 		cleanRel := filepath.Clean(strings.ReplaceAll(f.Name, `\`, "/"))
 		if strings.HasPrefix(cleanRel, "..") || filepath.IsAbs(cleanRel) {

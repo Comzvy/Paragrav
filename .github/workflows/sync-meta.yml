@@ -11,7 +11,6 @@ on:
       - 'app/src/main/kotlin/com/paragrav/bridge/AndroidBridge.kt'
       - 'app/src/main/kotlin/com/paragrav/remote/RemoteWorkspaceBridge.kt'
       - 'app/src/main/kotlin/com/paragrav/ui/splash/SplashRetryBridge.kt'
-      - '.github/scripts/sync_meta.py'
       - 'go/internal/syncmeta/**'
       - 'go/cmd/agy-sync-meta/**'
       - '.github/workflows/sync-meta.yml'

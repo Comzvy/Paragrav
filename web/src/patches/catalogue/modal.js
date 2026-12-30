@@ -458,6 +458,7 @@ function mountCatalogueUi(initialTab, mountOpts) {
     modal = document.createElement('div');
     modal.className = 'agy-cat-modal';
     modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
     modal.setAttribute('aria-label', 'Catalogue');
 
     handle = document.createElement('div');
@@ -512,10 +513,35 @@ function mountCatalogueUi(initialTab, mountOpts) {
   window.addEventListener('agy:customizations-store-ready', onStoreReady);
   attachStoreSubscription();
 
+  var modalA11y = (!isEmbedded && typeof window !== 'undefined' && window.__agModalA11y && typeof window.__agModalA11y.attach === 'function')
+    ? window.__agModalA11y.attach(backdrop, modal, function () {
+        if (swipeCtrl) swipeCtrl.dismissAnimated();
+        else closeCatalogueModal();
+      }, { label: 'Catalogue' })
+    : null;
+  var modalEscFallback = null;
+  if (!isEmbedded && !modalA11y) {
+    modalEscFallback = function (ev) {
+      if (ev && (ev.key === 'Escape' || ev.keyCode === 27) && !ev.isComposing && !activeCatalogueFilterBackdrop) {
+        if (swipeCtrl) swipeCtrl.dismissAnimated();
+        else closeCatalogueModal();
+      }
+    };
+    document.addEventListener('keydown', modalEscFallback, true);
+  }
+
   var sessionDisposed = false;
   function disposeSession() {
     if (sessionDisposed) return;
     sessionDisposed = true;
+    if (modalA11y) {
+      try { modalA11y.detach(); } catch (_) {}
+      modalA11y = null;
+    }
+    if (modalEscFallback) {
+      try { document.removeEventListener('keydown', modalEscFallback, true); } catch (_) {}
+      modalEscFallback = null;
+    }
     if (swipeCtrl) {
       try { swipeCtrl.destroy(); } catch (_) {}
       swipeCtrl = null;

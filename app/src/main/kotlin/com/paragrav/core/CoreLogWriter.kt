@@ -33,9 +33,19 @@ object CoreLogWriter {
                 8192
             )
 
+        private fun rotateFileToBackup(target: File) {
+            if (!target.isFile || target.length() <= 0L) return
+            val rotated = File(target.parentFile, "${target.name}.1")
+            try {
+                if (rotated.exists()) rotated.delete()
+                target.renameTo(rotated)
+            } catch (_: Exception) {
+            }
+        }
+
         private fun rotateIfNeeded(incomingChars: Int) {
             // Conservative 3x worst-case UTF-8 byte check avoids allocating a UTF-8 byte array per line.
-            if (bytesWritten > 0L && bytesWritten + incomingChars.toLong() > maxBytes) {
+            if (bytesWritten > 0L && bytesWritten + incomingChars.toLong() * 3L > maxBytes) {
                 try {
                     delegate.flush()
                 } catch (_: Exception) {
@@ -44,12 +54,7 @@ object CoreLogWriter {
                     delegate.close()
                 } catch (_: Exception) {
                 }
-                val rotated = File(file.parentFile, "${file.name}.1")
-                try {
-                    if (rotated.exists()) rotated.delete()
-                    file.renameTo(rotated)
-                } catch (_: Exception) {
-                }
+                rotateFileToBackup(file)
                 delegate = openDelegate(file)
                 bytesWritten = 0L
                 linesSinceFlush = 0
@@ -109,7 +114,16 @@ object CoreLogWriter {
         return try {
             val dir = File(filesDir, "logs")
             dir.mkdirs()
-            BoundedRotatingLogWriter(File(dir, "core.log"), MAX_LOG_BYTES)
+            val logFile = File(dir, "core.log")
+            if (logFile.isFile && logFile.length() > 0L) {
+                val rotated = File(dir, "${logFile.name}.1")
+                try {
+                    if (rotated.exists()) rotated.delete()
+                    logFile.renameTo(rotated)
+                } catch (_: Exception) {
+                }
+            }
+            BoundedRotatingLogWriter(logFile, MAX_LOG_BYTES)
         } catch (e: Exception) {
             Log.w(TAG, "cannot open core log", e)
             null

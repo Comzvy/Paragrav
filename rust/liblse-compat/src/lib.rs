@@ -39,12 +39,14 @@ mod runtime {
     use core::sync::atomic::{fence, AtomicBool, AtomicI32, AtomicUsize, Ordering};
 
     use crate::abi::{
-        GlibcSigaction, KernelSigHandler, KernelSigaction, SigActionFn, SigHandlerFn, UContext,
-        HWCAP_EMULATED_MASK, RTLD_NEXT, SA_NODEFER, SA_SIGINFO, SIGILL, SIG_DFL, SIG_IGN,
+        GlibcSigHandler, GlibcSigaction, KernelSigHandler, KernelSigaction, SigActionFn,
+        SigHandlerFn, UContext, HWCAP_EMULATED_MASK, RTLD_NEXT, SA_NODEFER, SA_SIGINFO, SIGILL,
+        SIG_DFL, SIG_IGN,
     };
     use crate::emulate::emulate_instruction;
     use crate::syscalls::{
         dlsym, log_hex, log_raw, raw_rt_sigaction, read_at_hwcap, restore_sigill_and_reraise,
+        set_errno,
     };
 
     // Protected by `USER_ACT_WRITER_LOCK` for `sigaction(SIGILL, ...)` callers.
@@ -165,7 +167,21 @@ mod runtime {
                 core::hint::spin_loop();
             }
             if !oldact.is_null() {
-                core::ptr::write(oldact, core::ptr::read(addr_of!(OLD_SIGILL_ACT)));
+                if HAS_USER_SIGILL_ACT.load(Ordering::Acquire) {
+                    core::ptr::write(oldact, core::ptr::read(addr_of!(OLD_SIGILL_ACT)));
+                } else {
+                    let mut ga = GlibcSigaction::zeroed();
+                    if HAS_SAVED_OLD_KSA.load(Ordering::Acquire) {
+                        let saved = core::ptr::read(addr_of!(SAVED_OLD_KSA));
+                        ga.handler = GlibcSigHandler {
+                            addr: saved.handler.addr,
+                        };
+                        ga.sa_flags = saved.sa_flags as i32;
+                        ga.sa_mask.__val[0] = saved.sa_mask;
+                        ga.sa_restorer = saved.sa_restorer;
+                    }
+                    core::ptr::write(oldact, ga);
+                }
             }
             if !act.is_null() {
                 let new_act = core::ptr::read(act);
@@ -183,15 +199,7 @@ mod runtime {
         }
 
         let self_sigaction = sigaction as *const () as usize;
-        let mut fn_addr = REAL_SIGACTION.load(Ordering::Acquire);
-        if fn_addr == 0 {
-            let sym = dlsym(RTLD_NEXT, c"sigaction".as_ptr().cast::<u8>());
-            let candidate = sym as usize;
-            if candidate != 0 && candidate != self_sigaction {
-                fn_addr = candidate;
-                REAL_SIGACTION.store(fn_addr, Ordering::Release);
-            }
-        }
+        let fn_addr = REAL_SIGACTION.load(Ordering::Acquire);
         if fn_addr != 0 && fn_addr != self_sigaction {
             let real_fn: unsafe extern "C" fn(
                 i32,
@@ -200,6 +208,7 @@ mod runtime {
             ) -> i32 = core::mem::transmute(fn_addr);
             return real_fn(signum, act, oldact);
         }
+        set_errno(38); // ENOSYS
         -1
     }
 

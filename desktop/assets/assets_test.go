@@ -108,14 +108,17 @@ func TestDesktopBridgeContainsAll108MethodsAnd18Callbacks(t *testing.T) {
 		"performHapticFeedback", "showToast", "copyToClipboard", "readClipboard", "setTerminalContextActive",
 		"hasNotificationPermission", "requestNotificationPermission", "showAgentNotification",
 		"cancelAgentNotification", "cancelAgentNotificationsForConversation", "isAppInForeground", "saveBlob",
+		"getClientStorageItems", "updateClientStorageItems",
 		"desktopStartDrag", "desktopMinimize", "desktopToggleMaximize", "desktopClose",
 		"desktopToggleFullscreen", "desktopSetZoom", "desktopGetWindowState", "desktopOpenDevTools",
 		"desktopRestartCore", "desktopSetPref", "desktopGetPrefs",
 		"desktopGetRemoteHostState", "desktopSetRemoteHostEnabled", "desktopRotateRemoteHostToken",
 		"desktopShowNotification",
+		"getEngineStatus", "switchEngine", "installOpenCodeBinary",
+		"cancelOpenCodeInstall", "importOpenCodeBinary", "syncOpenCodeConfig",
 	}
-	if len(methods) != 124 {
-		t.Fatalf("expected 124 methods in test list, got %d", len(methods))
+	if len(methods) != 132 {
+		t.Fatalf("expected 132 methods in test list, got %d", len(methods))
 	}
 	for _, m := range methods {
 		if !strings.Contains(src, m+":") {
@@ -170,25 +173,27 @@ func TestDesktopBridgeContainsAll108MethodsAnd18Callbacks(t *testing.T) {
 
 func TestDesktopErgonomicsAndSplashContracts(t *testing.T) {
 	css := string(DesktopErgonomicsCSS)
+	if strings.Contains(css, ":has(") {
+		t.Errorf("desktop-ergonomics.css must not contain :has() selectors")
+	}
 	for _, sel := range []string{
 		"#appearance-desktop-mode",
 		"#agy-touch-vibration-row",
 		"#agy-keep-screen-on-row",
-		"div.space-y-2:has(#agy-touch-vibration-row)",
-		"div.space-y-2:has(#touch-haptics)",
-		"div.space-y-2:has([data-agy-haptics-setting=\"1\"])",
+		"div.space-y-2.agy-has-haptics-row",
+		"section.agy-has-haptics-row",
 		"#agy-win-controls",
 		"#agy-desktop-statusbar",
 		"#agy-shortcuts-modal",
 		"--pane-titlebar-height: 38px",
 		"--right-cluster-width: 192px",
 		"--right-cluster-width: 208px",
-		`div.absolute.right-0:has([data-testid="toggle-aux-sidebar"])`,
+		`div.absolute.right-0.agy-has-aux-sidebar`,
 		`[data-side-panel-strip].agy-gem-strip-empty`,
 		`[data-side-panel-strip].agy-strip-below-controls`,
 		`max-width: 100% !important;`,
 		`[data-testid="side-panel-tab-strip-scroller"]`,
-		`[data-split-root="true"] > div:first-child:has([data-testid="settings-sidebar"])`,
+		`[data-split-root="true"] > div:first-child.agy-has-settings-sidebar`,
 		`[data-testid="side-panel-new-tab-view"]`,
 		`[data-testid="fast-pick-viewport"]`,
 		`[data-testid="fastpick"]`,
@@ -218,8 +223,8 @@ func TestDesktopErgonomicsAndSplashContracts(t *testing.T) {
 		`width: 264px !important`,
 		`width: 184px !important`,
 		`width: 312px !important`,
-		`.agy-overlay:has([data-testid="orchestrator-picker-row"]):not(:has([data-testid="model-selector-panel"]))`,
-		`.agy-overlay:has([data-testid="model-quota-panel"]):not(:has([data-testid="model-selector-panel"]))`,
+		`.agy-overlay.agy-has-orch-row:not(.agy-has-model-selector)`,
+		`.agy-overlay.agy-has-quota-panel:not(.agy-has-model-selector)`,
 		`[data-testid="model-selector-orchestrator"] > span.shrink-0.pl-1`,
 		`#agy-agent-toast-stack`,
 		`.agy-agent-toast`,
@@ -234,7 +239,7 @@ func TestDesktopErgonomicsAndSplashContracts(t *testing.T) {
 		`z-index: 100020 !important`,
 		`z-index: 100030 !important`,
 		`.agy-ai-backdrop:not([hidden]):not([data-closed]):not([aria-hidden="true"])`,
-		`:has([data-testid="fastpick"])`,
+		`.agy-has-fastpick`,
 		`agy-seasonal-off`,
 		`[data-agy-hf-litert-panel="1"]`,
 		`[data-agy-hf-npu-info="1"]`,
@@ -327,6 +332,7 @@ func TestDesktopErgonomicsAndSplashContracts(t *testing.T) {
 		"adjustDesktopZoom",
 		"normalizeSettingsSidebar",
 		"setSeasonalTouchesEnabled",
+		"syncDesktopParentMarkers",
 		"agy-nav-svg-icon",
 	} {
 		if !strings.Contains(js, needle) {

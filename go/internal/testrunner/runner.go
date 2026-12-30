@@ -29,7 +29,7 @@ import (
 const (
 	certMinDays        = 30
 	certWarnDays       = 60
-	minKotlinTestCount = 32
+	minKotlinTestCount = 50
 )
 
 var cssHasSelectorRe = regexp.MustCompile(`:has\s*\(`)

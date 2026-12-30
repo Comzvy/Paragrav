@@ -9,12 +9,11 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"agy/internal/agycommon"
 )
 
-var (
-	foreignPrefixRe = regexp.MustCompile(`/data/(data|user/[0-9]+)/[A-Za-z0-9._-]+/files/usr`)
-	validBridgeRe   = regexp.MustCompile(`^[A-Za-z0-9._+-]+$`)
-)
+var validBridgeRe = regexp.MustCompile(`^[A-Za-z0-9._+-]+$`)
 
 const maxRewriteFileBytes = 16 * 1024 * 1024
 
@@ -63,15 +62,8 @@ func rewriteSingleFile(path string, targetPrefix []byte) error {
 	if bytes.IndexByte(data, 0) >= 0 {
 		return nil
 	}
-	if !bytes.Contains(data, []byte("/data/")) {
-		return nil
-	}
-	if !foreignPrefixRe.Match(data) {
-		return nil
-	}
-
-	replaced := foreignPrefixRe.ReplaceAllLiteral(data, targetPrefix)
-	if bytes.Equal(data, replaced) {
+	replaced, changed := agycommon.RewriteAndroidPrefixes(data, targetPrefix)
+	if !changed {
 		return nil
 	}
 	return writeAtomicFile(path, replaced, info.Mode().Perm())

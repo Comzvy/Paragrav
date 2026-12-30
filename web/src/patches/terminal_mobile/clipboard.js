@@ -47,6 +47,10 @@ function copyText(text, opts) {
     return ok;
   }
 
+  if (typeof window !== 'undefined' && typeof window.__agCopyText === 'function') {
+    return window.__agCopyText(str).then(finish);
+  }
+
   try {
     var a = getAndroid();
     if (a && typeof a.copyToClipboard === 'function') {

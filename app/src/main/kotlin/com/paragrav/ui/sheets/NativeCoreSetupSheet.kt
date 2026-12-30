@@ -118,6 +118,7 @@ object NativeCoreSetupSheet {
                     if (phase == "downloading") pct else 100,
                     fillColor = p.progressFill,
                     heightDp = 8,
+                    label = "Core $phase",
                 )
                 card.addView(
                     bar,

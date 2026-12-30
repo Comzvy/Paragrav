@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
@@ -16,6 +17,7 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"paragrav-desktop/internal/config"
@@ -133,8 +135,8 @@ func (s *Server) handleOpenCodeStatic(w http.ResponseWriter, r *http.Request) {
 		}
 		bootJSON, _ := json.Marshal(boot)
 		bridgeTokJSON, _ := json.Marshal(bridgeTok)
-		injected := "<script>window.__PARAGRAV_OPENCODE_BOOT__=" + string(bootJSON) +
-			";window.__AG_NATIVE_BRIDGE_TOKEN__=" + string(bridgeTokJSON) + ";" +
+		injected := "<script>window.__PARAGRAV_OPENCODE_BOOT__=" + escapeJSONForInlineScript(string(bootJSON)) +
+			";window.__AG_NATIVE_BRIDGE_TOKEN__=" + escapeJSONForInlineScript(string(bridgeTokJSON)) + ";" +
 			"window.__AG_DESKTOP_PLATFORM__=\"windows\";</script>" +
 			"<script src=\"/__paragrav_assets/desktop-bridge.js\"></script>"
 		html := strings.Replace(string(raw), "</head>", injected+"</head>", 1)
@@ -147,6 +149,7 @@ func (s *Server) handleOpenCodeStatic(w http.ResponseWriter, r *http.Request) {
 			SameSite: http.SameSiteStrictMode,
 		})
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Referrer-Policy", "no-referrer")
 		s.writeFrameProtection(w)
 	} else if strings.HasSuffix(rel, ".js") {
 		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
@@ -176,7 +179,7 @@ func (s *Server) resolveOpenCodeTheme() string {
 	}
 	if strings.HasPrefix(mode, config.AmbientThemeDirectivePrefix) {
 		mode = strings.TrimPrefix(mode, config.AmbientThemeDirectivePrefix)
-		if idx := strings.Index(mode, ";"); idx >= 0 {
+		if idx := strings.IndexAny(mode, "|;"); idx >= 0 {
 			mode = mode[:idx]
 		}
 	}
@@ -422,6 +425,7 @@ func (s *Server) handleOpenCodeAPI(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"ok": false, "error": "Payload too large"})
 		return
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxOpenCodeProxyBodyBytes)
 
 	upstreamPath := strings.TrimPrefix(r.URL.Path, "/__oc_api")
 	if upstreamPath == "" {
@@ -511,63 +515,156 @@ func (s *Server) handleOpenCodeAPI(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) proxyOpenCodeWebSocket(w http.ResponseWriter, r *http.Request, upstreamPath string) {
-	hj, ok := w.(http.Hijacker)
-	if !ok {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "hijack unsupported"})
-		return
-	}
 	oc := s.liveOpenCode()
 	if oc == nil || oc.Port() <= 0 {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "OpenCode engine not ready"})
 		return
 	}
 	upstreamAddr := fmt.Sprintf("127.0.0.1:%d", oc.Port())
-	upConn, err := net.DialTimeout("tcp", upstreamAddr, 5*time.Second)
+	dialer := &net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}
+	upConn, err := dialer.DialContext(r.Context(), "tcp", upstreamAddr)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": "OpenCode upstream unreachable"})
 		return
 	}
-	defer upConn.Close()
 
-	reqLine := fmt.Sprintf("%s %s HTTP/1.1\r\n", r.Method, upstreamPath)
-	var sb strings.Builder
-	sb.WriteString(reqLine)
-	sb.WriteString(fmt.Sprintf("Host: %s\r\n", upstreamAddr))
-	sb.WriteString(fmt.Sprintf("Authorization: %s\r\n", oc.AuthHeader()))
+	reqURL := *r.URL
+	if qIdx := strings.IndexByte(upstreamPath, '?'); qIdx >= 0 {
+		reqURL.Path = upstreamPath[:qIdx]
+		reqURL.RawQuery = upstreamPath[qIdx+1:]
+	} else {
+		reqURL.Path = upstreamPath
+		reqURL.RawQuery = ""
+	}
+	reqURL.RawPath = ""
+
+	upReq := &http.Request{
+		Method:     http.MethodGet,
+		URL:        &reqURL,
+		Proto:      "HTTP/1.1",
+		ProtoMajor: 1,
+		ProtoMinor: 1,
+		Host:       upstreamAddr,
+		Header:     make(http.Header),
+	}
+	upReq.Header.Set("Authorization", oc.AuthHeader())
 	for k, vals := range r.Header {
 		lk := strings.ToLower(k)
-		if lk == "host" || lk == "authorization" || lk == "cookie" || lk == "origin" {
+		if lk == "host" || lk == "authorization" || lk == "cookie" || lk == "origin" || lk == "referer" || lk == "x-paragrav-oc-token" {
 			continue
 		}
 		for _, v := range vals {
-			sb.WriteString(fmt.Sprintf("%s: %s\r\n", k, v))
+			upReq.Header.Add(k, v)
 		}
 	}
-	sb.WriteString(fmt.Sprintf("Origin: http://%s\r\n", upstreamAddr))
-	sb.WriteString("\r\n")
-	if _, err := upConn.Write([]byte(sb.String())); err != nil {
+	if upReq.Header.Get("Upgrade") == "" {
+		upReq.Header.Set("Upgrade", "websocket")
+	}
+	if upReq.Header.Get("Connection") == "" {
+		upReq.Header.Set("Connection", "Upgrade")
+	}
+	upReq.Header.Set("Origin", "http://"+upstreamAddr)
+
+	_ = upConn.SetDeadline(time.Now().Add(15 * time.Second))
+	if err := upReq.Write(upConn); err != nil {
+		_ = upConn.Close()
 		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": "upstream write failed"})
 		return
 	}
 
-	clientConn, clientBuf, err := hj.Hijack()
+	upstreamBR := bufio.NewReader(upConn)
+	upResp, err := http.ReadResponse(upstreamBR, upReq)
 	if err != nil {
+		_ = upConn.Close()
+		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": "upstream handshake failed"})
 		return
 	}
-	defer clientConn.Close()
+	if upResp.StatusCode != http.StatusSwitchingProtocols {
+		defer upResp.Body.Close()
+		defer upConn.Close()
+		copyHeader(w.Header(), upResp.Header)
+		w.WriteHeader(upResp.StatusCode)
+		_, _ = io.Copy(w, upResp.Body)
+		return
+	}
+
+	hj, ok := w.(http.Hijacker)
+	if !ok {
+		_ = upConn.Close()
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "hijack unsupported"})
+		return
+	}
+	clientConn, clientBuf, err := hj.Hijack()
+	if err != nil {
+		_ = upConn.Close()
+		return
+	}
 	_ = clientConn.SetDeadline(time.Time{})
 	_ = upConn.SetDeadline(time.Time{})
 
-	done := make(chan struct{}, 2)
+	var respBuf bytes.Buffer
+	respBuf.WriteString("HTTP/1.1 101 Switching Protocols\r\n")
+	_ = upResp.Header.Write(&respBuf)
+	respBuf.WriteString("\r\n")
+	if _, err := clientConn.Write(respBuf.Bytes()); err != nil {
+		_ = clientConn.Close()
+		_ = upConn.Close()
+		return
+	}
+
+	var closeOnce sync.Once
+	closeBoth := func() {
+		closeOnce.Do(func() {
+			_ = clientConn.Close()
+			_ = upConn.Close()
+		})
+	}
+	defer closeBoth()
+
+	if n := upstreamBR.Buffered(); n > 0 {
+		if _, err := io.CopyN(clientConn, upstreamBR, int64(n)); err != nil {
+			return
+		}
+	}
+	if clientBuf != nil {
+		if n := clientBuf.Reader.Buffered(); n > 0 {
+			if _, err := io.CopyN(upConn, clientBuf.Reader, int64(n)); err != nil {
+				return
+			}
+		}
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(2)
 	go func() {
-		_, _ = io.Copy(upConn, clientBuf)
-		done <- struct{}{}
+		defer func() {
+			_ = recover()
+			wg.Done()
+		}()
+		_, _ = io.Copy(upConn, clientConn)
+		closeWrite(upConn)
 	}()
 	go func() {
+		defer func() {
+			_ = recover()
+			wg.Done()
+		}()
 		_, _ = io.Copy(clientConn, upConn)
-		done <- struct{}{}
+		closeWrite(clientConn)
 	}()
-	<-done
+
+	doneCh := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(doneCh)
+	}()
+
+	select {
+	case <-doneCh:
+	case <-s.shutdownSignal():
+		closeBoth()
+		<-doneCh
+	}
 }
 
 func (s *Server) handleOpenCodeEngine(w http.ResponseWriter, r *http.Request) {
@@ -581,6 +678,13 @@ func (s *Server) handleOpenCodeEngine(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	action := strings.Trim(strings.TrimPrefix(r.URL.Path, "/__paragrav_engine/"), "/")
+	switch action {
+	case "switch", "install", "cancel", "setAutoSync", "checkUpdate", "uninstall", "import", "syncConfig", "setWorkspace", "importMcp", "writeRules", "saveSkill", "saveHandoff":
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "Method not allowed"})
+			return
+		}
+	}
 	switch action {
 	case "", "status":
 		status := map[string]any{"ok": true}
@@ -778,7 +882,7 @@ func (s *Server) handleOpenCodeEngine(w http.ResponseWriter, r *http.Request) {
 		}
 		if s.opts.Prefs != nil {
 			p := s.opts.Prefs.Get()
-			if diag["lastSyncAt"] == int64(0) && p.OpenCodeLastSyncAt > 0 {
+			if isZeroNumeric(diag["lastSyncAt"]) && p.OpenCodeLastSyncAt > 0 {
 				diag["lastSyncAt"] = p.OpenCodeLastSyncAt
 			}
 			if ws, _ := diag["activeWorkspace"].(string); ws == "" {
@@ -791,7 +895,7 @@ func (s *Server) handleOpenCodeEngine(w http.ResponseWriter, r *http.Request) {
 		}
 		if s.opts.Paths != nil && strings.TrimSpace(s.opts.Paths.DesktopLogFile) != "" {
 			diag["logPath"] = s.opts.Paths.DesktopLogFile
-			diag["logTail"] = readFileTail(s.opts.Paths.DesktopLogFile, 32768)
+			diag["logTail"] = s.redactLogTail(readFileTail(s.opts.Paths.DesktopLogFile, 32768))
 		}
 		writeJSON(w, http.StatusOK, diag)
 	case "import":
@@ -914,6 +1018,10 @@ func (s *Server) handleOpenCodeEngine(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
+		if fi, lerr := os.Lstat(target); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Refusing to overwrite symlink AGENTS.md"})
+			return
+		}
 		if err := os.WriteFile(target, []byte(req.Content), 0o644); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 			return
@@ -982,11 +1090,19 @@ func (s *Server) handleOpenCodeEngine(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Invalid skill path"})
 			return
 		}
+		if fi, lerr := os.Lstat(dir); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Refusing to write into symlink skill directory"})
+			return
+		}
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
 		md := filepath.Join(dir, "SKILL.md")
+		if fi, lerr := os.Lstat(md); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Refusing to overwrite symlink SKILL.md"})
+			return
+		}
 		if err := os.WriteFile(md, []byte(req.Content), 0o600); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 			return
@@ -1035,18 +1151,9 @@ func (s *Server) handleOpenCodeEngine(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
-		tmp := filepath.Join(filepath.Dir(hf), ".latest.json.tmp")
-		if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		if err := config.WriteSecretFileAtomic(hf, data); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 			return
-		}
-		if err := os.Rename(tmp, hf); err != nil {
-			_ = os.Remove(hf)
-			if err2 := os.Rename(tmp, hf); err2 != nil {
-				_ = os.Remove(tmp)
-				writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err2.Error()})
-				return
-			}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "updatedAt": now})
 	case "readHandoff":
@@ -1215,6 +1322,43 @@ func (s *Server) buildDesktopAiSummary() map[string]any {
 		"multiProviderMode": multiMode,
 		"summaryText":       summary,
 	}
+}
+
+var logSecretPatterns = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)(bearer\s+)[A-Za-z0-9._~+/=-]{8,}`),
+	regexp.MustCompile(`(?i)(remote_token|boot|token|csrf_token|ag_wb|api[_-]?key|password|secret)=([^\s&"';]+)`),
+	regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{16,}\b`),
+}
+
+func isZeroNumeric(v any) bool {
+	switch n := v.(type) {
+	case nil:
+		return true
+	case int:
+		return n == 0
+	case int64:
+		return n == 0
+	case float64:
+		return n == 0
+	default:
+		return false
+	}
+}
+
+func (s *Server) redactLogTail(text string) string {
+	if text == "" {
+		return ""
+	}
+	out := text
+	for _, secret := range []string{s.bridgeToken(), s.gatewayToken(), s.csrfToken(), s.uiSecret, s.ocTokenVal} {
+		if len(secret) >= 8 {
+			out = strings.ReplaceAll(out, secret, "[REDACTED]")
+		}
+	}
+	out = logSecretPatterns[0].ReplaceAllString(out, "${1}[REDACTED]")
+	out = logSecretPatterns[1].ReplaceAllString(out, "${1}=[REDACTED]")
+	out = logSecretPatterns[2].ReplaceAllString(out, "[REDACTED]")
+	return out
 }
 
 func readFileTail(path string, maxBytes int64) string {

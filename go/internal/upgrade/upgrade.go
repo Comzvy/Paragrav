@@ -837,6 +837,14 @@ func extractTarGzFromFileOpts(srcFile *os.File, destDir, home string, skipShellS
 		geminiRoot = filepath.Join(home, ".gemini")
 	}
 
+	symlinks := make(map[string]struct{})
+	seenParents := make(map[string]struct{})
+	entryCount := 0
+	var totalBytes uint64
+	joinKey := func(parts []string) string {
+		return strings.Join(parts, "\x00")
+	}
+
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
@@ -844,6 +852,22 @@ func extractTarGzFromFileOpts(srcFile *os.File, destDir, home string, skipShellS
 		}
 		if err != nil {
 			return fmt.Errorf("tar extraction failed: %w", err)
+		}
+		entryCount++
+		if entryCount > maxRestoreEntries {
+			return fmt.Errorf("archive entry count exceeds safety limit (%d)", maxRestoreEntries)
+		}
+		for k := range hdr.PAXRecords {
+			if strings.HasPrefix(k, "GNU.sparse.") {
+				return errors.New("sparse PAX entries are not permitted in backup archives")
+			}
+		}
+		if hdr.Size < 0 {
+			return fmt.Errorf("negative entry size for %s", hdr.Name)
+		}
+		totalBytes += uint64(hdr.Size)
+		if totalBytes > maxRestoreTotalBytes {
+			return fmt.Errorf("archive decompressed size exceeds safety limit (%d bytes)", uint64(maxRestoreTotalBytes))
 		}
 		isDir := hdr.Typeflag == tar.TypeDir || strings.HasSuffix(hdr.Name, "/")
 		comps, err := normalizeRelativeTarPath(hdr.Name, isDir)
@@ -853,6 +877,14 @@ func extractTarGzFromFileOpts(srcFile *os.File, destDir, home string, skipShellS
 		if len(comps) == 0 {
 			continue
 		}
+		if geminiRoot != "" && !isAllowedRestoreTopLevel(comps[0]) {
+			return fmt.Errorf("archive entry targets disallowed top-level path outside restore allowlist: %s", hdr.Name)
+		}
+		for k := 1; k <= len(comps); k++ {
+			if _, hit := symlinks[joinKey(comps[:k])]; hit {
+				return fmt.Errorf("archive entry traverses or overwrites symlinked path: %s", hdr.Name)
+			}
+		}
 		if skipShellStartup && isShellStartupPath(comps) {
 			if warn != nil {
 				_, _ = fmt.Fprintf(warn, "[WARNING] Skipping shell startup file %s (pass --include-shell-startup to restore it)\n", hdr.Name)
@@ -861,13 +893,40 @@ func extractTarGzFromFileOpts(srcFile *os.File, destDir, home string, skipShellS
 		}
 		switch hdr.Typeflag {
 		case tar.TypeSymlink:
+			if hdr.Size != 0 {
+				return fmt.Errorf("non-zero size on symlink tar entry not permitted: %s", hdr.Name)
+			}
+			if _, hit := seenParents[joinKey(comps)]; hit {
+				return fmt.Errorf("symlink entry collides with existing parent directory: %s", hdr.Name)
+			}
 			if _, err := validateSymlinkTargetWithRoot(comps, hdr.Linkname, geminiRoot); err != nil {
 				if warn != nil {
 					_, _ = fmt.Fprintf(warn, "[WARNING] Skipping unsafe symlink %s: %v\n", hdr.Name, err)
 				}
 				continue
 			}
-		case tar.TypeDir, tar.TypeReg, tar.TypeRegA, tar.TypeCont:
+			for k := 1; k < len(comps); k++ {
+				seenParents[joinKey(comps[:k])] = struct{}{}
+			}
+			symlinks[joinKey(comps)] = struct{}{}
+		case tar.TypeDir:
+			if hdr.Size != 0 {
+				return fmt.Errorf("non-zero size on directory tar entry not permitted: %s", hdr.Name)
+			}
+			for k := 1; k <= len(comps); k++ {
+				seenParents[joinKey(comps[:k])] = struct{}{}
+			}
+		case tar.TypeReg, tar.TypeRegA, tar.TypeCont:
+			if isDir && hdr.Size != 0 {
+				return fmt.Errorf("non-zero size on legacy directory tar entry not permitted: %s", hdr.Name)
+			}
+			parentLimit := len(comps) - 1
+			if isDir {
+				parentLimit = len(comps)
+			}
+			for k := 1; k <= parentLimit; k++ {
+				seenParents[joinKey(comps[:k])] = struct{}{}
+			}
 		default:
 			if warn != nil {
 				_, _ = fmt.Fprintf(warn, "[WARNING] Skipping unsupported archive entry %s\n", hdr.Name)
@@ -877,7 +936,7 @@ func extractTarGzFromFileOpts(srcFile *os.File, destDir, home string, skipShellS
 		targetPath := filepath.Join(append([]string{destDir}, comps...)...)
 		switch hdr.Typeflag {
 		case tar.TypeDir:
-			if err := os.MkdirAll(targetPath, fs.FileMode(hdr.Mode)&0o777); err != nil {
+			if err := os.MkdirAll(targetPath, (fs.FileMode(hdr.Mode)&0o777)|0o700); err != nil {
 				return err
 			}
 		case tar.TypeSymlink:
@@ -898,11 +957,12 @@ func extractTarGzFromFileOpts(srcFile *os.File, destDir, home string, skipShellS
 			if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
 				return err
 			}
-			f, err := os.OpenFile(targetPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, fs.FileMode(hdr.Mode)&0o777)
+			_ = os.Remove(targetPath)
+			f, err := os.OpenFile(targetPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, fs.FileMode(hdr.Mode)&0o777)
 			if err != nil {
 				return err
 			}
-			_, cpErr := io.Copy(f, tr)
+			_, cpErr := io.Copy(f, io.LimitReader(tr, hdr.Size+1))
 			closeErr := f.Close()
 			if cpErr != nil {
 				return cpErr
@@ -1246,8 +1306,8 @@ func cmdRestore(opt restoreOptions, stdout, stderr io.Writer) int {
 		return 1
 	}
 	safety := filepath.Join(backupRoot, fmt.Sprintf("pre_restore_%s.tar.gz", formatTimestampTag()))
-	_, _ = fmt.Fprintf(stdout, "[*] Writing safety copy of current state to %s\n", safety)
-	if rc := cmdBackupMaybeLatest(safety, true, false, stdout, stderr); rc != 0 {
+	_, _ = fmt.Fprintf(stdout, "[*] Writing private safety copy of current state (including secrets) to %s\n", safety)
+	if rc := cmdBackupMaybeLatest(safety, false, false, stdout, stderr); rc != 0 {
 		_, _ = fmt.Fprintln(stderr, "[ERROR] Could not write pre-restore safety copy; aborting restore.")
 		return 1
 	}

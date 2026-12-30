@@ -14,6 +14,7 @@ import java.nio.charset.StandardCharsets
 object CrashRecorder {
 
     private const val TAG = "CrashRecorder"
+    private const val MAX_CRASH_FILES = 20
 
     @Volatile
     private var latestCrash: JSONObject? = null
@@ -69,7 +70,13 @@ object CrashRecorder {
     }
 
     @JvmStatic
-    fun getLatestCrash(): JSONObject? = latestCrash
+    fun getLatestCrash(): JSONObject? = latestCrash?.let {
+        try {
+            JSONObject(it.toString())
+        } catch (_: Exception) {
+            null
+        }
+    }
 
     private fun persistReport(context: Context, report: JSONObject, timestamp: Long) {
         try {
@@ -81,9 +88,30 @@ object CrashRecorder {
             FileOutputStream(crashFile).use { fos ->
                 fos.write(report.toString(2).toByteArray(StandardCharsets.UTF_8))
             }
+            pruneOldCrashFiles(crashesDir)
             Log.i(TAG, "Crash report persisted: ${crashFile.absolutePath}")
         } catch (e: Exception) {
             Log.w(TAG, "failed to persist crash report: ${e.message}")
+        }
+    }
+
+    private fun pruneOldCrashFiles(crashesDir: File) {
+        try {
+            val files = crashesDir.listFiles { f ->
+                f.isFile && f.name.startsWith("crash_") && f.name.endsWith(".json")
+            } ?: return
+            if (files.size <= MAX_CRASH_FILES) return
+            files.sortWith { a, b ->
+                val cmp = b.lastModified().compareTo(a.lastModified())
+                if (cmp != 0) cmp else b.name.compareTo(a.name)
+            }
+            for (i in MAX_CRASH_FILES until files.size) {
+                try {
+                    files[i].delete()
+                } catch (_: Exception) {
+                }
+            }
+        } catch (_: Exception) {
         }
     }
 }

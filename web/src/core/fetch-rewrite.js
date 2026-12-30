@@ -122,6 +122,17 @@ function installFetchRewrite() {
     return (!coreHasResponded && Date.now() < startupWindowEnd) ? 30 : 0;
   }
 
+  function resolveCoreCredentials(targetUrl, init) {
+    if (init && init.credentials !== undefined) return init.credentials;
+    var sameOriginTarget = false;
+    try {
+      if (global.location && global.location.origin && global.location.origin !== 'null') {
+        sameOriginTarget = new URL(targetUrl).origin === global.location.origin;
+      }
+    } catch (e) {}
+    return sameOriginTarget ? 'same-origin' : 'omit';
+  }
+
   global.fetch = function (resource, init) {
     try {
       // Request object: rebuild against the core origin, keep method/body/signal.
@@ -151,19 +162,11 @@ function installFetchRewrite() {
             }
 
             return bodyPromise.then(function (bodyData) {
-              var sameOriginTarget = false;
-              try {
-                if (global.location && global.location.origin && global.location.origin !== 'null') {
-                  sameOriginTarget = new URL(targetUrl).origin === global.location.origin;
-                }
-              } catch (e) {}
               var nextOpts = {
                 method: reqMethod,
                 headers: reqHeaders,
                 body: bodyData,
-                credentials: (init && init.credentials !== undefined)
-                  ? init.credentials
-                  : (sameOriginTarget ? 'same-origin' : 'omit')
+                credentials: resolveCoreCredentials(targetUrl, init)
               };
               var passthroughKeys = ['mode', 'cache', 'redirect', 'referrer', 'referrerPolicy', 'keepalive'];
               for (var pk = 0; pk < passthroughKeys.length; pk++) {
@@ -198,6 +201,9 @@ function installFetchRewrite() {
             }
           }
           next.headers = headers;
+          if (next.credentials === undefined) {
+            next.credentials = resolveCoreCredentials(url, init);
+          }
 
           return fetchWithStartupRetry(url, next, startupRetryBudget(next.signal, next.body), 0);
         }

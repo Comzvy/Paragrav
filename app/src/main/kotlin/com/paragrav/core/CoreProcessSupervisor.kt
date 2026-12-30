@@ -121,6 +121,7 @@ class CoreProcessSupervisor(
         var attempt = 0
         while (!stopping) {
             var log: Writer? = CoreLogWriter.open(appContext.filesDir)
+            var streamer: Thread? = null
             try {
                 CoreRuntimeState.lastError = null
                 CloudCodeHybridProxy.clearSwitchedAccountOverride()
@@ -135,9 +136,10 @@ class CoreProcessSupervisor(
                     process = proc
 
                     val streamWriter = log
-                    val streamer = Thread({ streamLog(proc, streamWriter) }, "CoreStreamThread")
-                    streamer.isDaemon = true
-                    streamer.start()
+                    val s = Thread({ streamLog(proc, streamWriter) }, "CoreStreamThread")
+                    s.isDaemon = true
+                    streamer = s
+                    s.start()
 
                     ready = waitForReady(proc, log)
                 } finally {
@@ -247,6 +249,13 @@ class CoreProcessSupervisor(
                 // install/launch failure: fail-closed, user retries from the splash.
                 break
             } finally {
+                if (streamer != null) {
+                    try {
+                        streamer.join(500L)
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                    }
+                }
                 CoreLogWriter.closeQuietly(log)
             }
         }

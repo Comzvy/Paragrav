@@ -2376,8 +2376,8 @@ func (s *HybridProxyServer) executeByokAttempt(
 		targetURL, buildErr = ResolveCommandCodeGenerateURL(cand.BaseURL)
 		if buildErr == nil {
 			outPayload = GeminiToCommandCodeRequest(innerGeminiReq, actualModelID, effectiveEffort)
-			if cand.APIKey != "" {
-				setHTTPHeaderCaseInsensitive(reqHeaders, "Authorization", "Bearer "+cand.APIKey)
+			if effectiveAPIKey != "" {
+				setHTTPHeaderCaseInsensitive(reqHeaders, "Authorization", "Bearer "+effectiveAPIKey)
 			}
 			setHTTPHeaderCaseInsensitive(reqHeaders, "User-Agent", "cli")
 			setHTTPHeaderCaseInsensitive(reqHeaders, "x-command-code-version", CommandCodeCLIVersion)
@@ -2393,8 +2393,8 @@ func (s *HybridProxyServer) executeByokAttempt(
 		}
 		if buildErr == nil {
 			outPayload = ApplyGenAIThinkingEffort(innerGeminiReq, effectiveEffort)
-			if cand.APIKey != "" {
-				setHTTPHeaderCaseInsensitive(reqHeaders, "x-goog-api-key", cand.APIKey)
+			if effectiveAPIKey != "" {
+				setHTTPHeaderCaseInsensitive(reqHeaders, "x-goog-api-key", effectiveAPIKey)
 			}
 		}
 	case "anthropic":
@@ -2404,10 +2404,10 @@ func (s *HybridProxyServer) executeByokAttempt(
 		}
 		if buildErr == nil {
 			setHTTPHeaderCaseInsensitive(reqHeaders, "anthropic-version", "2023-06-01")
-			if cand.APIKey != "" {
-				setHTTPHeaderCaseInsensitive(reqHeaders, "x-api-key", cand.APIKey)
+			if effectiveAPIKey != "" {
+				setHTTPHeaderCaseInsensitive(reqHeaders, "x-api-key", effectiveAPIKey)
 				if !IsOfficialAnthropicURL(targetURL) {
-					setHTTPHeaderCaseInsensitive(reqHeaders, "Authorization", "Bearer "+cand.APIKey)
+					setHTTPHeaderCaseInsensitive(reqHeaders, "Authorization", "Bearer "+effectiveAPIKey)
 				}
 			}
 		}
@@ -2459,7 +2459,7 @@ func (s *HybridProxyServer) executeByokAttempt(
 	}
 
 	if buildErr == nil && IsOpenCodeHost(targetURL) {
-		ApplyOpenCodeCompatHeaders(reqHeaders, cand.APIKey)
+		ApplyOpenCodeCompatHeaders(reqHeaders, effectiveAPIKey)
 	}
 	for k, v := range sanitizedCustom {
 		setHTTPHeaderCaseInsensitive(reqHeaders, k, v)

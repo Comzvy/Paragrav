@@ -198,9 +198,10 @@ class OpenUrlWatcher(context: Context) {
         }
 
         private fun isInternalGoogleEndpoint(url: String): Boolean {
-            return url.contains("googleapis.com/oauth2/v2/userinfo")
-                || url.contains("googleapis.com/auth")
-                || url.contains("daily-cloudcode-pa.googleapis.com")
+            val lower = url.lowercase(Locale.US)
+            return lower.contains("googleapis.com/oauth2/v2/userinfo")
+                || lower.contains("googleapis.com/auth")
+                || lower.contains("daily-cloudcode-pa.googleapis.com")
         }
     }
 }

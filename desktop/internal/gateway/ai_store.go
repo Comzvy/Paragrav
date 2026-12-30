@@ -666,13 +666,34 @@ func cloneMap(src map[string]any) map[string]any {
 	if src == nil {
 		return map[string]any{}
 	}
-	b, err := json.Marshal(src)
-	if err != nil {
-		return map[string]any{}
-	}
-	var out map[string]any
-	if err := json.Unmarshal(b, &out); err != nil || out == nil {
-		return map[string]any{}
+	out := make(map[string]any, len(src))
+	for k, v := range src {
+		out[k] = cloneValue(v)
 	}
 	return out
+}
+
+func cloneValue(v any) any {
+	switch tv := v.(type) {
+	case map[string]any:
+		return cloneMap(tv)
+	case []any:
+		out := make([]any, len(tv))
+		for i, item := range tv {
+			out[i] = cloneValue(item)
+		}
+		return out
+	case []string:
+		out := make([]string, len(tv))
+		copy(out, tv)
+		return out
+	case map[string]string:
+		out := make(map[string]string, len(tv))
+		for k, s := range tv {
+			out[k] = s
+		}
+		return out
+	default:
+		return v
+	}
 }

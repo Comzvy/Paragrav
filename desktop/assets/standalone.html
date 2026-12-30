@@ -1203,18 +1203,29 @@
 
       function applyThemeClass() {
         var b = bridge();
+        var ambientOn = Boolean(window.__AG_AMBIENT_THEME__ && window.__AG_AMBIENT_THEME__.enabled);
         var resolved = 'dark';
-        if (themeMode === 'light' || themeMode === 'dark') {
-          resolved = themeMode;
-        } else if (b && typeof b.getSystemTheme === 'function') {
-          resolved = b.getSystemTheme() === 'light' ? 'light' : 'dark';
-        } else if (window.__AG_SYSTEM_THEME__ === 'light' || window.__AG_SYSTEM_THEME__ === 'dark') {
-          resolved = window.__AG_SYSTEM_THEME__;
-        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
-          resolved = 'light';
+        if (!ambientOn) {
+          if (themeMode === 'light' || themeMode === 'dark') {
+            resolved = themeMode;
+          } else if (b && typeof b.getSystemTheme === 'function') {
+            resolved = b.getSystemTheme() === 'light' ? 'light' : 'dark';
+          } else if (window.__AG_SYSTEM_THEME__ === 'light' || window.__AG_SYSTEM_THEME__ === 'dark') {
+            resolved = window.__AG_SYSTEM_THEME__;
+          } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+            resolved = 'light';
+          }
         }
         document.documentElement.classList.remove('light', 'dark');
         document.documentElement.classList.add(resolved);
+        document.documentElement.setAttribute('data-theme', resolved);
+        if (ambientOn) {
+          document.documentElement.setAttribute('data-agy-ambient', 'true');
+          document.documentElement.setAttribute('data-agy-custom-theme', 'true');
+        } else {
+          document.documentElement.removeAttribute('data-agy-ambient');
+          document.documentElement.removeAttribute('data-agy-custom-theme');
+        }
         document.documentElement.style.colorScheme = resolved;
         var label = themeMode.charAt(0).toUpperCase() + themeMode.slice(1);
         var quickBtn = document.getElementById('btn-quick-theme');

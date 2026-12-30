@@ -30,7 +30,7 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' && github.event_name != 'workflow_dispatch' }}
 
 env:
   CGO_ENABLED: '0'
@@ -42,8 +42,6 @@ env:
   ANDROID_JAR_SHA256: '6cea1df3efb77103ac3e2beb9bf4718964b0e0869ab16d39d29d5cbae1c147ad'
   R8_JAR_URL: 'https://dl.google.com/dl/android/maven2/com/android/tools/r8/8.2.42/r8-8.2.42.jar'
   R8_JAR_SHA256: 'a1d7f902d56cfa8d1e8cd64aa250e63549359fcd096eb793286787b1a1e76db1'
-  ANDROID_JSON_URL: 'https://maven-central.storage-download.googleapis.com/maven2/com/vaadin/external/google/android-json/0.0.20131108.vaadin1/android-json-0.0.20131108.vaadin1.jar'
-  ANDROID_JSON_SHA256: 'dfb7bae2f404cfe0b72b4d23944698cb716b7665171812a0a4d0f5926c0fac79'
   EXPECTED_RELEASE_CERT_SHA256: '0806ecbcf5229565f3e30c0c556d9e4f84394d61c9fff51cc92828ed527ad3be'
 
 jobs:
@@ -90,6 +88,28 @@ jobs:
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # 1.100.1
         with:
           toolchain: '1.100.1'
+
+      - name: Cache Pinned Vendor Inputs (Exact Hash Key)
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: |
+            tools/android.jar
+            tools/r8.jar
+            env/bootstrap/bootstrap-aarch64.zip
+            modules/core/pristine/language_server.tar.gz
+          key: paragrav-vendor-${{ runner.os }}-${{ env.TERMUX_BOOTSTRAP_SHA256 }}-${{ env.ANDROID_JAR_SHA256 }}-${{ env.R8_JAR_SHA256 }}-${{ hashFiles('config/upstream.lock.json', 'modules/core/spec/checksums.json') }}
+
+      - name: Cache Rust Cargo & Target
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            rust/target
+          key: paragrav-cargo-test-${{ runner.os }}-${{ hashFiles('rust/Cargo.toml', 'rust/**/Cargo.toml') }}
+          restore-keys: |
+            paragrav-cargo-test-${{ runner.os }}-
 
       - name: Install Android Build Tools & Hydrate Pinned Assets
         run: |
@@ -142,12 +162,10 @@ jobs:
           fi
           echo "${TERMUX_BOOTSTRAP_SHA256}  env/bootstrap/bootstrap-aarch64.zip" | sha256sum -c -
 
-      - name: Build Host Go Patcher & Core Kit + Run Rust Workspace Unit Tests
+      - name: Run Rust Workspace Unit Tests
         run: |
           set -euo pipefail
           cargo test --manifest-path rust/Cargo.toml --workspace
-          mkdir -p go/bin
-          (cd go && go build -trimpath -o bin/agy-patcher ./cmd/agy-patcher && go build -trimpath -o bin/agy-core-kit ./cmd/agy-core-kit)
 
       - name: Build & Validate WebView Bundles + Theme CSS Invariants
         run: |
@@ -164,7 +182,7 @@ jobs:
           fi
           echo "[OK] WebView bundles, byok-proxy.mjs, and CSS invariants passed"
 
-      - name: Run Go Platform Unit Tests (7 Packages)
+      - name: Run Go Platform Unit Tests
         run: |
           set -euo pipefail
           (cd go && go vet ./... && go test -count=1 -v ./...)
@@ -193,7 +211,7 @@ jobs:
           wait "$PROXY_PID" || true
           echo "[OK] Go agy-byok-proxy smoke test passed"
 
-      - name: Setup Gradle & Run Android Host Unit Tests (42 Suites)
+      - name: Setup Gradle & Run Android Host Unit Tests
         uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         with:
           gradle-version: '8.14.9'
@@ -208,11 +226,16 @@ jobs:
           set -euo pipefail
           (cd go && go run ./cmd/agy-test)
 
-      - name: Check Release Workflow Invariants
+      - name: Check Release Workflow & Upstream Contract Invariants
         run: |
           set -euo pipefail
           python3 .github/scripts/check_release_workflow.py
           python3 .github/scripts/test_release_workflow.py
+          node .github/scripts/upstream_watch_contract.test.mjs
+          if ! command -v google-chrome >/dev/null 2>&1 && ! command -v chromium >/dev/null 2>&1 && ! command -v chromium-browser >/dev/null 2>&1; then
+            sudo apt-get update && (sudo apt-get install -y chromium || sudo apt-get install -y chromium-browser)
+          fi
+          node .github/scripts/ui_smoke_check.test.mjs
 
   build:
     name: Build Release APK & Companion Binaries
@@ -272,6 +295,28 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y aapt zipalign apksigner file zip unzip gzip nodejs gcc-aarch64-linux-gnu nsis
 
+      - name: Cache Pinned Vendor Inputs (Exact Hash Key)
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: |
+            tools/android.jar
+            tools/r8.jar
+            env/bootstrap/bootstrap-aarch64.zip
+            modules/core/pristine/language_server.tar.gz
+          key: paragrav-vendor-${{ runner.os }}-${{ env.TERMUX_BOOTSTRAP_SHA256 }}-${{ env.ANDROID_JAR_SHA256 }}-${{ env.R8_JAR_SHA256 }}-${{ hashFiles('config/upstream.lock.json', 'modules/core/spec/checksums.json') }}
+
+      - name: Cache Rust Cargo & Target
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            rust/target
+          key: paragrav-cargo-build-${{ runner.os }}-${{ hashFiles('rust/Cargo.toml', 'rust/**/Cargo.toml') }}
+          restore-keys: |
+            paragrav-cargo-build-${{ runner.os }}-
+
       - name: Hydrate Pinned Vendor Inputs & Tool Jars
         run: |
           set -euo pipefail
@@ -325,7 +370,7 @@ jobs:
           ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
         run: |
           set -euo pipefail
-          mkdir -p env/overlay/bin app/src/main/jniLibs/arm64-v8a dist/companion go/bin
+          mkdir -p env/overlay/bin env/overlay/lib app/src/main/jniLibs/arm64-v8a dist/companion go/bin
 
           # 1. Host Go ELF tools
           (cd go && go build -trimpath -o bin/agy-patcher ./cmd/agy-patcher && go build -trimpath -o bin/agy-core-kit ./cmd/agy-core-kit)
@@ -374,6 +419,22 @@ jobs:
             GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o ../dist/companion/agy-byok-proxy-windows-amd64.exe ./cmd/agy-byok-proxy
           )
 
+          # 6. Verify ELF hygiene (ARMv8.0-A / 16 KiB PT_LOAD / RELRO / BIND_NOW / NEEDED) on ALL built Android artifacts
+          (
+            cd go
+            go run ./cmd/agy-build verify-elf \
+              --rust ../app/src/main/jniLibs/arm64-v8a/libagy_native.so \
+              --rust ../env/overlay/lib/libparagrav-exec.so \
+              --lse-compat ../modules/core/glibc/liblse_compat.so \
+              --go ../env/overlay/bin/agy-svc \
+              --go ../env/overlay/bin/agy-daemon \
+              --go ../env/overlay/bin/agy-fix-paths \
+              --go ../env/overlay/bin/agy-notify \
+              --go ../env/overlay/bin/agy-upgrade \
+              --go ../env/overlay/bin/agy-patcher \
+              --go ../env/overlay/bin/agy-core-kit
+          )
+
       - name: Build Release APK (dist/paragrav.apk)
         env:
           ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
@@ -381,7 +442,8 @@ jobs:
           set -euo pipefail
           # PR, branch, tag, and dispatch builds never receive the release key.
           # Official signing happens later in the protected `sign` job.
-          (cd go && go run ./cmd/agy-build apk --gradle)
+          # --skip-rust prevents overwriting the Go ARM64 CLIs built and ELF-verified above.
+          (cd go && go run ./cmd/agy-build apk --gradle --skip-rust)
 
       - name: Stage Versioned Release Assets
         id: version
@@ -430,13 +492,17 @@ jobs:
           mv dist/core-stage/assets/runtime dist/core-stage/runtime
           mv dist/core-stage/assets/web dist/core-stage/web
           rmdir dist/core-stage/assets
+          MANIFEST_LIST="$(mktemp)"
+          trap 'rm -f "$MANIFEST_LIST"' EXIT
+          (cd dist/core-stage/runtime && find . -type f ! -name 'manifest.json' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sed 's|  \./|  |') > "$MANIFEST_LIST"
           jq -n \
             --arg coreVersion "$CORE_VER" \
             --arg appVersion "$VERSION" \
             --argjson minAppVersionCode "$APP_CODE" \
-            --argjson files "$(cd dist/core-stage/runtime && jq -R -s 'split("\n") | map(select(length>0)) | map(split("  ")) | map({(.[1]): .[0]}) | add // {}' <(find . -type f ! -name 'manifest.json' | sed 's|^\./||' | LC_ALL=C sort | xargs sha256sum))" \
+            --argjson files "$(jq -R -s 'split("\n") | map(select(length>0)) | map(split("  ")) | map({(.[1]): .[0]}) | add // {}' "$MANIFEST_LIST")" \
             '{schemaVersion: 1, coreVersion: $coreVersion, appVersion: $appVersion, minAppVersionCode: $minAppVersionCode, arch: "arm64-v8a", files: $files}' \
             > dist/core-stage/core-manifest.json
+          rm -f "$MANIFEST_LIST"
           (cd dist/core-stage && tar -czf "../$CORE_BUNDLE" core-manifest.json runtime web)
           rm -rf dist/core-stage
 
@@ -445,7 +511,6 @@ jobs:
           mkdir -p dist/desktop-stage/web
           (
             cd desktop
-            GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go vet ./...
             GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -H=windowsgui -X paragrav-desktop/internal/config.AppVersionName=${VERSION}" -o "../dist/desktop-stage/paragrav-desktop.exe" ./cmd/paragrav-desktop
           )
           cp -a web/. dist/desktop-stage/web/

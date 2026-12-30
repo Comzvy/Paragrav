@@ -72,6 +72,14 @@ func (s *Supervisor) markIntentionalStop() {
 	s.restarting = false
 	s.restartLoopRunning = false
 	s.recoveryStart = false
+	if s.restartCancel != nil {
+		s.restartCancel()
+		s.restartCancel = nil
+	}
+	if s.restartStopCh != nil {
+		close(s.restartStopCh)
+		s.restartStopCh = nil
+	}
 	s.stateMu.Unlock()
 }
 
@@ -113,6 +121,15 @@ func (s *Supervisor) runAutoRestartLoop(gen uint64) {
 		s.stateMu.Unlock()
 	}()
 
+	shutdownCtx, cancelShutdown := context.WithCancel(context.Background())
+	s.stateMu.Lock()
+	if s.restartCancel != nil {
+		s.restartCancel()
+	}
+	s.restartCancel = cancelShutdown
+	s.stateMu.Unlock()
+	defer cancelShutdown()
+
 	for {
 		s.stateMu.Lock()
 		if s.restartGen != gen || s.intentionalStop || s.holdAutoRestart || !s.autoRestart {
@@ -142,7 +159,12 @@ func (s *Supervisor) runAutoRestartLoop(gen uint64) {
 
 		s.logs.Append("INFO", fmt.Sprintf("automatic core restart attempt %d/%d in %s", attempt, s.opts.MaxAutoRestarts, delay))
 		timer := time.NewTimer(delay)
-		<-timer.C
+		select {
+		case <-shutdownCtx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
 
 		s.stateMu.RLock()
 		cancelled := s.restartGen != gen || s.intentionalStop || s.holdAutoRestart || !s.autoRestart
@@ -151,7 +173,7 @@ func (s *Supervisor) runAutoRestartLoop(gen uint64) {
 			return
 		}
 
-		ctx, cancel := context.WithTimeout(context.Background(), autoRestartStartBudget)
+		ctx, cancel := context.WithTimeout(shutdownCtx, autoRestartStartBudget)
 		_ = s.startWithMode(ctx, true)
 		cancel()
 
@@ -166,11 +188,26 @@ func (s *Supervisor) IsReadyLocked() bool {
 	return s.ready && s.running && s.proc != nil && !s.proc.isExited()
 }
 
+func (s *Supervisor) stopChForGen(gen uint64) <-chan struct{} {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	if s.restartGen != gen || s.intentionalStop {
+		ch := make(chan struct{})
+		close(ch)
+		return ch
+	}
+	if s.restartStopCh == nil {
+		s.restartStopCh = make(chan struct{})
+	}
+	return s.restartStopCh
+}
+
 func (s *Supervisor) scheduleBudgetRefill() {
 	s.stateMu.RLock()
 	readyAt := s.readyAt
 	pid := s.pid
 	wait := s.opts.SustainedReady
+	gen := s.restartGen
 	s.stateMu.RUnlock()
 	if wait <= 0 {
 		wait = defaultSustainedReady
@@ -178,7 +215,11 @@ func (s *Supervisor) scheduleBudgetRefill() {
 	go func() {
 		timer := time.NewTimer(wait)
 		defer timer.Stop()
-		<-timer.C
+		select {
+		case <-timer.C:
+		case <-s.stopChForGen(gen):
+			return
+		}
 		s.stateMu.Lock()
 		defer s.stateMu.Unlock()
 		if s.ready && s.running && s.pid == pid && s.readyAt.Equal(readyAt) {

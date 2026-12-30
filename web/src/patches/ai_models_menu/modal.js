@@ -709,6 +709,7 @@ function openAiModelsModal(initialProvider, initialTab) {
   var modal = document.createElement('div');
   modal.className = 'agy-ai-modal';
   modal.setAttribute('role', 'dialog');
+  modal.setAttribute('aria-modal', 'true');
   modal.setAttribute('aria-label', 'AI Models & API Keys');
 
   var handle = document.createElement('div');
@@ -855,8 +856,32 @@ function openAiModelsModal(initialProvider, initialTab) {
     }
   }, 1000);
 
+  var modalA11y = (typeof window !== 'undefined' && window.__agModalA11y && typeof window.__agModalA11y.attach === 'function')
+    ? window.__agModalA11y.attach(backdrop, modal, dismissSheet, {
+        canClose: function () { return !isSaving && !isDraggingProfile; },
+        label: 'AI Models & API Keys'
+      })
+    : null;
+  var modalEscFallback = null;
+  if (!modalA11y) {
+    modalEscFallback = function (ev) {
+      if (ev && (ev.key === 'Escape' || ev.keyCode === 27) && !ev.isComposing && !isSaving && !isDraggingProfile) {
+        dismissSheet();
+      }
+    };
+    document.addEventListener('keydown', modalEscFallback, true);
+  }
+
   activeModalCleanup = function () {
     modalClosed = true;
+    if (modalA11y) {
+      try { modalA11y.detach(); } catch (_) {}
+      modalA11y = null;
+    }
+    if (modalEscFallback) {
+      try { document.removeEventListener('keydown', modalEscFallback, true); } catch (_) {}
+      modalEscFallback = null;
+    }
     exportPassphrase = '';
     importPassphrase = '';
     importRawText = '';
@@ -5617,5 +5642,6 @@ function escapeHtml(str) {
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }

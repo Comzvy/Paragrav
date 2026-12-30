@@ -67,6 +67,12 @@ object EngineManager {
     fun getProxyToken(): String = proxy?.getSessionToken() ?: ""
 
     @JvmStatic
+    fun getProxyBootToken(): String = proxy?.getBootToken() ?: ""
+
+    @JvmStatic
+    fun getProxyStartUrl(): String = proxy?.startUrl() ?: ""
+
+    @JvmStatic
     fun getOpenCodePort(): Int = supervisor?.getActivePort() ?: 0
 
     @JvmStatic

@@ -216,7 +216,7 @@ class AgyWebChromeClient private constructor(
 
         /**
          * Creates a WebChromeClient for the Remote Desktop relay WebView, scoped strictly
-         * to `http://127.0.0.1:<remoteRelayPort>` instead of the local core HTTPS origin.
+         * to `http://127.0.0.1:<remoteRelayPort>` instead of the local core HTTP origin.
          */
         @JvmStatic
         fun forRemoteRelayOrigin(
@@ -367,7 +367,7 @@ class AgyWebChromeClient private constructor(
         }
 
         /**
-         * Pure-JVM validator for [MainActivity]: trusts the local core HTTPS origin or,
+         * Pure-JVM validator for [MainActivity]: trusts the local core HTTP origin or,
          * only while the RemoteRelayServer is running, its exact bound loopback HTTP origin.
          */
         @JvmStatic

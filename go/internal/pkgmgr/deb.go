@@ -239,7 +239,7 @@ func DebField(debPath, field string) (string, error) {
 		if hdr.Name != "./control" && hdr.Name != "control" {
 			continue
 		}
-		scanner := bufio.NewScanner(tr)
+        scanner := bufio.NewScanner(io.LimitReader(tr, 4*1024*1024))
 		scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 		for scanner.Scan() {
 			line := strings.TrimRight(scanner.Text(), "\r")

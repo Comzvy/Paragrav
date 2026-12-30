@@ -3,8 +3,12 @@ package com.paragrav.ui.sheets
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.res.ColorStateList
+import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.InsetDrawable
+import android.graphics.drawable.RippleDrawable
 import android.text.InputType
 import android.text.TextUtils
 import android.util.TypedValue
@@ -18,6 +22,7 @@ import com.paragrav.engine.opencode.OpenCodeElfProbe
 import com.paragrav.engine.opencode.OpenCodeInstaller
 import com.paragrav.engine.opencode.OpenCodePrefs
 import com.paragrav.engine.opencode.OpenCodeSupervisor
+import com.paragrav.ui.MainActivity
 import org.json.JSONObject
 import kotlin.math.max
 
@@ -125,13 +130,13 @@ object NativeEngineSheet {
                 }
             }
         }
-        OpenCodeInstaller.setListener(listener)
+        OpenCodeInstaller.addListener(listener)
         sheet.addOnDismissListener {
-            OpenCodeInstaller.setListener(null)
+            OpenCodeInstaller.removeListener(listener)
         }
 
         fun makeGroupDivider(topMarginDp: Int = 0, bottomMarginDp: Int = 0): LinearLayout {
-            val div = sheet.createDivider() as View
+            val div = sheet.createDivider()
             return LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
                 addView(
@@ -324,13 +329,30 @@ object NativeEngineSheet {
                 NativeBottomSheet.BadgeTone.SUCCESS -> p.success
                 else -> p.textSecondary
             }
+            val rippleColor = NativeSheetTheme.withAlpha(fg, if (p.isDark) 0x33 else 0x22)
+            val mask = GradientDrawable().apply {
+                setColor(Color.WHITE)
+                cornerRadius = sheet.dpF(99f)
+            }
             return TextView(activity).apply {
                 text = label
                 isSingleLine = true
+                gravity = Gravity.CENTER
+                minHeight = sheet.dp(48)
+                minimumHeight = sheet.dp(48)
+                minWidth = sheet.dp(48)
+                minimumWidth = sheet.dp(48)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(fg)
-                setPadding(sheet.dp(8), sheet.dp(6), sheet.dp(8), sheet.dp(6))
+                setPadding(sheet.dp(10), sheet.dp(8), sheet.dp(10), sheet.dp(8))
+                background = InsetDrawable(
+                    RippleDrawable(ColorStateList.valueOf(rippleColor), null, mask),
+                    0,
+                    sheet.dp(6),
+                    0,
+                    sheet.dp(6),
+                )
                 isClickable = true
                 isFocusable = true
                 setOnClickListener { onClick() }
@@ -586,7 +608,12 @@ object NativeEngineSheet {
                     }
                 )
                 busyCol.addView(
-                    sheet.createProgressBar(st.percent, fillColor = p.progressFill, heightDp = 6),
+                    sheet.createProgressBar(
+                        st.percent,
+                        fillColor = p.progressFill,
+                        heightDp = 6,
+                        label = "OpenCode ${st.state}",
+                    ),
                     LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT
@@ -664,7 +691,7 @@ object NativeEngineSheet {
                                     addCategory(Intent.CATEGORY_OPENABLE)
                                     type = "*/*"
                                 },
-                                4091
+                                MainActivity.REQUEST_OPENCODE_BINARY_IMPORT
                             )
                         }
                     )
@@ -861,12 +888,8 @@ object NativeEngineSheet {
                     ).apply { topMargin = sheet.dp(10) }
                 )
 
-                advCard.addView(
-                    makeGroupDivider(topMarginDp = 12, bottomMarginDp = 4)
-                )
-
                 if (installed) {
-                    advCard.addView(makeGroupDivider())
+                    advCard.addView(makeGroupDivider(topMarginDp = 12, bottomMarginDp = 4))
                     val sizeStr = formatBytes(binarySize)
                     val uninstallTrailing = if (confirmUninstall) {
                         "Tap again to remove"

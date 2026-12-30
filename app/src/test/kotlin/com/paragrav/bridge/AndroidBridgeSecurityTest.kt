@@ -390,8 +390,8 @@ class AndroidBridgeSecurityTest {
             AndroidBridge.resolveTouchHapticConstant("light", Build.VERSION_CODES.R) == HapticFeedbackConstants.KEYBOARD_TAP,
         )
         assertTrue(
-            "default short kind falls back to KEYBOARD_TAP",
-            AndroidBridge.resolveTouchHapticConstant("snap", Build.VERSION_CODES.R) == HapticFeedbackConstants.KEYBOARD_TAP,
+            "unknown gesture kind is rejected (returns null)",
+            AndroidBridge.resolveTouchHapticConstant("snap", Build.VERSION_CODES.R) == null,
         )
 
         // Safe no-op without attached activity

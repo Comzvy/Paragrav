@@ -10,7 +10,9 @@ import com.paragrav.core.CoreRuntimeState
 import com.paragrav.core.CoreServerService
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.charset.StandardCharsets
@@ -34,6 +36,7 @@ import javax.net.ssl.HttpsURLConnection
 object OpenCodeAuthManager {
 
     private const val TAG = "OpenCodeAuth"
+    private const val MAX_AUTH_RESPONSE_BYTES = 1024 * 1024
     const val DEFAULT_API_BASE_URL = "https://opencode.ai/inference/openai/v1"
     const val DEFAULT_MODELS_URL = "https://opencode.ai/inference/v1/models"
     const val DEFAULT_CONSOLE_URL = "https://opencode.ai/console"
@@ -474,11 +477,13 @@ object OpenCodeAuthManager {
         val key = apiKey.trim()
         if (key.isEmpty()) return ValidationResult(ok = false, error = "API key cannot be empty")
         val target = AiProfileStore.trimTrailingSlashes(modelsUrl.ifBlank { DEFAULT_MODELS_URL })
+        var opened: HttpURLConnection? = null
         return try {
             val url = URL(target)
+            if (!url.userInfo.isNullOrEmpty()) return ValidationResult(ok = false, error = "Invalid endpoint URL")
             val isHttps = url.protocol.equals("https", ignoreCase = true)
-            val isLoopback = url.host in setOf("127.0.0.1", "localhost", "::1")
-            val opened: HttpURLConnection = if (isHttps) {
+            val isLoopback = isLoopbackHttpUrl(url)
+            opened = if (isHttps) {
                 (url.openConnection() as? HttpsURLConnection) ?: return ValidationResult(ok = false, error = "HTTPS connection required")
             } else if (isLoopback) {
                 (url.openConnection() as? HttpURLConnection) ?: return ValidationResult(ok = false, error = "HTTP connection unavailable")
@@ -497,7 +502,7 @@ object OpenCodeAuthManager {
 
             val status = opened.responseCode
             val stream = if (status in 200..299) opened.inputStream else opened.errorStream
-            val body = stream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() } ?: ""
+            val body = readBoundedUtf8(stream)
             if (status == 401 || status == 403) {
                 return ValidationResult(ok = false, error = "OpenCode API key rejected (HTTP $status)")
             }
@@ -509,6 +514,32 @@ object OpenCodeAuthManager {
             ValidationResult(ok = true, email = email)
         } catch (e: Exception) {
             ValidationResult(ok = false, error = e.message ?: "Network error")
+        } finally {
+            try { opened?.disconnect() } catch (_: Throwable) {}
+        }
+    }
+
+    private fun isLoopbackHttpUrl(url: URL): Boolean {
+        if (!url.userInfo.isNullOrEmpty()) return false
+        if (!url.protocol.equals("http", ignoreCase = true)) return false
+        val host = url.host?.lowercase(Locale.US)?.trim('[', ']') ?: return false
+        return host == "127.0.0.1" || host == "localhost" || host == "::1"
+    }
+
+    private fun readBoundedUtf8(stream: InputStream?): String {
+        if (stream == null) return ""
+        return stream.use { input ->
+            val buf = ByteArray(8192)
+            val out = ByteArrayOutputStream()
+            var total = 0
+            while (true) {
+                val n = input.read(buf, 0, minOf(buf.size, MAX_AUTH_RESPONSE_BYTES - total))
+                if (n <= 0) break
+                out.write(buf, 0, n)
+                total += n
+                if (total >= MAX_AUTH_RESPONSE_BYTES) break
+            }
+            String(out.toByteArray(), StandardCharsets.UTF_8)
         }
     }
 

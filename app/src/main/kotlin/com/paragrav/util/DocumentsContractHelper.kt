@@ -7,6 +7,7 @@ import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.util.Log
 import java.io.File
+import java.util.Locale
 
 /**
  * Resolves Storage Access Framework (SAF) tree and document URIs to real filesystem paths
@@ -40,7 +41,7 @@ object DocumentsContractHelper {
     @Suppress("DEPRECATION")
     fun resolveDocumentUriToPath(context: Context?, uri: Uri?): String? {
         if (uri == null) return null
-        val scheme = uri.scheme?.lowercase() ?: ""
+        val scheme = uri.scheme?.lowercase(Locale.US) ?: ""
         if (scheme == "file") {
             return uri.path?.takeIf { it.isNotBlank() }
         }

@@ -130,6 +130,9 @@ object LocalLlmManager {
     @Volatile private var loadedNpuName: String = ""
     @Volatile private var lastFallbackReason: String = ""
     @Volatile private var activePort: Int = LocalModelStore.DEFAULT_PORT
+
+    @JvmStatic
+    fun getActivePort(): Int = activePort
     @Volatile private var effectiveContextSize: Int = 0
     @Volatile private var requestedContextSize: Int = 0
     @Volatile private var loadedThreads: Int = 0
@@ -2639,6 +2642,11 @@ object LocalLlmManager {
             conn.connectTimeout = 1_000
             conn.readTimeout = maxOf(1_000, readTimeoutMs)
             val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            try {
+                stream?.close()
+            } catch (_: IOException) {
+            }
             code in 200..299
         } catch (_: Exception) {
             false

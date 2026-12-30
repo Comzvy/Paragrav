@@ -14,12 +14,14 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
 import java.util.Collections
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.Semaphore
 import java.util.concurrent.ThreadFactory
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
@@ -40,7 +42,8 @@ class LiteRtLmHttpServer(
     private val modelIdProvider: () -> String,
     private val contextSizeProvider: () -> Int,
     private val reasoningBudgetProvider: () -> Int,
-    private val backend: InferenceBackend = DefaultEngineBackend
+    private val backend: InferenceBackend = DefaultEngineBackend,
+    private val authToken: String? = null
 ) {
 
     interface InferenceBackend {
@@ -109,12 +112,13 @@ class LiteRtLmHttpServer(
     @Volatile private var acceptThread: Thread? = null
     private val activeClients: MutableSet<Socket> = Collections.newSetFromMap(ConcurrentHashMap<Socket, Boolean>())
     private val workerSeq = AtomicInteger(1)
+    private val inferenceSlots = Semaphore(MAX_CONCURRENT_INFERENCES)
     private val workerPool = ThreadPoolExecutor(
         4,
-        4,
+        16,
         30L,
         TimeUnit.SECONDS,
-        LinkedBlockingQueue(16),
+        LinkedBlockingQueue(32),
         ThreadFactory { r ->
             Thread(r, "AgyLiteRtHttp-${workerSeq.getAndIncrement()}").apply { isDaemon = true }
         }
@@ -244,6 +248,9 @@ class LiteRtLmHttpServer(
 
             val headers = HashMap<String, String>()
             var headerLines = 0
+            var sawContentLength = false
+            var contentLengthValue: String? = null
+            var sawTransferEncoding = false
             while (true) {
                 val hLine = readAsciiLine(input) ?: break
                 if (hLine.isEmpty()) break
@@ -252,9 +259,29 @@ class LiteRtLmHttpServer(
                 }
                 val colon = hLine.indexOf(':')
                 if (colon > 0) {
-                    headers[hLine.substring(0, colon).trim().lowercase(Locale.US)] =
-                        hLine.substring(colon + 1).trim()
+                    val key = hLine.substring(0, colon).trim().lowercase(Locale.US)
+                    val value = hLine.substring(colon + 1).trim()
+                    if (key == "content-length") {
+                        if (sawContentLength && contentLengthValue != value) {
+                            writeJsonResponse(output, 400, "Bad Request", "{\"error\":{\"message\":\"Conflicting Content-Length headers\"}}")
+                            return
+                        }
+                        if (sawContentLength) {
+                            writeJsonResponse(output, 400, "Bad Request", "{\"error\":{\"message\":\"Duplicate Content-Length header\"}}")
+                            return
+                        }
+                        sawContentLength = true
+                        contentLengthValue = value
+                    } else if (key == "transfer-encoding") {
+                        sawTransferEncoding = true
+                    }
+                    headers[key] = value
                 }
+            }
+
+            if (sawContentLength && sawTransferEncoding) {
+                writeJsonResponse(output, 400, "Bad Request", "{\"error\":{\"message\":\"Conflicting Content-Length and Transfer-Encoding\"}}")
+                return
             }
 
             // Anti-CSRF & anti-DNS-rebinding guards: reject browser cross-origin requests and non-loopback Host headers.
@@ -267,6 +294,10 @@ class LiteRtLmHttpServer(
             }
             if (hostHdr.isNotEmpty() && !isAllowedLoopbackHost(hostHdr)) {
                 writeJsonResponse(output, 403, "Forbidden", "{\"error\":{\"message\":\"Forbidden Host header\"}}")
+                return
+            }
+            if (!isAuthorized(headers)) {
+                writeJsonResponse(output, 401, "Unauthorized", "{\"error\":{\"message\":\"Unauthorized\"}}")
                 return
             }
 
@@ -321,7 +352,17 @@ class LiteRtLmHttpServer(
                     )
                     return
                 }
-                val bodyBytes = readRequestBody(input, headers)
+                val bodyBytes = try {
+                    readRequestBody(input, headers)
+                } catch (e: IOException) {
+                    writeJsonResponse(
+                        output,
+                        400,
+                        "Bad Request",
+                        JSONObject().put("error", JSONObject().put("message", e.message ?: "Invalid request body")).toString()
+                    )
+                    return
+                }
                 val reqJson = try {
                     JSONObject(String(bodyBytes, StandardCharsets.UTF_8))
                 } catch (_: Exception) {
@@ -333,7 +374,20 @@ class LiteRtLmHttpServer(
                     )
                     return
                 }
-                handleChatCompletion(reqJson, output)
+                if (!inferenceSlots.tryAcquire()) {
+                    writeJsonResponse(
+                        output,
+                        503,
+                        "Service Unavailable",
+                        "{\"error\":{\"message\":\"LiteRT-LM inference slots busy\"}}"
+                    )
+                    return
+                }
+                try {
+                    handleChatCompletion(reqJson, output)
+                } finally {
+                    inferenceSlots.release()
+                }
                 return
             }
 
@@ -483,9 +537,34 @@ class LiteRtLmHttpServer(
                     override fun onMessageJson(messageJson: String) {
                         val parsed = parseLiteRtMessageChunk(messageJson, toolCallIndexCounter)
                         synchronized(accumLock) {
-                            if (parsed.textDelta.isNotEmpty()) contentBuilder.append(parsed.textDelta)
-                            if (parsed.thinkingDelta.isNotEmpty()) thinkingBuilder.append(parsed.thinkingDelta)
+                            if (errorMessage != null) return
+                            val remainingChars = MAX_COMPLETION_CHARS - (contentBuilder.length + thinkingBuilder.length)
+                            if (parsed.textDelta.isNotEmpty()) {
+                                if (parsed.textDelta.length > remainingChars) {
+                                    errorMessage = "Completion output exceeded size limit"
+                                    cancelled.set(true)
+                                    try { backend.cancelActiveInference() } catch (_: Throwable) {}
+                                    return
+                                }
+                                contentBuilder.append(parsed.textDelta)
+                            }
+                            if (parsed.thinkingDelta.isNotEmpty()) {
+                                val remAfterText = MAX_COMPLETION_CHARS - (contentBuilder.length + thinkingBuilder.length)
+                                if (parsed.thinkingDelta.length > remAfterText) {
+                                    errorMessage = "Completion output exceeded size limit"
+                                    cancelled.set(true)
+                                    try { backend.cancelActiveInference() } catch (_: Throwable) {}
+                                    return
+                                }
+                                thinkingBuilder.append(parsed.thinkingDelta)
+                            }
                             if (parsed.toolCalls != null) {
+                                if (allToolCalls.length() + parsed.toolCalls.length() > MAX_COMPLETION_TOOL_CALLS) {
+                                    errorMessage = "Tool call count exceeded limit"
+                                    cancelled.set(true)
+                                    try { backend.cancelActiveInference() } catch (_: Throwable) {}
+                                    return
+                                }
                                 for (i in 0 until parsed.toolCalls.length()) {
                                     allToolCalls.put(parsed.toolCalls.get(i))
                                 }
@@ -613,6 +692,21 @@ class LiteRtLmHttpServer(
         return sb.toString()
     }
 
+    private fun isAuthorized(headers: Map<String, String>): Boolean {
+        val expected = authToken
+        if (expected.isNullOrEmpty()) return true
+        val authHdr = headers["authorization"]?.trim().orEmpty()
+        val bearer = if (authHdr.regionMatches(0, "Bearer ", 0, 7, ignoreCase = true)) {
+            authHdr.substring(7).trim()
+        } else {
+            ""
+        }
+        val apiKey = headers["x-api-key"]?.trim().orEmpty()
+        val expectedBytes = expected.toByteArray(StandardCharsets.UTF_8)
+        return (bearer.isNotEmpty() && MessageDigest.isEqual(expectedBytes, bearer.toByteArray(StandardCharsets.UTF_8))) ||
+            (apiKey.isNotEmpty() && MessageDigest.isEqual(expectedBytes, apiKey.toByteArray(StandardCharsets.UTF_8)))
+    }
+
     private fun isAllowedLoopbackHost(rawHost: String): Boolean {
         val h = rawHost.trim().lowercase(Locale.US)
         if (h.isEmpty()) return false
@@ -647,6 +741,9 @@ class LiteRtLmHttpServer(
     }
 
     companion object {
+        private const val MAX_CONCURRENT_INFERENCES = 4
+        private const val MAX_COMPLETION_CHARS = 4 * 1024 * 1024
+        private const val MAX_COMPLETION_TOOL_CALLS = 128
 
         /**
          * Translates an OpenAI `/v1/chat/completions` JSON request into LiteRT-LM's

@@ -24,7 +24,7 @@ import java.io.ByteArrayInputStream
 import java.nio.charset.StandardCharsets
 import java.util.Locale
 
-/** WebView client: OAuth interception, loopback TLS, and static asset serving. */
+/** WebView client: OAuth interception, loopback HTTP/TLS, and static asset serving. */
 class AgyWebViewClient @JvmOverloads constructor(
     private val context: Context,
     private val oauth: OAuthManager,

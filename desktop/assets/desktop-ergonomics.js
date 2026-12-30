@@ -1744,7 +1744,9 @@
     var mode = String(nextMode || 'system').toLowerCase();
     if (mode !== 'dark' && mode !== 'light' && mode !== 'system') mode = 'system';
     var resolved = resolveThemeForMode(mode);
-    var isDark = resolved === 'dark';
+    var ambientOn = Boolean(global.__AG_AMBIENT_THEME__ && global.__AG_AMBIENT_THEME__.enabled);
+    var isDark = ambientOn ? true : (resolved === 'dark');
+    var effectiveTheme = isDark ? 'dark' : 'light';
 
     global.__AG_HOST_THEME__ = mode;
     global.__AG_RESOLVED_THEME__ = resolved;
@@ -1752,15 +1754,15 @@
     if (rootEl) {
       rootEl.classList.toggle('dark', isDark);
       rootEl.classList.toggle('light', !isDark);
-      rootEl.style.colorScheme = resolved;
-      rootEl.setAttribute('data-theme', resolved);
+      rootEl.style.colorScheme = effectiveTheme;
+      rootEl.setAttribute('data-theme', effectiveTheme);
     }
     if (doc && doc.body) {
       doc.body.classList.toggle('theme-dark', isDark);
       doc.body.classList.toggle('theme-light', !isDark);
       doc.body.classList.toggle('dark', isDark);
       doc.body.classList.toggle('light', !isDark);
-      doc.body.setAttribute('data-agy-theme', resolved);
+      doc.body.setAttribute('data-agy-theme', effectiveTheme);
     }
 
     var span = doc && doc.getElementById('agy-sb-theme-text');
@@ -5042,6 +5044,66 @@
     return clampModelFlyoutsIntoViewport();
   }
 
+  function toggleClassIfChanged(el, cls, on) {
+    if (!el || !el.classList) return;
+    if (on) {
+      if (!el.classList.contains(cls)) el.classList.add(cls);
+    } else if (el.classList.contains(cls)) {
+      el.classList.remove(cls);
+    }
+  }
+
+  // Stamp semantic parent marker classes so desktop-ergonomics.css requires zero :has() selectors.
+  function syncDesktopParentMarkers() {
+    if (!doc || !doc.body) return;
+
+    toggleClassIfChanged(doc.body, 'agy-has-maximize-pane', Boolean(doc.querySelector('[data-testid="toggle-maximize-pane"]')));
+
+    var rightClusters = doc.querySelectorAll('div.absolute.right-0');
+    for (var rc = 0; rc < rightClusters.length; rc++) {
+      toggleClassIfChanged(rightClusters[rc], 'agy-has-aux-sidebar', Boolean(rightClusters[rc].querySelector('[data-testid="toggle-aux-sidebar"]')));
+    }
+
+    var splitRoots = doc.querySelectorAll('.settings-modal-container [data-split-root="true"]');
+    for (var sr = 0; sr < splitRoots.length; sr++) {
+      var first = splitRoots[sr].firstElementChild;
+      var last = splitRoots[sr].lastElementChild;
+      if (first) toggleClassIfChanged(first, 'agy-has-settings-sidebar', Boolean(first.querySelector('[data-testid="settings-sidebar"]')));
+      if (last) toggleClassIfChanged(last, 'agy-has-settings-scroller', Boolean(last.querySelector('[data-testid="settings-main-scroller"]')));
+    }
+
+    var sidebars = doc.querySelectorAll('[data-testid="settings-sidebar"] > div');
+    for (var sb = 0; sb < sidebars.length; sb++) {
+      toggleClassIfChanged(sidebars[sb], 'agy-has-account-nav', Boolean(sidebars[sb].querySelector('[data-testid="settings-nav-item-Account"]')));
+    }
+
+    var overlays = doc.querySelectorAll('.agy-overlay, [role="menu"]');
+    for (var ov = 0; ov < overlays.length; ov++) {
+      var el = overlays[ov];
+      toggleClassIfChanged(el, 'agy-has-model-selector', Boolean(el.querySelector('[data-testid="model-selector-panel"]')));
+      toggleClassIfChanged(el, 'agy-has-orch-row', Boolean(el.querySelector('[data-testid="orchestrator-picker-row"]')));
+      toggleClassIfChanged(el, 'agy-has-orch-effort', Boolean(el.querySelector('[data-testid="orchestrator-picker-effort"]')));
+      toggleClassIfChanged(el, 'agy-has-effort-option', Boolean(el.querySelector('[data-testid="model-selector-effort-option"]')));
+      toggleClassIfChanged(el, 'agy-has-menuitemradio', Boolean(el.querySelector('[role="menuitemradio"]')));
+      toggleClassIfChanged(el, 'agy-has-quota-panel', Boolean(el.querySelector('[data-testid="model-quota-panel"]')));
+    }
+
+    var hapticsContainers = doc.querySelectorAll('div.space-y-2, section');
+    for (var hc = 0; hc < hapticsContainers.length; hc++) {
+      var hEl = hapticsContainers[hc];
+      if (hEl.tagName === 'SECTION') {
+        toggleClassIfChanged(hEl, 'agy-has-haptics-row', Boolean(hEl.querySelector('#agy-touch-vibration-row')));
+      } else {
+        toggleClassIfChanged(hEl, 'agy-has-haptics-row', Boolean(hEl.querySelector('#agy-touch-vibration-row, #touch-haptics, [data-agy-haptics-setting="1"]')));
+      }
+    }
+
+    var fastPicks = doc.querySelectorAll('[data-testid="fast-pick-viewport"]');
+    for (var fp = 0; fp < fastPicks.length; fp++) {
+      toggleClassIfChanged(fastPicks[fp], 'agy-has-fastpick', Boolean(fastPicks[fp].querySelector('[data-testid="fastpick"]')));
+    }
+  }
+
   var polishTimer = 0;
   function runDesktopDomPolish() {
     if (!doc || !doc.body) return;
@@ -5053,6 +5115,7 @@
       }
       return;
     }
+    syncDesktopParentMarkers();
     mountWindowControls();
     wireAppMenuTriggers();
     if (!isStandalonePage()) {
@@ -5144,15 +5207,20 @@
             break;
           }
           if (sawFlyoutChange) {
+            try { syncDesktopParentMarkers(); } catch (_) {}
             try { stripModelPickerNativeTitles(); } catch (_) {}
             if (typeof global.requestAnimationFrame === 'function') {
               global.requestAnimationFrame(function () {
                 try {
+                  syncDesktopParentMarkers();
                   stripModelPickerNativeTitles();
                   clampModelFlyoutsIntoViewport();
                 } catch (_) {}
                 global.requestAnimationFrame(function () {
-                  try { clampModelFlyoutsIntoViewport(); } catch (_) {}
+                  try {
+                    syncDesktopParentMarkers();
+                    clampModelFlyoutsIntoViewport();
+                  } catch (_) {}
                 });
               });
             } else {
@@ -5160,6 +5228,7 @@
             }
           }
           if (sawUiChange) {
+            try { syncDesktopParentMarkers(); } catch (_) {}
             if (doc.querySelector('[data-side-panel-strip]')) {
               scheduleTopbarClearance();
             }

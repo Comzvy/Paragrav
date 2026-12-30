@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 
 	"agy/pkg/byok"
 )
@@ -137,7 +138,9 @@ func writeFileAtomic(targetPath string, content []byte, secret bool) error {
 
 	if secret {
 		_ = os.Chmod(tmpPath, 0o600)
-		byok.EnforceWindowsUserOnlyACL(tmpPath, false)
+		if ok := byok.EnforceWindowsUserOnlyACL(tmpPath, false); !ok && runtime.GOOS == "windows" {
+			return fmt.Errorf("enforce owner-only ACL on temp secret file %s", tmpPath)
+		}
 	}
 	if err := os.Rename(tmpPath, absPath); err != nil {
 		return fmt.Errorf("rename temp file: %w", err)
@@ -145,7 +148,9 @@ func writeFileAtomic(targetPath string, content []byte, secret bool) error {
 	cleanup = false
 	if secret {
 		_ = os.Chmod(absPath, 0o600)
-		byok.EnforceWindowsUserOnlyACL(absPath, false)
+		if ok := byok.EnforceWindowsUserOnlyACL(absPath, false); !ok && runtime.GOOS == "windows" {
+			return fmt.Errorf("enforce owner-only ACL on secret file %s", absPath)
+		}
 	}
 	return nil
 }

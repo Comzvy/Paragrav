@@ -3,7 +3,9 @@ package gateway
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,36 +14,6 @@ import (
 
 	"agy/pkg/byok"
 )
-
-// sanitizeOpenAIMessages ensures messages arrays have valid string/array content
-// and non-empty tool results before forwarding to OpenAI-compatible upstreams.
-func sanitizeOpenAIMessages(req map[string]any) {
-	if req == nil {
-		return
-	}
-	msgs, ok := req["messages"].([]any)
-	if !ok {
-		return
-	}
-	for _, raw := range msgs {
-		m, ok := raw.(map[string]any)
-		if !ok || m == nil {
-			continue
-		}
-		role, _ := m["role"].(string)
-		if role == "tool" {
-			if c, has := m["content"]; !has || c == nil {
-				m["content"] = "(no output)"
-			} else if s, ok := c.(string); ok && s == "" {
-				m["content"] = "(no output)"
-			}
-		} else if role == "user" {
-			if c, has := m["content"]; !has || c == nil {
-				m["content"] = " "
-			}
-		}
-	}
-}
 
 func sanitizeAnthropicToolID(rawID string) string {
 	trimmed := strings.TrimSpace(rawID)
@@ -532,7 +504,7 @@ func convertAnthropicToOpenAIResponse(anthResp map[string]any, fallbackModel str
 	}
 }
 
-func streamAnthropicSSEToOpenAI(w http.ResponseWriter, upstream io.Reader, fallbackModel string) {
+func streamAnthropicSSEToOpenAI(ctx context.Context, w http.ResponseWriter, upstream io.Reader, fallbackModel string) error {
 	hdr := w.Header()
 	hdr.Set("Content-Type", "text/event-stream; charset=utf-8")
 	hdr.Set("Cache-Control", "no-cache")
@@ -549,6 +521,7 @@ func streamAnthropicSSEToOpenAI(w http.ResponseWriter, upstream io.Reader, fallb
 	inputTokens := 0
 	outputTokens := 0
 	sentRole := false
+	var streamErr error
 
 	emitChunk := func(delta map[string]any, finishReason any, usage map[string]any) {
 		chunk := map[string]any{
@@ -581,8 +554,14 @@ func streamAnthropicSSEToOpenAI(w http.ResponseWriter, upstream io.Reader, fallb
 
 	reader := bufio.NewReaderSize(upstream, 32*1024)
 	for {
+		if ctx != nil && ctx.Err() != nil {
+			return ctx.Err()
+		}
 		line, err := readBoundedLine(reader, byok.MaxSSELineBytes)
 		if err != nil && len(line) == 0 {
+			if err != io.EOF {
+				streamErr = err
+			}
 			break
 		}
 		trimmed := strings.TrimSpace(string(line))
@@ -704,20 +683,28 @@ func streamAnthropicSSEToOpenAI(w http.ResponseWriter, upstream io.Reader, fallb
 								errMsg = m
 							}
 						}
+						streamErr = errors.New(errMsg)
 						emitChunk(map[string]any{"content": fmt.Sprintf("\n\n[Anthropic Error: %s]", errMsg)}, "stop", nil)
 					}
 				}
 			}
 		}
 		if err != nil {
+			if err != io.EOF {
+				streamErr = err
+			}
 			break
 		}
 	}
 
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
 	_, _ = w.Write([]byte("data: [DONE]\n\n"))
 	if hasFlusher {
 		flusher.Flush()
 	}
+	return streamErr
 }
 
 func writeAnthropicJSONAsOpenAISSE(w http.ResponseWriter, body []byte, fallbackModel string) {

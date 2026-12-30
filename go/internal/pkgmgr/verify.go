@@ -3,6 +3,8 @@ package pkgmgr
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"os"
@@ -119,6 +121,15 @@ func gpgvEnv(prefix string) []string {
 	return env
 }
 
+func hasValidGPGStatus(status string) bool {
+	for _, line := range strings.Split(status, "\n") {
+		if strings.HasPrefix(line, "[GNUPG:] GOODSIG ") || strings.HasPrefix(line, "[GNUPG:] VALIDSIG ") {
+			return true
+		}
+	}
+	return false
+}
+
 func runGPGV(cfg *Config, keyring string, args ...string) error {
 	bin, err := lookGPGV(cfg.Prefix)
 	if err != nil {
@@ -140,8 +151,7 @@ func runGPGV(cfg *Config, keyring string, args ...string) error {
 		}
 		return fmt.Errorf("repository signature check failed: %s", firstLine(msg))
 	}
-	status := stdout.String()
-	if !strings.Contains(status, "[GNUPG:] GOODSIG") && !strings.Contains(status, "[GNUPG:] VALIDSIG") {
+	if !hasValidGPGStatus(stdout.String()) {
 		return fmt.Errorf("repository signature check failed: gpgv did not report a good signature")
 	}
 	return nil
@@ -186,14 +196,21 @@ func VerifyInRelease(cfg *Config, path string) (*ReleaseMeta, error) {
 	if !bytes.Contains(raw, []byte(clearsignBegin)) || !bytes.Contains(raw, []byte(clearsignSig)) {
 		return nil, unsignedRepoError()
 	}
+	outTmp, err := os.CreateTemp(cfg.PkgRoot, ".inrelease-verified-*")
+	if err != nil {
+		return nil, err
+	}
+	outPath := outTmp.Name()
+	_ = outTmp.Close()
+	defer os.Remove(outPath)
 	if err := withKeyring(cfg, func(kr string) error {
-		return runGPGV(cfg, kr, path)
+		return runGPGV(cfg, kr, "--output", outPath, path)
 	}); err != nil {
 		return nil, err
 	}
-	payload, err := ExtractClearsignedPayload(raw)
-	if err != nil {
-		return nil, err
+	payload, err := os.ReadFile(outPath)
+	if err != nil || len(payload) == 0 || len(payload) > maxReleaseBytes {
+		return nil, fmt.Errorf("verified InRelease payload is missing or exceeds size limit")
 	}
 	return parseReleaseMeta(payload)
 }
@@ -301,12 +318,17 @@ func parseReleaseTime(s string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-func acceptedReleasePath(cfg *Config) string {
-	return filepath.Join(cfg.PkgIndex, "accepted-release")
+func acceptedReleasePath(cfg *Config, repoURL string) string {
+	clean := strings.TrimRight(strings.TrimSpace(repoURL), "/")
+	if clean == "" {
+		return filepath.Join(cfg.PkgIndex, "accepted-release")
+	}
+	sum := sha256.Sum256([]byte(clean))
+	return filepath.Join(cfg.PkgIndex, "accepted-release."+hex.EncodeToString(sum[:8]))
 }
 
-func loadAcceptedReleaseDate(cfg *Config) (time.Time, bool) {
-	data, err := os.ReadFile(acceptedReleasePath(cfg))
+func loadAcceptedReleaseDate(cfg *Config, repoURL string) (time.Time, bool) {
+	data, err := os.ReadFile(acceptedReleasePath(cfg, repoURL))
 	if err != nil {
 		return time.Time{}, false
 	}
@@ -321,18 +343,18 @@ func loadAcceptedReleaseDate(cfg *Config) (time.Time, bool) {
 	return t, true
 }
 
-func storeAcceptedReleaseDate(cfg *Config, t time.Time) error {
+func storeAcceptedReleaseDate(cfg *Config, repoURL string, t time.Time) error {
 	if t.IsZero() {
 		return nil
 	}
-	return writeAtomicFile(acceptedReleasePath(cfg), []byte(t.UTC().Format(time.RFC3339)+"\n"), 0o644)
+	return writeAtomicFile(acceptedReleasePath(cfg, repoURL), []byte(t.UTC().Format(time.RFC3339)+"\n"), 0o644)
 }
 
 func rejectRollback(cfg *Config, meta *ReleaseMeta, repoURL string) error {
 	if meta == nil || !meta.HasDate {
 		return nil
 	}
-	prev, ok := loadAcceptedReleaseDate(cfg)
+	prev, ok := loadAcceptedReleaseDate(cfg, repoURL)
 	if !ok {
 		return nil
 	}

@@ -197,7 +197,7 @@ func VerifyAlignment(apkPath string, alignment int) (bool, []string) {
 }
 
 // AlignWithBinary attempts alignment via the system `zipalign` binary, requesting
-// 16 KiB pages for .so entries (-P 16384) and falling back to -p for older builds.
+// 16 KiB pages for .so entries (-P 16, in KiB) and falling back to -p for older builds.
 func AlignWithBinary(inAPK, outAPK string, alignment int) bool {
 	if alignment <= 0 {
 		alignment = DefaultAlignment
@@ -206,7 +206,11 @@ func AlignWithBinary(inAPK, outAPK string, alignment int) bool {
 	if err != nil {
 		return false
 	}
-	cmd := exec.Command(zipalignBin, "-f", "-p", "-P", strconv.Itoa(SoAlignment), strconv.Itoa(alignment), inAPK, outAPK)
+	pageSizeKB := SoAlignment / 1024
+	if pageSizeKB <= 0 {
+		pageSizeKB = 16
+	}
+	cmd := exec.Command(zipalignBin, "-f", "-p", "-P", strconv.Itoa(pageSizeKB), strconv.Itoa(alignment), inAPK, outAPK)
 	if err := cmd.Run(); err == nil {
 		return true
 	}

@@ -83,6 +83,7 @@ import com.paragrav.util.ViewParams
 import com.paragrav.voice.VoiceBridge
 import org.json.JSONObject
 import java.io.File
+import java.lang.ref.WeakReference
 import java.util.ArrayList
 
 /**
@@ -414,11 +415,11 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
                 val tm = themeManager ?: return@runOnUiThread
                 if (mode == "dark" || mode == "light" || mode == "system") {
                     tm.setTheme(mode)
-                }
-                if (visual == "dark" || visual == "light") {
+                } else if (visual == "dark" || visual == "light") {
                     tm.onVisualThemeChanged(visual)
+                } else {
+                    applyNativeThemeColorsOnUiThread()
                 }
-                applyNativeThemeColorsOnUiThread()
             }
         }
         com.paragrav.engine.opencode.EngineManager.onOpenEngineSheet = {
@@ -1173,12 +1174,12 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
             activeActivity = null
         }
         CoreRuntimeState.removeStateListener(coreStateListener)
+        OpenCodeAiModelsDialog.dismissForActivity(this)
         if (activeActivity === null) {
             com.paragrav.engine.opencode.EngineManager.onUiReady = null
             com.paragrav.engine.opencode.EngineManager.onThemeChanged = null
             com.paragrav.engine.opencode.EngineManager.onOpenEngineSheet = null
             com.paragrav.engine.opencode.EngineManager.onOpenAiModelsSheet = null
-            OpenCodeAiModelsDialog.dismissActive()
         }
         AppLifecycle.destroy(handler)
         filePathCallback?.let { cb ->
@@ -1469,9 +1470,8 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
 
     private fun refreshTheme(config: Configuration? = null) {
         val tm = themeManager
-        ThemeRefresher.refresh(this, tm, rootLayout, splash, webViewHost)
+        ThemeRefresher.refresh(this, tm, rootLayout, splash, webViewHost, config)
         storageAccessScreen?.refresh()
-        splash?.refresh()
         remoteSessionHost?.applyTheme(tm)
         nativeSheetRouter?.refreshTheme(NativeSheetTheme.resolve(this, tm))
         LauncherIconSwitcher.scheduleSwitch(ThemeController.resolveLauncherVariant(this, config))
@@ -2125,6 +2125,7 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
             val uri = data?.data
             if (resultCode == RESULT_OK && uri != null) {
                 val appCtx = applicationContext ?: this
+                val actRef = WeakReference(this)
                 Thread({
                     val ok = com.paragrav.engine.opencode.OpenCodeInstaller.importFromUriOrPath(appCtx, uri.toString())
                     val st = com.paragrav.engine.opencode.OpenCodeInstaller.getState()
@@ -2137,18 +2138,26 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
                     } catch (_: Throwable) {
                         if (ok) "{\"state\":\"installed\",\"message\":\"Binary imported\"}" else "{\"state\":\"error\",\"lastError\":\"Import failed\"}"
                     }
-                    runOnUiThread {
-                        if (!isFinishing && !isDestroyed) {
-                            try {
-                                webViewHost?.getWebView()?.evaluateJavascript(
-                                    "window.__onAgOpenCodeEngineEvent && window.__onAgOpenCodeEngineEvent($payload);",
-                                    null
-                                )
-                            } catch (_: Throwable) {
+                    val safePayload = AndroidBridge.escapeJsonForEvaluateJavascript(payload)
+                    val act = actRef.get() ?: return@Thread
+                    if (!act.isFinishing && !act.isDestroyed) {
+                        act.runOnUiThread {
+                            val live = actRef.get() ?: return@runOnUiThread
+                            if (!live.isFinishing && !live.isDestroyed) {
+                                try {
+                                    live.webViewHost?.getWebView()?.evaluateJavascript(
+                                        "window.__onAgOpenCodeEngineEvent && window.__onAgOpenCodeEngineEvent($safePayload);",
+                                        null,
+                                    )
+                                } catch (_: Throwable) {
+                                }
                             }
                         }
                     }
-                }, "OpenCodeBinaryImport").start()
+                }, "OpenCodeBinaryImport").apply {
+                    isDaemon = true
+                    start()
+                }
             }
             return
         }
@@ -2355,7 +2364,7 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
         private const val REQUEST_MANAGE_ALL_FILES = 101
         private const val REQUEST_FILE_CHOOSER = 1002
         const val REQUEST_DIR_CHOOSER = 2002
-        private const val REQUEST_OPENCODE_BINARY_IMPORT = 4091
+        const val REQUEST_OPENCODE_BINARY_IMPORT = 4091
         const val REQUEST_LOCAL_MODEL_CHOOSER = 2003
         const val REQUEST_RECORD_AUDIO = 9002
         const val REQUEST_VOICE_RECOGNITION = 9003

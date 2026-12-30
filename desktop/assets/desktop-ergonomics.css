@@ -47,19 +47,19 @@ html[data-agy-desktop-platform="windows"]:not([data-agy-native-titlebar="true"])
 
 /* When the right panel is open (toggle-maximize-pane + toggle-aux-sidebar both shown, ~60px
    total to the left of the 138px window controls), reserve 208px so tabs & '+' never overlap. */
-html[data-agy-desktop-platform="windows"]:not([data-agy-native-titlebar="true"]) body:not([data-paragrav-standalone="1"]):has([data-testid="toggle-maximize-pane"]) .agy-layout-vars,
-html[data-agy-desktop-platform="windows"]:not([data-agy-native-titlebar="true"]) body:not([data-paragrav-standalone="1"]):has([data-testid="toggle-maximize-pane"]) [data-testid="pane-titlebar-toolbar"],
-html[data-agy-desktop-platform="windows"]:not([data-agy-native-titlebar="true"]) body:not([data-paragrav-standalone="1"]):has([data-testid="toggle-maximize-pane"]) [data-side-panel-strip] {
+html[data-agy-desktop-platform="windows"]:not([data-agy-native-titlebar="true"]) body:not([data-paragrav-standalone="1"]).agy-has-maximize-pane .agy-layout-vars,
+html[data-agy-desktop-platform="windows"]:not([data-agy-native-titlebar="true"]) body:not([data-paragrav-standalone="1"]).agy-has-maximize-pane [data-testid="pane-titlebar-toolbar"],
+html[data-agy-desktop-platform="windows"]:not([data-agy-native-titlebar="true"]) body:not([data-paragrav-standalone="1"]).agy-has-maximize-pane [data-side-panel-strip] {
   --right-cluster-width: 208px !important;
 }
 
 /* Hide redundant Electron window/avatar spacers inside the top-right aux button cluster */
-html[data-agy-desktop-platform="windows"]:not([data-agy-native-titlebar="true"]) body:not([data-paragrav-standalone="1"]) div.absolute.right-0:has([data-testid="toggle-aux-sidebar"]) [data-testid="window-controls-reserve"],
-html[data-agy-desktop-platform="windows"]:not([data-agy-native-titlebar="true"]) body:not([data-paragrav-standalone="1"]) div.absolute.right-0:has([data-testid="toggle-aux-sidebar"]) [aria-hidden="true"][style*="width: 73"] {
+html[data-agy-desktop-platform="windows"]:not([data-agy-native-titlebar="true"]) body:not([data-paragrav-standalone="1"]) div.absolute.right-0.agy-has-aux-sidebar [data-testid="window-controls-reserve"],
+html[data-agy-desktop-platform="windows"]:not([data-agy-native-titlebar="true"]) body:not([data-paragrav-standalone="1"]) div.absolute.right-0.agy-has-aux-sidebar [aria-hidden="true"][style*="width: 73"] {
   display: none !important;
 }
 
-html[data-agy-desktop-platform="windows"]:not([data-agy-native-titlebar="true"]) body:not([data-paragrav-standalone="1"]) div.absolute.right-0:has([data-testid="toggle-aux-sidebar"]) {
+html[data-agy-desktop-platform="windows"]:not([data-agy-native-titlebar="true"]) body:not([data-paragrav-standalone="1"]) div.absolute.right-0.agy-has-aux-sidebar {
   right: 140px !important;
   top: 0 !important;
   height: 38px !important;
@@ -71,7 +71,7 @@ html[data-agy-desktop-platform="windows"]:not([data-agy-native-titlebar="true"])
   z-index: 99950 !important;
 }
 
-html[data-agy-desktop-platform="windows"]:not([data-agy-native-titlebar="true"]) body:not([data-paragrav-standalone="1"]) div.absolute.right-0:has([data-testid="toggle-aux-sidebar"]) > div {
+html[data-agy-desktop-platform="windows"]:not([data-agy-native-titlebar="true"]) body:not([data-paragrav-standalone="1"]) div.absolute.right-0.agy-has-aux-sidebar > div {
   background: transparent !important;
   box-shadow: none !important;
   padding-right: 0 !important;
@@ -535,7 +535,7 @@ html.dark[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] bod
 /* Widen mad SplitPane's OUTER first pane from 224px -> 248px (fixing #112 Issue #1:
    previously only the inner child was 248px inside a 224px overflow:hidden split pane,
    slicing off the right 24px of Search settings, nav pills, and the vertical divider!). */
-html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .settings-modal-container [data-split-root="true"] > div:first-child:has([data-testid="settings-sidebar"]) {
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .settings-modal-container [data-split-root="true"] > div:first-child.agy-has-settings-sidebar {
   width: 248px !important;
   min-width: 248px !important;
   max-width: 248px !important;
@@ -544,14 +544,14 @@ html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .se
   box-sizing: border-box !important;
 }
 
-html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .settings-modal-container [data-split-root="true"] > div:first-child:has([data-testid="settings-sidebar"]) > div {
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .settings-modal-container [data-split-root="true"] > div:first-child.agy-has-settings-sidebar > div {
   width: 100% !important;
   max-width: 100% !important;
   min-width: 0 !important;
   box-sizing: border-box !important;
 }
 
-html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .settings-modal-container [data-split-root="true"] > div:last-child:has([data-testid="settings-main-scroller"]) {
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .settings-modal-container [data-split-root="true"] > div:last-child.agy-has-settings-scroller {
   flex: 1 1 0% !important;
   min-width: 0 !important;
   width: auto !important;
@@ -681,7 +681,7 @@ html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [da
 }
 
 /* Full-width edge-to-edge horizontal divider above bottom Account footer meeting vertical border-right */
-html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="settings-sidebar"] > div:has([data-testid="settings-nav-item-Account"]),
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="settings-sidebar"] > div.agy-has-account-nav,
 html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="settings-sidebar"] > button[data-testid="settings-nav-item-Account"] {
   flex-shrink: 0 !important;
   width: 100% !important;
@@ -693,7 +693,7 @@ html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [da
   background-color: transparent !important;
 }
 
-html.dark[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="settings-sidebar"] > div:has([data-testid="settings-nav-item-Account"]),
+html.dark[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="settings-sidebar"] > div.agy-has-account-nav,
 html.dark[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="settings-sidebar"] > button[data-testid="settings-nav-item-Account"] {
   border-top-color: var(--border, rgba(255, 255, 255, 0.10)) !important;
 }
@@ -820,9 +820,9 @@ html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [da
  *    CRITICAL (Items #6A, #6B, #138, #152):
  *    - NEVER apply backdrop-filter, contain:layout, transform, or translate to
  *      .surface-glass, parent .agy-overlay, or [data-testid="model-selector-panel"]!
- *    - ALWAYS scope submenu :has(...) selectors with :not(:has([data-testid="model-selector-panel"]))
- *      (and Effort with :not(:has([data-testid="orchestrator-picker-row"]))) because Base UI
- *      renders submenus inline inside the parent .agy-overlay — unscoped :has(...) rules match
+ *    - ALWAYS scope submenu marker selectors with :not(.agy-has-model-selector)
+ *      (and Effort with :not(.agy-has-orch-row)) because Base UI
+ *      renders submenus inline inside the parent .agy-overlay — unscoped marker rules match
  *      the parent Model Picker on hover and cause width/padding jumps!
  *    - Use 100% solid opaque hex surfaces (#FFFFFF Light / #1E2024 Dark), fixed non-jittering
  *      widths, invariant font-weight/padding/gap across all hover/highlighted/open states, and
@@ -843,12 +843,12 @@ html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [da
 }
 
 html:not(.dark):not([data-agy-ambient="true"])[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay.surface-glass,
-html:not(.dark):not([data-agy-ambient="true"])[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay:has([data-testid="model-selector-panel"]),
-html:not(.dark):not([data-agy-ambient="true"])[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay:has([data-testid="orchestrator-picker-row"]):not(:has([data-testid="model-selector-panel"])),
-html:not(.dark):not([data-agy-ambient="true"])[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay:has([data-testid="orchestrator-picker-effort"]):not(:has([data-testid="orchestrator-picker-row"])):not(:has([data-testid="model-selector-panel"])),
-html:not(.dark):not([data-agy-ambient="true"])[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay:has([data-testid="model-selector-effort-option"]):not(:has([data-testid="orchestrator-picker-row"])):not(:has([data-testid="model-selector-panel"])),
-html:not(.dark):not([data-agy-ambient="true"])[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay:has([role="menuitemradio"]):not(:has([data-testid="orchestrator-picker-row"])):not(:has([data-testid="model-selector-panel"])),
-html:not(.dark):not([data-agy-ambient="true"])[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay:has([data-testid="model-quota-panel"]):not(:has([data-testid="model-selector-panel"])) {
+html:not(.dark):not([data-agy-ambient="true"])[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay.agy-has-model-selector,
+html:not(.dark):not([data-agy-ambient="true"])[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay.agy-has-orch-row:not(.agy-has-model-selector),
+html:not(.dark):not([data-agy-ambient="true"])[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay.agy-has-orch-effort:not(.agy-has-orch-row):not(.agy-has-model-selector),
+html:not(.dark):not([data-agy-ambient="true"])[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay.agy-has-effort-option:not(.agy-has-orch-row):not(.agy-has-model-selector),
+html:not(.dark):not([data-agy-ambient="true"])[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay.agy-has-menuitemradio:not(.agy-has-orch-row):not(.agy-has-model-selector),
+html:not(.dark):not([data-agy-ambient="true"])[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay.agy-has-quota-panel:not(.agy-has-model-selector) {
   --card: #FFFFFF;
   --background: #FFFFFF;
   --color-card: #FFFFFF;
@@ -860,12 +860,12 @@ html:not(.dark):not([data-agy-ambient="true"])[data-agy-desktop-platform="window
 }
 
 html.dark:not([data-agy-ambient="true"])[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay.surface-glass,
-html.dark:not([data-agy-ambient="true"])[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay:has([data-testid="model-selector-panel"]),
-html.dark:not([data-agy-ambient="true"])[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay:has([data-testid="orchestrator-picker-row"]):not(:has([data-testid="model-selector-panel"])),
-html.dark:not([data-agy-ambient="true"])[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay:has([data-testid="orchestrator-picker-effort"]):not(:has([data-testid="orchestrator-picker-row"])):not(:has([data-testid="model-selector-panel"])),
-html.dark:not([data-agy-ambient="true"])[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay:has([data-testid="model-selector-effort-option"]):not(:has([data-testid="orchestrator-picker-row"])):not(:has([data-testid="model-selector-panel"])),
-html.dark:not([data-agy-ambient="true"])[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay:has([role="menuitemradio"]):not(:has([data-testid="orchestrator-picker-row"])):not(:has([data-testid="model-selector-panel"])),
-html.dark:not([data-agy-ambient="true"])[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay:has([data-testid="model-quota-panel"]):not(:has([data-testid="model-selector-panel"])) {
+html.dark:not([data-agy-ambient="true"])[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay.agy-has-model-selector,
+html.dark:not([data-agy-ambient="true"])[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay.agy-has-orch-row:not(.agy-has-model-selector),
+html.dark:not([data-agy-ambient="true"])[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay.agy-has-orch-effort:not(.agy-has-orch-row):not(.agy-has-model-selector),
+html.dark:not([data-agy-ambient="true"])[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay.agy-has-effort-option:not(.agy-has-orch-row):not(.agy-has-model-selector),
+html.dark:not([data-agy-ambient="true"])[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay.agy-has-menuitemradio:not(.agy-has-orch-row):not(.agy-has-model-selector),
+html.dark:not([data-agy-ambient="true"])[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay.agy-has-quota-panel:not(.agy-has-model-selector) {
   --card: #1E2024;
   --background: #1E2024;
   --color-card: #1E2024;
@@ -877,7 +877,7 @@ html.dark:not([data-agy-ambient="true"])[data-agy-desktop-platform="windows"][da
 }
 
 /* Fixed, non-jittering box geometry for main Model Picker & strictly scoped child submenus (#152) */
-html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay:has([data-testid="model-selector-panel"]) {
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay.agy-has-model-selector {
   min-width: 336px !important;
   width: 336px !important;
   max-width: min(336px, calc(100vw - 24px)) !important;
@@ -892,8 +892,8 @@ html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .ag
   box-sizing: border-box !important;
 }
 
-html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay:has([data-testid="orchestrator-picker-row"]):not(:has([data-testid="model-selector-panel"])),
-html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [role="menu"]:has([data-testid="orchestrator-picker-row"]):not(:has([data-testid="model-selector-panel"])) {
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay.agy-has-orch-row:not(.agy-has-model-selector),
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [role="menu"].agy-has-orch-row:not(.agy-has-model-selector) {
   min-width: 264px !important;
   width: 264px !important;
   max-width: min(264px, calc(100vw - 24px)) !important;
@@ -906,10 +906,10 @@ html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [ro
   box-sizing: border-box !important;
 }
 
-html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay:has([data-testid="orchestrator-picker-effort"]):not(:has([data-testid="orchestrator-picker-row"])):not(:has([data-testid="model-selector-panel"])),
-html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay:has([data-testid="model-selector-effort-option"]):not(:has([data-testid="orchestrator-picker-row"])):not(:has([data-testid="model-selector-panel"])),
-html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay:has([role="menuitemradio"]):not(:has([data-testid="orchestrator-picker-row"])):not(:has([data-testid="model-selector-panel"])),
-html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [role="menu"]:has([data-testid="orchestrator-picker-effort"]):not(:has([data-testid="orchestrator-picker-row"])):not(:has([data-testid="model-selector-panel"])) {
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay.agy-has-orch-effort:not(.agy-has-orch-row):not(.agy-has-model-selector),
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay.agy-has-effort-option:not(.agy-has-orch-row):not(.agy-has-model-selector),
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay.agy-has-menuitemradio:not(.agy-has-orch-row):not(.agy-has-model-selector),
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [role="menu"].agy-has-orch-effort:not(.agy-has-orch-row):not(.agy-has-model-selector) {
   min-width: 184px !important;
   width: 184px !important;
   max-width: min(184px, calc(100vw - 24px)) !important;
@@ -1159,9 +1159,9 @@ html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [da
 }
 
 /* Item #6A, #105, #123, #138 & #152: Solid opaque, fixed-width Usage flyout card strictly scoped
-   to the leaf Usage .agy-overlay (:not(:has([data-testid="model-selector-panel"]))) so hovering
+   to the leaf Usage .agy-overlay (:not(.agy-has-model-selector)) so hovering
    View Usage NEVER resizes or re-pads the parent Model Picker box! */
-html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay:has([data-testid="model-quota-panel"]):not(:has([data-testid="model-selector-panel"])) {
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay.agy-has-quota-panel:not(.agy-has-model-selector) {
   min-width: 312px !important;
   width: 312px !important;
   max-width: min(376px, calc(100vw - 24px)) !important;
@@ -1468,10 +1468,8 @@ html.dark .agy-desktop-sash.dragging::after {
 [data-agy-haptics-setting="1"],
 [data-testid="touch-vibration-setting-row"],
 #touch-haptics,
-div.space-y-2:has(#agy-touch-vibration-row),
-div.space-y-2:has(#touch-haptics),
-div.space-y-2:has([data-agy-haptics-setting="1"]),
-section:has(#agy-touch-vibration-row) {
+div.space-y-2.agy-has-haptics-row,
+section.agy-has-haptics-row {
   display: none !important;
 }
 
@@ -1667,7 +1665,7 @@ html.dark[data-agy-desktop-platform="windows"] ::-webkit-scrollbar-thumb:hover {
 /* ============================================================================
  * 13. FastPick / Quick Search Command Palette Polish (Item #4)
  * ============================================================================ */
-html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="fast-pick-viewport"]:not([hidden]):not([data-closed]):has([data-testid="fastpick"]) {
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="fast-pick-viewport"]:not([hidden]):not([data-closed]).agy-has-fastpick {
   background: rgba(15, 23, 42, 0.34) !important;
   -webkit-backdrop-filter: blur(4px) !important;
   backdrop-filter: blur(4px) !important;
@@ -1676,7 +1674,7 @@ html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [da
   justify-content: center !important;
 }
 
-html.dark[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="fast-pick-viewport"]:not([hidden]):not([data-closed]):has([data-testid="fastpick"]) {
+html.dark[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="fast-pick-viewport"]:not([hidden]):not([data-closed]).agy-has-fastpick {
   background: rgba(0, 0, 0, 0.54) !important;
 }
 

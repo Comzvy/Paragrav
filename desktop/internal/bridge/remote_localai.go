@@ -188,14 +188,33 @@ func (b *RemoteLocalAIBridge) Stop() {
 }
 
 func (b *RemoteLocalAIBridge) watchCommandsLoop() {
-	ticker := time.NewTicker(b.opts.PollInterval)
-	defer ticker.Stop()
+	base := b.opts.PollInterval
+	if base <= 0 {
+		base = defaultRemotePollGap
+	}
+	maxGap := base * 8
+	if maxGap < 2*time.Second {
+		maxGap = 2 * time.Second
+	}
+	delay := base
+	idleCount := 0
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
 	for {
 		select {
 		case <-b.stopCh:
 			return
-		case <-ticker.C:
-			b.PollCommandOnce(b.stopCtx)
+		case <-timer.C:
+			if b.PollCommandOnce(b.stopCtx) {
+				idleCount = 0
+				delay = base
+			} else {
+				idleCount++
+				if idleCount >= 8 {
+					delay = maxGap
+				}
+			}
+			timer.Reset(delay)
 		}
 	}
 }

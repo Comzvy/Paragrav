@@ -466,9 +466,10 @@ func buildLseCompat(cargoBin, rustDir, projectRoot string) error {
 	return nil
 }
 
-// BuildGoAndroidBinaries cross-compiles all on-device Go linux/arm64 binaries
 // BuildGoAndroidBinaries cross-compiles the unified multicall Go binary `agy-svc`
-// (CGO_ENABLED=0, GOARM64=v8.0, -trimpath -ldflags="-s -w") into env/overlay/bin/agy-svc.
+// and the 6 standalone Go CLI tools (agy-daemon, agy-fix-paths, agy-notify,
+// agy-upgrade, agy-patcher, agy-core-kit) for linux/arm64 (CGO_ENABLED=0,
+// GOARM64=v8.0, -trimpath -ldflags="-s -w") into env/overlay/bin/.
 // Legacy standalone Go binaries and symlinks are removed so APK assets never bundle duplicates;
 // Android's PkgInstaller creates the runtime symlinks/wrappers on device.
 func BuildGoAndroidBinaries(projectRoot string) ([]string, error) {

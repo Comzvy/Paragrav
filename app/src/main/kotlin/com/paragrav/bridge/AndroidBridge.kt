@@ -80,11 +80,17 @@ import java.util.concurrent.atomic.AtomicReference
  * Native-only getters below are intentionally unannotated.
  *
  * Exposes all 80 stock `@JavascriptInterface` methods + `performTouchHaptic`
+ * + `reloadApp`
  * + 5 Local AI (LiteRT-LM NPU & local-storage) methods
  * + 6 In-App Updater methods
  * + 2 Native Bottom Sheet methods
  * + 2 Persistent Client Storage methods
- * + 1 Safe Reload method (reloadApp) (97 total, 0 overloads).
+ * + 1 Full-Screen Account method
+ * + 7 CommandCode Multi-Account & Quota methods
+ * + 6 OpenCode Multi-Account methods
+ * + 8 xAI / Grok Build Multi-Account & Quota methods
+ * + 1 BYOK profile usage method (`fetchAiProfileUsageAsync`)
+ * + 10 Dual-Engine OpenCode Switcher methods (130 total, 0 overloads).
  */
 class AndroidBridge {
 
@@ -163,6 +169,8 @@ class AndroidBridge {
         dispatchWebJs("window.__onAgOpenCodeEngineEvent && window.__onAgOpenCodeEngineEvent($safePayload);")
     }
 
+    private val listenersRegistered = AtomicBoolean(false)
+
     constructor(
         context: Context,
         runtime: RuntimeManager,
@@ -183,6 +191,7 @@ class AndroidBridge {
         this.nativeSheetOpener = null
         AppUpdateManager.addStateListener(appCtx, appUpdateListener)
         OpenCodeInstaller.addListener(openCodeInstallerListener)
+        listenersRegistered.set(true)
     }
 
     /** Internal constructor for pure-JVM token-gate unit tests without Android stubs. */
@@ -227,11 +236,15 @@ class AndroidBridge {
         val ctx = appContext
         if (ctx != null) {
             if (activity != null) {
-                AppUpdateManager.addStateListener(ctx, appUpdateListener)
-                OpenCodeInstaller.addListener(openCodeInstallerListener)
+                if (listenersRegistered.compareAndSet(false, true)) {
+                    AppUpdateManager.addStateListener(ctx, appUpdateListener)
+                    OpenCodeInstaller.addListener(openCodeInstallerListener)
+                }
             } else {
-                AppUpdateManager.removeStateListener(ctx, appUpdateListener)
-                OpenCodeInstaller.removeListener(openCodeInstallerListener)
+                if (listenersRegistered.compareAndSet(true, false)) {
+                    AppUpdateManager.removeStateListener(ctx, appUpdateListener)
+                    OpenCodeInstaller.removeListener(openCodeInstallerListener)
+                }
             }
         }
     }
@@ -1186,7 +1199,7 @@ class AndroidBridge {
     }
 
     // -------------------------------------------------------------------------
-    // CommandCode Multi-Account (6 methods)
+    // CommandCode Multi-Account (7 methods)
     // -------------------------------------------------------------------------
 
     @JavascriptInterface
@@ -1225,7 +1238,7 @@ class AndroidBridge {
     fun importCommandCodeAuthFile(token: String?): Boolean {
         if (!matchesNativeBridgeToken(token)) return false
         val ctx = appContext ?: return false
-        Thread({
+        bridgeExecutor.execute {
             val (creds, err) = CommandCodeAuthManager.importFromLocalAuthFile(ctx, validateOnline = true)
             if (creds != null) {
                 CommandCodeAuthManager.applyCommandCodeConfigChange(ctx)
@@ -1238,7 +1251,7 @@ class AndroidBridge {
             }
             val safeJson = escapeJsonForEvaluateJavascript(payload.toString())
             dispatchWebJs("window.__onAgCommandCodeLoginResult && window.__onAgCommandCodeLoginResult($safeJson);")
-        }, "CommandCodeImportBridge").apply { isDaemon = true }.start()
+        }
         return true
     }
 
@@ -1273,7 +1286,7 @@ class AndroidBridge {
     fun syncCommandCodeQuota(token: String?, accountId: String?): Boolean {
         val ctx = appContext
         if (!matchesNativeBridgeToken(token) || ctx == null) return false
-        Thread({
+        bridgeExecutor.execute {
             val id = accountId?.trim().orEmpty()
             CommandCodeAuthManager.syncQuotaAsync(ctx, id, force = true) { acctId, errMsg, status ->
                 val payload = JSONObject().apply {
@@ -1287,7 +1300,7 @@ class AndroidBridge {
                 val safeJson = escapeJsonForEvaluateJavascript(payload.toString())
                 dispatchWebJs("window.__onAgCommandCodeQuotaResult && window.__onAgCommandCodeQuotaResult($safeJson);")
             }
-        }, "CommandCodeQuotaBridge").apply { isDaemon = true }.start()
+        }
         return true
     }
 
@@ -1328,7 +1341,7 @@ class AndroidBridge {
         if (!matchesNativeBridgeToken(token) || ctx == null) return false
         val key = apiKey?.trim().orEmpty()
         if (key.isEmpty()) return false
-        Thread({
+        bridgeExecutor.execute {
             val (creds, err) = OpenCodeAuthManager.addApiKeyAccount(ctx, key, label, validateOnline = true)
             if (creds != null) {
                 OpenCodeAuthManager.applyOpenCodeConfigChange(ctx)
@@ -1341,7 +1354,7 @@ class AndroidBridge {
             }
             val safeJson = escapeJsonForEvaluateJavascript(payload.toString())
             dispatchWebJs("window.__onAgOpenCodeLoginResult && window.__onAgOpenCodeLoginResult($safeJson);")
-        }, "OpenCodeApiKeyBridge").apply { isDaemon = true }.start()
+        }
         return true
     }
 
@@ -1349,7 +1362,7 @@ class AndroidBridge {
     fun importOpenCodeAuthFile(token: String?): Boolean {
         if (!matchesNativeBridgeToken(token)) return false
         val ctx = appContext ?: return false
-        Thread({
+        bridgeExecutor.execute {
             val (creds, err) = OpenCodeAuthManager.importFromLocalAuthFile(ctx, validateOnline = true)
             if (creds != null) {
                 OpenCodeAuthManager.applyOpenCodeConfigChange(ctx)
@@ -1362,7 +1375,7 @@ class AndroidBridge {
             }
             val safeJson = escapeJsonForEvaluateJavascript(payload.toString())
             dispatchWebJs("window.__onAgOpenCodeLoginResult && window.__onAgOpenCodeLoginResult($safeJson);")
-        }, "OpenCodeImportBridge").apply { isDaemon = true }.start()
+        }
         return true
     }
 
@@ -1385,7 +1398,7 @@ class AndroidBridge {
     }
 
     // -------------------------------------------------------------------------
-    // xAI / Grok Build Multi-Account (6 methods)
+    // xAI / Grok Build Multi-Account (8 methods)
     // -------------------------------------------------------------------------
 
     @JavascriptInterface
@@ -1459,7 +1472,7 @@ class AndroidBridge {
         if (!matchesNativeBridgeToken(token) || ctx == null) return false
         val key = apiKey?.trim().orEmpty()
         if (key.isEmpty()) return false
-        Thread({
+        bridgeExecutor.execute {
             val (creds, err) = com.paragrav.oauth.XaiAuthManager.addApiKeyAccount(ctx, key, label, validateOnline = true)
             if (creds != null) {
                 com.paragrav.oauth.XaiAuthManager.applyXaiConfigChange(ctx)
@@ -1473,7 +1486,7 @@ class AndroidBridge {
             }
             val safeJson = escapeJsonForEvaluateJavascript(payload.toString())
             dispatchWebJs("window.__onAgXaiLoginResult && window.__onAgXaiLoginResult($safeJson);")
-        }, "XaiApiKeyBridge").apply { isDaemon = true }.start()
+        }
         return true
     }
 
@@ -1511,7 +1524,7 @@ class AndroidBridge {
             teamId,
         )
         if (!ok) return false
-        Thread({
+        bridgeExecutor.execute {
             val id = accountId?.trim().orEmpty()
             val hasBilling = com.paragrav.oauth.XaiAuthManager.getSavedAccounts(ctx)
                 .firstOrNull { it.id == id }
@@ -1523,7 +1536,7 @@ class AndroidBridge {
             }
             val safeJson = escapeJsonForEvaluateJavascript(payload.toString())
             dispatchWebJs("window.__onAgXaiQuotaResult && window.__onAgXaiQuotaResult($safeJson);")
-        }, "XaiBillingSaveBridge").apply { isDaemon = true }.start()
+        }
         return true
     }
 
@@ -1531,7 +1544,7 @@ class AndroidBridge {
     fun syncXaiQuota(token: String?, accountId: String?): Boolean {
         val ctx = appContext
         if (!matchesNativeBridgeToken(token) || ctx == null) return false
-        Thread({
+        bridgeExecutor.execute {
             val id = accountId?.trim().orEmpty()
             com.paragrav.oauth.XaiAuthManager.syncQuotaAsync(ctx, id, force = true) { acctId, errMsg, status ->
                 val payload = JSONObject().apply {
@@ -1545,7 +1558,7 @@ class AndroidBridge {
                 val safeJson = escapeJsonForEvaluateJavascript(payload.toString())
                 dispatchWebJs("window.__onAgXaiQuotaResult && window.__onAgXaiQuotaResult($safeJson);")
             }
-        }, "XaiQuotaBridge").apply { isDaemon = true }.start()
+        }
         return true
     }
 
@@ -2312,7 +2325,7 @@ class AndroidBridge {
                         addCategory(Intent.CATEGORY_OPENABLE)
                         type = "*/*"
                     },
-                    4091
+                    MainActivity.REQUEST_OPENCODE_BINARY_IMPORT
                 )
             }
         }
@@ -2624,7 +2637,7 @@ class AndroidBridge {
 
         /**
          * Resolves an allowlisted gesture haptic `kind` to an Android [HapticFeedbackConstants]
-         * value, or `null` if blank or exceeding [MAX_TOUCH_HAPTIC_KIND_CHARS].
+         * value, or `null` if blank, unrecognized, or exceeding [MAX_TOUCH_HAPTIC_KIND_CHARS].
          */
         @JvmStatic
         internal fun resolveTouchHapticConstant(
@@ -2651,7 +2664,7 @@ class AndroidBridge {
                     }
                 "light".equals(normalized, ignoreCase = true) ->
                     HapticFeedbackConstants.KEYBOARD_TAP
-                else -> HapticFeedbackConstants.KEYBOARD_TAP
+                else -> null
             }
         }
 

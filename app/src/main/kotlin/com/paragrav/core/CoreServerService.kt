@@ -57,6 +57,8 @@ class CoreServerService : Service() {
      * that lands mid-startup can never leave an orphan `language_server` behind.
      */
     private val lifecycleLock = Any()
+    private val teardownStarted = AtomicBoolean(false)
+    @Volatile private var pipelineStarted: Boolean = false
     @Volatile private var llamaStopThread: Thread? = null
     @Volatile private var destroyed: Boolean = false
     @Volatile private var stoppingByUser: Boolean = false
@@ -146,7 +148,7 @@ class CoreServerService : Service() {
             synchronized(lifecycleLock) {
                 try {
                     if (isShuttingDown()) return@Thread
-                    if (supervisor != null) return@Thread
+                    if (pipelineStarted || supervisor != null) return@Thread
 
                     try {
                         runtime?.installCore()
@@ -154,6 +156,14 @@ class CoreServerService : Service() {
                         CoreInstallRecovery.markStartFailed(filesDir)
                         throw t
                     }
+
+                    // Stop any stale instances defensively before recreating.
+                    gatewayServer?.stop()
+                    gatewayServer = null
+                    browserCdpRouter?.stop()
+                    browserCdpRouter = null
+                    openUrlWatcher?.stop()
+                    openUrlWatcher = null
 
                     // start() awaits loopback bind + atomic gateway.token/gateway.port publish
                     // (bounded timeout) so resolveGatewayPort() never reads a stale port.
@@ -198,6 +208,7 @@ class CoreServerService : Service() {
                     if (OpenCodePrefs.getActiveEngine(this@CoreServerService) == OpenCodePrefs.ENGINE_OPENCODE) {
                         synchronized(lifecycleLock) {
                             if (isShuttingDown()) return@Thread
+                            pipelineStarted = true
                             EngineManager.stopOpenCode()
                             EngineManager.ensureOpenCodeStarted(
                                 this@CoreServerService,
@@ -205,7 +216,9 @@ class CoreServerService : Service() {
                                 onReady = {
                                     val pPort = EngineManager.getProxyPort()
                                     if (pPort > 0 && !isShuttingDown()) {
-                                        CoreRuntimeState.markCoreReady("http://127.0.0.1:$pPort/")
+                                        val startUrl = EngineManager.getProxyStartUrl()
+                                            .ifEmpty { "http://127.0.0.1:$pPort/" }
+                                        CoreRuntimeState.markCoreReady(startUrl)
                                     } else if (!isShuttingDown()) {
                                         CoreRuntimeState.markCoreError(
                                             "OpenCode proxy port unavailable.",
@@ -235,6 +248,7 @@ class CoreServerService : Service() {
                         Runnable { onSupervisorTerminated(runGen) }
                     )
                     supervisor = sup
+                    pipelineStarted = true
                     sup.start()
                 } catch (t: Throwable) {
                     Log.w(TAG, "Core startup pipeline failed: $t")
@@ -269,6 +283,7 @@ class CoreServerService : Service() {
      */
     private fun releasePartialStartup() {
         synchronized(lifecycleLock) {
+            pipelineStarted = false
             supervisor?.stop()
             supervisor = null
             browserCdpRouter?.stop()
@@ -287,7 +302,7 @@ class CoreServerService : Service() {
     private fun restartPipeline(): Boolean {
         synchronized(lifecycleLock) {
             if (destroyed || stoppingByUser || cleanedUp.get()) return false
-            if (supervisor != null) return false
+            if (pipelineStarted || supervisor != null) return false
             Log.i(TAG, "Retrying core startup pipeline after earlier failure")
             CoreRuntimeState.lastError = null
             ForegroundNotification.update(this, ForegroundNotification.defaultRunningTitle())
@@ -309,6 +324,7 @@ class CoreServerService : Service() {
             Log.i(TAG, "Engine switch requested -> ${OpenCodePrefs.getActiveEngine(this)}")
             synchronized(lifecycleLock) {
                 if (destroyed || stoppingByUser) return@Thread
+                pipelineStarted = false
                 supervisor?.stop()
                 supervisor = null
                 EngineManager.stopOpenCode()
@@ -359,7 +375,9 @@ class CoreServerService : Service() {
                     Log.i(TAG, "Starting autonomous background daemon...")
                     val pb = ProcessBuilder(daemonBin.absolutePath, "start")
                     pb.directory(filesDir)
-                    pb.environment()["PATH"] = "${filesDir.absolutePath}/usr/bin:${System.getenv("PATH")}"
+                    val sysPath = System.getenv("PATH")
+                    val binDir = "${filesDir.absolutePath}/usr/bin"
+                    pb.environment()["PATH"] = if (sysPath.isNullOrBlank()) "$binDir:/system/bin" else "$binDir:$sysPath"
                     pb.environment()["HOME"] = filesDir.absolutePath
                     pb.environment().remove("LD_PRELOAD")
                     if (!runDaemonCommand(pb, 5000L, "AgyDaemonStartDrain")) {
@@ -392,7 +410,9 @@ class CoreServerService : Service() {
                 Log.i(TAG, "Stopping autonomous background daemon...")
                 val pb = ProcessBuilder(daemonBin.absolutePath, "stop")
                 pb.directory(filesDir)
-                pb.environment()["PATH"] = "${filesDir.absolutePath}/usr/bin:${System.getenv("PATH")}"
+                val sysPath = System.getenv("PATH")
+                val binDir = "${filesDir.absolutePath}/usr/bin"
+                pb.environment()["PATH"] = if (sysPath.isNullOrBlank()) "$binDir:/system/bin" else "$binDir:$sysPath"
                 pb.environment()["HOME"] = filesDir.absolutePath
                 pb.environment().remove("LD_PRELOAD")
                 if (!runDaemonCommand(pb, 1500L, "AgyDaemonStopDrain")) {
@@ -428,6 +448,7 @@ class CoreServerService : Service() {
         if (!cleanedUp.compareAndSet(false, true)) return
         val superseded = isSupersededByNewerService()
         synchronized(lifecycleLock) {
+            pipelineStarted = false
             mainHandler.removeCallbacksAndMessages(null)
             gatewayServer?.stop()
             browserCdpRouter?.stop()
@@ -468,6 +489,7 @@ class CoreServerService : Service() {
         Log.i(TAG, "Stop App requested from status bar notification")
         stoppingByUser = true
         destroyed = true
+        teardownStarted.set(true)
         MainActivity.finishAndRemoveTaskSafely()
         ForegroundNotification.cancel(this)
         Thread({
@@ -508,18 +530,18 @@ class CoreServerService : Service() {
         destroyed = true
         ForegroundNotification.cancel(this)
         val alreadyStopping = stoppingByUser
-        Thread({
-            // Tear down this instance's local supervisor/gateway/CDP FIRST before slow daemon stop
-            // so a rapid retryCore() starting a new service instance never races with old cleanup.
-            cleanupCoreResources(true)
-            if (!alreadyStopping && !isSupersededByNewerService()) {
-                stopBackgroundDaemon()
-            }
-            // Bounded wait so a kill right after onDestroy cannot orphan llama-server.
-            if (!isSupersededByNewerService()) {
-                awaitLocalLlmStop(llamaStopThread, LLAMA_STOP_JOIN_MS)
-            }
-        }, "AgyStopThread").start()
+        if (!alreadyStopping && teardownStarted.compareAndSet(false, true)) {
+            Thread({
+                // Tear down this instance's local supervisor/gateway/CDP FIRST before slow daemon stop
+                // so a rapid retryCore() starting a new service instance never races with old cleanup.
+                cleanupCoreResources(true)
+                if (!isSupersededByNewerService()) {
+                    stopBackgroundDaemon()
+                    // Bounded wait so a kill right after onDestroy cannot orphan llama-server.
+                    awaitLocalLlmStop(llamaStopThread, LLAMA_STOP_JOIN_MS)
+                }
+            }, "AgyStopThread").start()
+        }
         super.onDestroy()
     }
 

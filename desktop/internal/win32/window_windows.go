@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"net/url"
 	"runtime"
 	"strings"
 	"sync"
@@ -144,6 +145,9 @@ type Host struct {
 
 	crashMu      sync.Mutex
 	crashReloads []time.Time
+
+	zoomEmitMu    sync.Mutex
+	zoomEmitTimer *time.Timer
 
 	closeOnce sync.Once
 	doneCh    chan struct{}
@@ -445,8 +449,10 @@ func (h *Host) Run() error {
 				return
 			}
 			trimmedSrc := strings.TrimSpace(src)
-			if !strings.EqualFold(trimmedSrc, "about:blank") &&
-				!isTrustedWorkbenchOriginURI(trimmedSrc, int(h.workbenchPort.Load())) {
+			if !isTrustedWorkbenchOriginURI(trimmedSrc, int(h.workbenchPort.Load())) {
+				return
+			}
+			if u, uErr := url.Parse(trimmedSrc); uErr == nil && strings.HasPrefix(u.Path, "/__paragrav_sidecar/") {
 				return
 			}
 		}
@@ -880,8 +886,22 @@ func (h *Host) SetZoomFactor(factor float64) float64 {
 			h.chromium.PutZoomFactor(clamped)
 		}
 	})
-	h.emitWindowStateChanged()
+	h.emitZoomStateChangedDebounced()
 	return clamped
+}
+
+func (h *Host) emitZoomStateChangedDebounced() {
+	h.zoomEmitMu.Lock()
+	if h.zoomEmitTimer != nil {
+		h.zoomEmitTimer.Stop()
+	}
+	h.zoomEmitTimer = time.AfterFunc(120*time.Millisecond, func() {
+		if h.closed.Load() || h.closing.Load() {
+			return
+		}
+		h.emitWindowStateChanged()
+	})
+	h.zoomEmitMu.Unlock()
 }
 
 func (h *Host) OpenDevTools() error {

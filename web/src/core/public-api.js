@@ -13,5 +13,13 @@ var api = {
 };
 
 window.__agBridgeCore = api;
+window.__agBridge = {
+  getToken: agCoreGetBridgeToken,
+  getAndroid: agCoreGetAndroid
+};
+window.__agCopyText = agCoreCopyText;
+window.__agModalA11y = {
+  attach: attachModalA11y
+};
 
 try { console.log('[AGY bridge.core] ready (endpoints: ' + Object.keys(ENDPOINTS).length + ')'); } catch (e) {}

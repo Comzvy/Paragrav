@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -313,22 +314,25 @@ func (d *Downloader) run(ctx context.Context) {
 		return
 	}
 
-	// 3. Verify SHA-512 when present in the official manifest (fail-closed).
-	if strings.TrimSpace(release.SHA512) != "" {
-		d.setStatus(func(s *CoreDownloadStatus) {
-			s.State = "verifying"
-			s.Percent = 100
-			s.Message = "Verifying SHA-512 checksum..."
-		})
-		expectedRaw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(release.SHA512))
-		if err != nil || len(expectedRaw) != sha512.Size {
-			d.fail(errors.New("invalid SHA-512 digest in official manifest"), false)
-			return
-		}
-		if subtle.ConstantTimeCompare(expectedRaw, actualSHA512) != 1 {
-			d.fail(errors.New("SHA-512 checksum mismatch on downloaded installer"), false)
-			return
-		}
+	// 3. Verify SHA-512 unconditionally (fail-closed if missing, invalid, or mismatched).
+	digest := strings.TrimSpace(release.SHA512)
+	if digest == "" {
+		d.fail(errors.New("official manifest is missing required SHA-512 digest"), false)
+		return
+	}
+	d.setStatus(func(s *CoreDownloadStatus) {
+		s.State = "verifying"
+		s.Percent = 100
+		s.Message = "Verifying SHA-512 checksum..."
+	})
+	expectedRaw, err := base64.StdEncoding.DecodeString(digest)
+	if err != nil || len(expectedRaw) != sha512.Size {
+		d.fail(errors.New("invalid SHA-512 digest in official manifest"), false)
+		return
+	}
+	if subtle.ConstantTimeCompare(expectedRaw, actualSHA512) != 1 {
+		d.fail(errors.New("SHA-512 checksum mismatch on downloaded installer"), false)
+		return
 	}
 
 	// 4. Extract language_server.exe (+ companions) without executing the installer.
@@ -541,9 +545,13 @@ func unquoteYAML(val string) string {
 
 func isAllowedCoreURL(rawURL string, allowTestHosts bool) bool {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil || u.Host == "" {
+	if err != nil || u.Host == "" || u.User != nil {
 		return false
 	}
+	if strings.Contains(u.Path, "..") || strings.Contains(u.RawPath, "..") {
+		return false
+	}
+	cleanPath := path.Clean(u.Path)
 	host := strings.ToLower(u.Hostname())
 	if allowTestHosts && (host == "127.0.0.1" || host == "localhost" || host == "::1") && (u.Scheme == "http" || u.Scheme == "https") {
 		return true
@@ -553,9 +561,9 @@ func isAllowedCoreURL(rawURL string, allowTestHosts bool) bool {
 	}
 	switch host {
 	case defaultManifestHost:
-		return strings.HasPrefix(u.Path, "/manifest/")
+		return strings.HasPrefix(cleanPath, "/manifest/")
 	case defaultBucketHost:
-		return strings.HasPrefix(u.Path, defaultBucketPrefix)
+		return strings.HasPrefix(cleanPath, defaultBucketPrefix)
 	default:
 		return false
 	}

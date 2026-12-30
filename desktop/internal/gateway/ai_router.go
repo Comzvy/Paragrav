@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -16,95 +15,15 @@ import (
 	"agy/pkg/byok"
 )
 
-const aiConnectTimeout = 15 * time.Second
 const aiStreamTimeout = 300 * time.Second
 const aiNonStreamTimeout = 300 * time.Second
 
-// CommandCode header versions matching go/internal/byok/commandcode.go.
-const (
-	desktopCommandCodeCLIVersion      = "1.99.0"
-	desktopCommandCodeSurfaceVersion  = "0.2.8"
-)
-
 func (s *Server) newAIUpstreamClient() (*http.Transport, *http.Client) {
-	baseDialer := &net.Dialer{
-		Timeout:   aiConnectTimeout,
-		KeepAlive: 30 * time.Second,
-	}
-	tr := &http.Transport{
-		Proxy:                 http.ProxyFromEnvironment,
-		ForceAttemptHTTP2:     true,
-		MaxIdleConns:          64,
-		IdleConnTimeout:       90 * time.Second,
-		TLSHandshakeTimeout:   aiConnectTimeout,
-		ResponseHeaderTimeout: aiStreamTimeout,
-		DisableCompression:    true,
-	}
-	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-		h, p, err := net.SplitHostPort(addr)
-		if err != nil {
-			return nil, fmt.Errorf("invalid upstream dial address %q: %w", addr, err)
-		}
-		selfPort := s.Port()
-		if _, err := byok.ValidateUpstreamURL("http://"+net.JoinHostPort(h, p), selfPort); err != nil {
-			return nil, err
-		}
-		if ip := net.ParseIP(h); ip != nil {
-			return baseDialer.DialContext(ctx, network, addr)
-		}
-		ips, err := net.DefaultResolver.LookupIPAddr(ctx, h)
-		if err != nil {
-			return nil, err
-		}
-		if len(ips) == 0 {
-			return nil, fmt.Errorf("no IP addresses resolved for %q", h)
-		}
-		var firstErr error
-		for _, ipAddr := range ips {
-			ipStr := ipAddr.IP.String()
-			if v4 := ipAddr.IP.To4(); v4 != nil {
-				ipStr = v4.String()
-			}
-			if _, vErr := byok.ValidateUpstreamURL("http://"+net.JoinHostPort(ipStr, p), selfPort); vErr != nil {
-				return nil, fmt.Errorf("resolved address %s for %q blocked: %w", ipStr, h, vErr)
-			}
-			dialHost := ipStr
-			if ipAddr.Zone != "" {
-				dialHost = ipStr + "%" + ipAddr.Zone
-			}
-			conn, dErr := baseDialer.DialContext(ctx, network, net.JoinHostPort(dialHost, p))
-			if dErr == nil {
-				return conn, nil
-			}
-			if firstErr == nil {
-				firstErr = dErr
-			}
-		}
-		return nil, firstErr
-	}
-
+	tr := byok.NewSSRFGuardedTransport(s.Port, true, aiStreamTimeout)
 	client := &http.Client{
 		Transport: tr,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 10 {
-				return errors.New("stopped after 10 redirects")
-			}
-			if _, err := byok.ValidateUpstreamURL(req.URL.String(), s.Port()); err != nil {
-				return fmt.Errorf("redirect blocked: %w", err)
-			}
-			if len(via) > 0 {
-				prev := via[len(via)-1]
-				if !strings.EqualFold(prev.URL.Scheme, req.URL.Scheme) || !strings.EqualFold(prev.URL.Host, req.URL.Host) {
-					for k := range req.Header {
-						kl := strings.ToLower(k)
-						if kl == "authorization" || kl == "proxy-authorization" || kl == "cookie" ||
-							kl == "x-api-key" || kl == "x-goog-api-key" || strings.Contains(kl, "secret") || strings.Contains(kl, "token") {
-							req.Header.Del(k)
-						}
-					}
-				}
-			}
-			return nil
+			return byok.CheckSSRFRedirect(req, via, 10, s.Port())
 		},
 	}
 	return tr, client
@@ -464,7 +383,7 @@ func (s *Server) handlePostChatCompletions(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	sanitizeOpenAIMessages(baseReq)
+	byok.SanitizeOpenAIMessages(baseReq)
 	primary := chain[0]
 	configuredActive := findSpecByID(allSpecs, activeProfileID)
 	originProviderID := preferredProviderID
@@ -503,7 +422,8 @@ func (s *Server) handlePostChatCompletions(w http.ResponseWriter, r *http.Reques
 		switch res.outcome {
 		case aiAttemptSucceeded:
 			s.health.RecordSuccess(cand.ID, time.Now().UnixMilli())
-			if !explicitLocalHF && (i > 0 || (activeProfileID != "" && cand.ID != activeProfileID)) {
+			isAutoSelection := preferredProfileID == "" || preferredProfileID == byok.AutoProfileID
+			if !explicitLocalHF && (i > 0 || (isAutoSelection && cand.ID != activeProfileID)) {
 				fromSpec := configuredActive
 				if i > 0 {
 					fromSpec = &primary
@@ -603,7 +523,6 @@ func (s *Server) attemptOpenAIChat(
 		}
 	}
 
-	byok.SanitizeOpenAIMessages(reqObj)
 	if !supportsImages {
 		byok.StripUnsupportedMediaForTextOnlyModel(reqObj)
 	}
@@ -868,7 +787,13 @@ func (s *Server) attemptAnthropicViaOpenAI(
 
 	upstreamIsSSE := strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream")
 	if isStream && upstreamIsSSE {
-		streamAnthropicSSEToOpenAI(w, decoded, actualModelID)
+		if sErr := streamAnthropicSSEToOpenAI(ctx, w, decoded, actualModelID); sErr != nil {
+			if ctx.Err() != nil {
+				return aiAttemptResult{outcome: aiAttemptCommittedError}
+			}
+			s.logs.Append("byok", "WARN", "Anthropic->OpenAI stream interrupted: "+byok.RedactSensitiveTokens(sErr.Error(), secrets))
+			return aiAttemptResult{outcome: aiAttemptCommittedError}
+		}
 		return aiAttemptResult{outcome: aiAttemptSucceeded, httpStatus: http.StatusOK}
 	}
 
@@ -994,7 +919,8 @@ func (s *Server) handlePostAnthropicMessages(w http.ResponseWriter, r *http.Requ
 		switch res.outcome {
 		case aiAttemptSucceeded:
 			s.health.RecordSuccess(cand.ID, time.Now().UnixMilli())
-			if i > 0 || (activeProfileID != "" && cand.ID != activeProfileID) {
+			isAutoSelection := preferredProfileID == "" || preferredProfileID == byok.AutoProfileID
+			if i > 0 || (isAutoSelection && cand.ID != activeProfileID) {
 				fromSpec := configuredActive
 				if i > 0 {
 					fromSpec = &primary
@@ -1470,10 +1396,10 @@ func (s *Server) attemptTranslatedGenAI(
 			reqHeaders.Set("Authorization", "Bearer "+effectiveAPIKey)
 		}
 		reqHeaders.Set("User-Agent", "cli")
-		reqHeaders.Set("x-command-code-version", desktopCommandCodeCLIVersion)
+		reqHeaders.Set("x-command-code-version", byok.CommandCodeCLIVersion)
 		reqHeaders.Set("x-cli-environment", "production")
 		reqHeaders.Set("x-cli-surface", "desktop")
-		reqHeaders.Set("x-cli-surface-version", desktopCommandCodeSurfaceVersion)
+		reqHeaders.Set("x-cli-surface-version", byok.CommandCodeSurfaceVersion)
 	default:
 		if effectiveAPIKey != "" {
 			switch cand.ProviderID {
@@ -1628,7 +1554,17 @@ func (s *Server) attemptTranslatedGenAI(
 		return aiAttemptResult{outcome: aiAttemptSucceeded, httpStatus: http.StatusOK}
 	}
 
-	bodyBuf, readErr := io.ReadAll(io.LimitReader(resp.Body, int64(byok.MaxRequestBodyBytes)+1))
+	nonStreamReader := io.Reader(resp.Body)
+	if ce := resp.Header.Get("Content-Encoding"); ce != "" {
+		decoded, decErr := byok.NewDecodedReadCloser(resp.Body, ce, int64(byok.MaxRequestBodyBytes))
+		if decErr != nil {
+			dec := byok.ClassifyNetworkFailure(decErr, cooldownMs, secrets)
+			return aiAttemptResult{outcome: aiAttemptFailoverRetryable, decision: &dec, httpStatus: http.StatusBadGateway}
+		}
+		defer decoded.Close()
+		nonStreamReader = decoded
+	}
+	bodyBuf, readErr := io.ReadAll(io.LimitReader(nonStreamReader, int64(byok.MaxRequestBodyBytes)+1))
 	if readErr != nil {
 		if ctx.Err() != nil {
 			return aiAttemptResult{outcome: aiAttemptCommittedError}

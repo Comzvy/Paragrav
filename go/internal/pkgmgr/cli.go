@@ -131,6 +131,7 @@ func cmdUpdate(cfg *Config, stdout, stderr io.Writer) error {
 	relPath := fmt.Sprintf("%s/binary-%s/Packages.gz", cfg.Component, cfg.Arch)
 	got := 0
 	usedIdx := 0
+	var usedURL string
 	var lastMeta *ReleaseMeta
 
 	for i, url := range cfg.Repos {
@@ -203,6 +204,7 @@ func cmdUpdate(cfg *Config, stdout, stderr io.Writer) error {
 		}
 		got++
 		usedIdx = idxNum
+		usedURL = url
 		lastMeta = meta
 		break
 	}
@@ -214,7 +216,7 @@ func cmdUpdate(cfg *Config, stdout, stderr io.Writer) error {
 		return err
 	}
 	if lastMeta != nil && lastMeta.HasDate {
-		if err := storeAcceptedReleaseDate(cfg, lastMeta.Date); err != nil {
+		if err := storeAcceptedReleaseDate(cfg, usedURL, lastMeta.Date); err != nil {
 			return err
 		}
 	}

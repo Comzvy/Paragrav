@@ -112,18 +112,51 @@ function transcribeViaNativeBridge(base64Audio, mimeType) {
   });
 }
 
+function finishSession(session, err, opts) {
+  if (!session || session.finished) return;
+  session.finished = true;
+  opts = opts || {};
+
+  if (session._abortSignal && session._abortHandler) {
+    try {
+      session._abortSignal.removeEventListener("abort", session._abortHandler);
+    } catch (_) {}
+    session._abortSignal = null;
+    session._abortHandler = null;
+  }
+
+  if (session.mediaStream) {
+    try {
+      session.mediaStream.getTracks().forEach(function (t) { t.stop(); });
+    } catch (_) {}
+    session.mediaStream = null;
+  }
+
+  activeSessions.delete(session.id);
+  if (activeSessions.size === 0) {
+    hideVoiceHud();
+  }
+
+  if (opts.emitComplete) {
+    session.queue.push({ message: { case: "complete", value: {} } });
+  }
+  if (err) {
+    session.queue.close(err instanceof Error ? err : makeVoiceError(err));
+  } else {
+    session.queue.close();
+  }
+}
+
 function startWebAudioMediaRecorderFallback(session) {
   ensureSessionReady(session);
   if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== "function") {
-    hideVoiceHud();
-    session.queue.close(makeVoiceError("Microphone is not available in this WebView"));
-    activeSessions.delete(session.id);
+    finishSession(session, makeVoiceError("Microphone is not available in this WebView"));
     return;
   }
   navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
-    if (session.aborted || session.stopped) {
-      hideVoiceHud();
-      stream.getTracks().forEach(function (t) { t.stop(); });
+    if (session.aborted || session.stopped || session.finished) {
+      try { stream.getTracks().forEach(function (t) { t.stop(); }); } catch (_) {}
+      finishSession(session);
       return;
     }
     session.mediaStream = stream;
@@ -136,11 +169,12 @@ function startWebAudioMediaRecorderFallback(session) {
       }
     };
     recorder.onstop = function () {
-      stream.getTracks().forEach(function (t) { t.stop(); });
-      if (session.aborted) {
-        hideVoiceHud();
-        session.queue.close();
-        activeSessions.delete(session.id);
+      if (session.mediaStream) {
+        try { session.mediaStream.getTracks().forEach(function (t) { t.stop(); }); } catch (_) {}
+        session.mediaStream = null;
+      }
+      if (session.aborted || session.finished) {
+        finishSession(session);
         return;
       }
       var mime = recorder.mimeType || "audio/webm";
@@ -148,7 +182,7 @@ function startWebAudioMediaRecorderFallback(session) {
       blobToBase64(blob).then(function (b64) {
         return transcribeViaNativeBridge(b64, mime);
       }).then(function (text) {
-        hideVoiceHud();
+        if (session.finished || session.aborted) return;
         if (text) {
           session.queue.push({
             message: {
@@ -157,22 +191,14 @@ function startWebAudioMediaRecorderFallback(session) {
             }
           });
         }
-        session.queue.push({
-          message: { case: "complete", value: {} }
-        });
-        session.queue.close();
-        activeSessions.delete(session.id);
+        finishSession(session, null, { emitComplete: true });
       }).catch(function (err) {
-        hideVoiceHud();
-        session.queue.close(err instanceof Error ? err : makeVoiceError(err));
-        activeSessions.delete(session.id);
+        finishSession(session, err);
       });
     };
     recorder.start();
   }).catch(function (err) {
-    hideVoiceHud();
-    session.queue.close(err instanceof Error ? err : makeVoiceError(err));
-    activeSessions.delete(session.id);
+    finishSession(session, err);
   });
 }
 
@@ -188,27 +214,37 @@ function ensureVoiceHud() {
     st.id = "agy-voice-hud-styles";
     st.textContent = [
       ".agy-voice-hud {",
-      "  position: fixed; left: 50%; bottom: 72px; transform: translateX(-50%); z-index: 99995;",
+      "  position: fixed; left: 50%;",
+      "  bottom: calc(72px + var(--agy-safe-bottom, env(safe-area-inset-bottom, 0px)));",
+      "  transform: translateX(-50%); z-index: var(--agy-z-hud, 99990);",
       "  max-width: min(92vw, 440px); min-width: 190px; padding: 7px 12px;",
       "  border-radius: 999px; background: var(--card, #191919); color: var(--foreground, #cccccc);",
       "  border: 1px solid rgba(0, 122, 204, 0.45);",
       "  border: 1px solid color-mix(in srgb, var(--primary, #007acc) 45%, transparent);",
       "  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.36);",
-      "  backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);",
       "  display: none; align-items: center; gap: 8px; font-size: var(--text-sm, 12px); font-weight: 500;",
       "  font-family: inherit;",
       "}",
+      "html:not([data-agy-ambient-fast=\"true\"]):not([data-agy-perf=\"lite\"]) .agy-voice-hud {",
+      "  backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);",
+      "}",
       ".agy-voice-hud.active { display: inline-flex; }",
       ".agy-voice-pulse {",
-      "  width: 8px; height: 8px; border-radius: 50%; background: var(--error, #ef4444); flex-shrink: 0;",
-      "  box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.7);",
-      "  box-shadow: 0 0 0 0 color-mix(in srgb, var(--error, #ef4444) 70%, transparent);",
-      "  animation: agyVoicePulse 1.25s infinite;",
+      "  position: relative; width: 8px; height: 8px; border-radius: 50%; background: var(--error, #ef4444); flex-shrink: 0;",
+      "}",
+      ".agy-voice-pulse::after {",
+      "  content: \"\"; position: absolute; inset: 0; border-radius: 50%;",
+      "  background: var(--error, #ef4444); opacity: 0.7; transform: scale(1);",
+      "  pointer-events: none; will-change: transform, opacity;",
+      "  animation: agyVoicePulse 1.25s ease-out infinite;",
       "}",
       "@keyframes agyVoicePulse {",
-      "  0% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.7); box-shadow: 0 0 0 0 color-mix(in srgb, var(--error, #ef4444) 70%, transparent); }",
-      "  70% { box-shadow: 0 0 0 7px transparent; }",
-      "  100% { box-shadow: 0 0 0 0 transparent; }",
+      "  0% { transform: scale(1); opacity: 0.7; }",
+      "  70% { transform: scale(2.6); opacity: 0; }",
+      "  100% { transform: scale(2.6); opacity: 0; }",
+      "}",
+      "@media (prefers-reduced-motion: reduce) {",
+      "  .agy-voice-pulse::after { animation: none; opacity: 0; }",
       "}",
       ".agy-voice-hud-text {",
       "  flex: 1; min-width: 0; display: -webkit-box; -webkit-box-orient: vertical;",
@@ -219,6 +255,7 @@ function ensureVoiceHud() {
   }
 
   var hud = document.createElement("div");
+  hud.id = "agy-voice-hud";
   hud.className = "agy-voice-hud";
   var dot = document.createElement("span");
   dot.className = "agy-voice-pulse";
@@ -318,7 +355,6 @@ window.__onAgVoiceEvent = function (ev) {
   }
 
   if (ev.type === "complete") {
-    hideVoiceHud();
     if (!session.continuous && !session.finalSent && session.lastText && session.lastText.trim()) {
       session.finalSent = true;
       session.queue.push({
@@ -328,17 +364,11 @@ window.__onAgVoiceEvent = function (ev) {
         }
       });
     }
-    session.queue.push({
-      message: {
-        case: "complete",
-        value: {}
-      }
-    });
-    session.queue.close();
-    if (session.onSpeechRecognitionEnd) {
-      session.onSpeechRecognitionEnd();
+    var onEnd = session.onSpeechRecognitionEnd;
+    finishSession(session, null, { emitComplete: true });
+    if (onEnd) {
+      onEnd();
     }
-    activeSessions.delete(session.id);
     return;
   }
 
@@ -350,13 +380,11 @@ window.__onAgVoiceEvent = function (ev) {
   }
 
   if (ev.type === "error") {
-    hideVoiceHud();
     var errMsg = ev.error || "Voice recognition failed";
     if (session.onSpeechRecognitionError) {
       session.onSpeechRecognitionError(errMsg);
     }
-    session.queue.close(makeVoiceError(errMsg));
-    activeSessions.delete(session.id);
+    finishSession(session, makeVoiceError(errMsg));
   }
 };
 
@@ -381,6 +409,9 @@ function streamAudioTranscription(req, opts, fallbackFn) {
     pcmChunks: [],
     aborted: false,
     stopped: false,
+    finished: false,
+    _abortSignal: null,
+    _abortHandler: null,
     usingWebAudioFallback: !shouldUseNativeMic(),
     mediaRecorder: null,
     mediaStream: null,
@@ -390,24 +421,19 @@ function streamAudioTranscription(req, opts, fallbackFn) {
 
   if (opts && opts.signal) {
     var handleAbort = function () {
-      hideVoiceHud();
       session.aborted = true;
-      activeSessions.delete(sessionId);
       if (session.mediaRecorder && session.mediaRecorder.state !== "inactive") {
         try { session.mediaRecorder.stop(); } catch (_) {}
-      }
-      if (session.mediaStream) {
-        try {
-          session.mediaStream.getTracks().forEach(function (t) { t.stop(); });
-        } catch (_) {}
       }
       try {
         if (a && typeof a.cancelVoiceRecognition === "function") {
           a.cancelVoiceRecognition(getBridgeToken(), sessionId);
         }
       } catch (_) {}
-      queue.close();
+      finishSession(session);
     };
+    session._abortSignal = opts.signal;
+    session._abortHandler = handleAbort;
     if (opts.signal.aborted) {
       handleAbort();
       return queue.iterator;
@@ -470,8 +496,8 @@ function endAudioSession(req, fallbackFn) {
     showVoiceHud("Processing voice transcription...");
     try {
       session.mediaRecorder.stop();
-    } catch (_) {
-      hideVoiceHud();
+    } catch (err) {
+      finishSession(session, err);
     }
     return Promise.resolve({});
   }
@@ -481,14 +507,11 @@ function endAudioSession(req, fallbackFn) {
     var wavB64 = pcmChunksToWavBase64(session.pcmChunks, 16000);
     session.pcmChunks = [];
     if (!wavB64) {
-      hideVoiceHud();
-      session.queue.push({ message: { case: "complete", value: {} } });
-      session.queue.close();
-      activeSessions.delete(session.id);
+      finishSession(session, null, { emitComplete: true });
       return Promise.resolve({});
     }
     return transcribeViaNativeBridge(wavB64, "audio/wav").then(function (text) {
-      hideVoiceHud();
+      if (session.finished || session.aborted) return {};
       if (text) {
         session.queue.push({
           message: {
@@ -497,14 +520,10 @@ function endAudioSession(req, fallbackFn) {
           }
         });
       }
-      session.queue.push({ message: { case: "complete", value: {} } });
-      session.queue.close();
-      activeSessions.delete(session.id);
+      finishSession(session, null, { emitComplete: true });
       return {};
     }).catch(function (err) {
-      hideVoiceHud();
-      session.queue.close(err);
-      activeSessions.delete(session.id);
+      finishSession(session, err);
       throw err;
     });
   }
@@ -514,16 +533,10 @@ function endAudioSession(req, fallbackFn) {
     try {
       a.stopVoiceRecognition(getBridgeToken(), session.id);
     } catch (_) {
-      hideVoiceHud();
-      session.queue.push({ message: { case: "complete", value: {} } });
-      session.queue.close();
-      activeSessions.delete(session.id);
+      finishSession(session, null, { emitComplete: true });
     }
   } else {
-    hideVoiceHud();
-    session.queue.push({ message: { case: "complete", value: {} } });
-    session.queue.close();
-    activeSessions.delete(session.id);
+    finishSession(session, null, { emitComplete: true });
   }
   return Promise.resolve({});
 }

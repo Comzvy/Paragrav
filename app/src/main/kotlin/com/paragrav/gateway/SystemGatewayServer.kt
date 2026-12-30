@@ -204,6 +204,8 @@ class SystemGatewayServer {
                     running = false
                     ready = false
                     logWarn("Gateway server bind failed on port $requestedPort: ${e.message}")
+                    executor.shutdownNow()
+                    tunnelPumpExecutor.shutdownNow()
                     return@Thread
                 } finally {
                     readyLatch.countDown()
@@ -257,7 +259,16 @@ class SystemGatewayServer {
         )
         thread.isDaemon = true
         acceptThread = thread
-        thread.start()
+        try {
+            thread.start()
+        } catch (e: Throwable) {
+            running = false
+            ready = false
+            acceptThread = null
+            executor.shutdownNow()
+            tunnelPumpExecutor.shutdownNow()
+            throw e
+        }
 
         try {
             if (!readyLatch.await(START_READY_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
@@ -509,16 +520,18 @@ class SystemGatewayServer {
 
         if ("/cloudcode" == path || path.startsWith("/cloudcode/")) {
             val expectedToken = publishedGatewayToken
+            if (expectedToken.isNullOrEmpty()) {
+                writeJsonHttpResponse(out, 401, "Unauthorized", """{"ok":false,"error":"unauthorized"}""")
+                return
+            }
             var effectivePath = path
-            if (!expectedToken.isNullOrEmpty()) {
-                val expectedPathTok = deriveCloudCodePathToken(expectedToken)
-                val stripped = stripAndValidateCloudCodePath(path, expectedPathTok)
-                if (stripped != null) {
-                    effectivePath = stripped
-                } else if (!isAuthorizedGatewayRequest(providedGatewayToken, providedBearerToken, providedApiKeyToken)) {
-                    writeJsonHttpResponse(out, 401, "Unauthorized", """{"ok":false,"error":"unauthorized"}""")
-                    return
-                }
+            val expectedPathTok = deriveCloudCodePathToken(expectedToken)
+            val stripped = stripAndValidateCloudCodePath(path, expectedPathTok)
+            if (stripped != null) {
+                effectivePath = stripped
+            } else if (!isAuthorizedGatewayRequest(providedGatewayToken, providedBearerToken, providedApiKeyToken)) {
+                writeJsonHttpResponse(out, 401, "Unauthorized", """{"ok":false,"error":"unauthorized"}""")
+                return
             }
             sock.soTimeout = 180_000
             val bodyBytes = readRequestBodyBytes(input, contentLength, isChunked)
@@ -655,8 +668,8 @@ class SystemGatewayServer {
         }
 
         val httpStatus = responseJson.optInt("status", 200)
-        if (httpStatus == 400) {
-            writeJsonHttpResponse(out, 400, "Bad Request", responseJson.toString())
+        if (httpStatus in 400..599) {
+            writeJsonHttpResponse(out, httpStatus, httpReasonPhrase(httpStatus), responseJson.toString())
         } else {
             writeJsonHttpResponse(out, 200, "OK", responseJson.toString())
         }
@@ -1130,16 +1143,20 @@ class SystemGatewayServer {
             return false
         }
 
-        @JvmStatic
-        fun constantTimeEquals(a: String?, b: String?): Boolean {
-            if (a == null || b == null || a.length != b.length) {
-                return false
-            }
-            var diff = 0
-            for (i in a.indices) {
-                diff = diff or (a[i].code xor b[i].code)
-            }
-            return diff == 0
+        private fun httpReasonPhrase(code: Int): String = when (code) {
+            400 -> "Bad Request"
+            401 -> "Unauthorized"
+            403 -> "Forbidden"
+            404 -> "Not Found"
+            405 -> "Method Not Allowed"
+            409 -> "Conflict"
+            413 -> "Payload Too Large"
+            429 -> "Too Many Requests"
+            500 -> "Internal Server Error"
+            502 -> "Bad Gateway"
+            503 -> "Service Unavailable"
+            504 -> "Gateway Timeout"
+            else -> "Error"
         }
 
         @JvmStatic

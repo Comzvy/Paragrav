@@ -4,6 +4,8 @@ Zero-dependency (0 external crates.io packages), ARMv8.0-A (`-lse`), offline-bui
 
 Workspace version: `1.0.0` (`edition = "2021"`, `resolver = "2"`, Apache-2.0).
 
+> **Packaging Note:** Android CI (`build-and-release.yml`) currently ships the Go `env/overlay/bin/agy-{daemon,fix-paths,notify,upgrade,patcher,core-kit}` binaries (plus `agy-svc`) and uses `go/bin/agy-{patcher,core-kit}` on the host (`--skip-rust` in `agy-build apk --gradle`), while Rust builds and ships `libagy_native.so` (JNI) and `liblse_compat.so` (glibc SIGILL shim). The 6 Rust CLI crates remain buildable and tested via `cargo test --workspace`.
+
 ## Workspace Crates (9 Members)
 
 | Crate | Type | Output Artifact | Role |

@@ -215,7 +215,7 @@ object AiModelManager {
         return try {
             val appContext = context.applicationContext ?: context
             ensureHealthLoaded(appContext)
-            synchronized(CONFIG_LOCK) {
+            val mergedJson = synchronized(CONFIG_LOCK) {
                 val oldCfg = getConfig(appContext)
                 val oldById = HashMap<String, AiProfileStore.ProfileSpec>()
                 for (s in AiProfileStore.extractSpecs(oldCfg)) {
@@ -238,34 +238,42 @@ object AiModelManager {
                         prev.enabled != n.enabled
                     ) {
                         health.clearProfile(n.id)
+                        invalidateCapabilityCacheForSpec(n)
+                        if (prev != null) {
+                            invalidateCapabilityCacheForSpec(prev)
+                        }
                     }
                 }
-                for (oldId in oldById.keys) {
+                for ((oldId, oldSpec) in oldById) {
                     if (!newById.containsKey(oldId)) {
                         health.clearProfile(oldId)
+                        invalidateCapabilityCacheForSpec(oldSpec)
                     }
                 }
 
-                val mergedJson = merged.toString()
+                val outJson = merged.toString()
                 val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                prefs.edit().putString(KEY_CONFIG_JSON, mergedJson).commit()
-                if (GoByokSidecar.isRunning()) {
-                    try {
-                        GoByokSidecar.syncConfigFile(appContext.filesDir, mergedJson)
-                    } catch (_: Throwable) {
-                    }
-                }
-                try {
-                    if (com.paragrav.engine.opencode.OpenCodePrefs.isAutoSyncByok(appContext)) {
-                        OpenCodeSupervisor.syncConfigForContext(appContext)
-                        if (EngineManager.isOpenCodeRunning()) {
-                            EngineManager.reloadOpenCodeUpstreamAsync()
-                        }
-                    }
-                } catch (_: Throwable) {
-                }
-                true
+                prefs.edit().putString(KEY_CONFIG_JSON, outJson).commit()
+                outJson
             }
+            if (GoByokSidecar.isRunning()) {
+                try {
+                    GoByokSidecar.syncConfigFile(appContext.filesDir, mergedJson)
+                } catch (t: Throwable) {
+                    logWarnSafe("GoByokSidecar.syncConfigFile failed: ${t.message}")
+                }
+            }
+            try {
+                if (com.paragrav.engine.opencode.OpenCodePrefs.isAutoSyncByok(appContext)) {
+                    OpenCodeSupervisor.syncConfigForContext(appContext)
+                    if (EngineManager.isOpenCodeRunning()) {
+                        EngineManager.reloadOpenCodeUpstreamAsync()
+                    }
+                }
+            } catch (t: Throwable) {
+                logWarnSafe("OpenCode config sync failed: ${t.message}")
+            }
+            true
         } catch (e: Exception) {
             logErrorSafe("Failed to save AI config: ${e.message}")
             false
@@ -321,13 +329,40 @@ object AiModelManager {
             .toString()
     }
 
+    private fun invalidateCapabilityCacheForSpec(spec: AiProfileStore.ProfileSpec) {
+        if (spec.id.isNotEmpty()) {
+            CAPABILITY_SYNCED_PROFILES.remove(spec.id)
+            CACHED_MODEL_CAPABILITIES.remove(spec.id)
+        }
+        val normUrl = normalizeBaseUrlKey(spec.baseUrl)
+        if (normUrl.isNotEmpty()) {
+            val proto = normalizeWireProtocol(spec.wireProtocol, spec.providerId)
+            val syncKey = "$normUrl|$proto"
+            CAPABILITY_SYNCED_PROFILES.remove(syncKey)
+            CACHED_MODEL_CAPABILITIES.remove(syncKey)
+        }
+    }
+
     @JvmStatic
     fun resetProfileHealth(context: Context?, profileId: String?) {
         ensureHealthLoaded(context)
         if (profileId == null || profileId.trim().isEmpty()) {
             AiProfileHealth.getInstance().clearAll()
+            CAPABILITY_SYNCED_PROFILES.clear()
+            CACHED_MODEL_CAPABILITIES.clear()
         } else {
-            AiProfileHealth.getInstance().clearProfile(profileId.trim())
+            val pid = profileId.trim()
+            AiProfileHealth.getInstance().clearProfile(pid)
+            CAPABILITY_SYNCED_PROFILES.remove(pid)
+            CACHED_MODEL_CAPABILITIES.remove(pid)
+            if (context != null) {
+                val cfg = getConfig(context)
+                for (spec in AiProfileStore.extractSpecs(cfg)) {
+                    if (spec.id == pid) {
+                        invalidateCapabilityCacheForSpec(spec)
+                    }
+                }
+            }
         }
     }
 
@@ -542,6 +577,7 @@ object AiModelManager {
 
             val appContext = context.applicationContext ?: context
             var configChanged = false
+            var syncedCfgJson: String? = null
             synchronized(CONFIG_LOCK) {
                 val cfg = getConfig(appContext)
                 val profiles = cfg.optJSONArray("profiles")
@@ -565,14 +601,17 @@ object AiModelManager {
                     }
                 }
                 if (configChanged) {
+                    val cfgJson = cfg.toString()
                     val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                    prefs.edit().putString(KEY_CONFIG_JSON, cfg.toString()).commit()
-                    try {
-                        if (GoByokSidecar.isRunning()) {
-                            GoByokSidecar.syncConfigFile(appContext.filesDir, cfg.toString())
-                        }
-                    } catch (_: Throwable) {
-                    }
+                    prefs.edit().putString(KEY_CONFIG_JSON, cfgJson).commit()
+                    syncedCfgJson = cfgJson
+                }
+            }
+            if (syncedCfgJson != null && GoByokSidecar.isRunning()) {
+                try {
+                    GoByokSidecar.syncConfigFile(appContext.filesDir, syncedCfgJson!!)
+                } catch (t: Throwable) {
+                    logWarnSafe("GoByokSidecar.syncConfigFile failed after capability sync: ${t.message}")
                 }
             }
             CAPABILITY_SYNCED_PROFILES.add(spec.id)
@@ -2036,7 +2075,7 @@ object AiModelManager {
                 try {
                     hConn = (URL(origin + path).openConnection() as HttpURLConnection).apply {
                         requestMethod = "GET"
-                        instanceFollowRedirects = followRedirects
+                        instanceFollowRedirects = false
                         connectTimeout = 5000
                         readTimeout = 5000
                         setRequestProperty("Accept", "application/json")
@@ -2075,7 +2114,7 @@ object AiModelManager {
             val bytes = payload.toString().toByteArray(StandardCharsets.UTF_8)
             conn = (URL(chatUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
-                instanceFollowRedirects = followRedirects
+                instanceFollowRedirects = false
                 connectTimeout = 10000
                 readTimeout = if (isLoopback) 30000 else 15000
                 doOutput = true

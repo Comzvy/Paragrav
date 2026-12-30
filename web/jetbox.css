@@ -3120,7 +3120,7 @@ canvas.hiddenCanvasElement {
   font-family: var(--sdk-font-family);
   font-weight: var(--sdk-font-weight-medium);
   cursor: pointer;
-  transition: all var(--sdk-transition-normal);
+  transition: background-color var(--sdk-transition-normal), border-color var(--sdk-transition-normal), color var(--sdk-transition-normal), opacity var(--sdk-transition-normal);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -3220,7 +3220,6 @@ canvas.hiddenCanvasElement {
       margin-left 200ms cubic-bezier(0.2, 0, 0, 1),
       margin-right 200ms cubic-bezier(0.2, 0, 0, 1),
       opacity 150ms ease;
-    will-change: margin-left, margin-right, opacity;
   }
 
   &:is([data-sidebar-open='false']) .pdf-sidebar {

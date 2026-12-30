@@ -158,6 +158,15 @@ func TestPortsAndFallback(t *testing.T) {
 		t.Fatalf("gateway collided with remote relay port: %d", gwPort)
 	}
 
+	// Workbench fallback must never collide with Remote Host ports (45263/45265/45267).
+	wbPort, err := ResolveWorkbenchPort(busyPort, nil)
+	if err != nil {
+		t.Fatalf("ResolveWorkbenchPort: %v", err)
+	}
+	if wbPort == DefaultRemoteHostPort || wbPort == DefaultRemoteHostAlt1 || wbPort == DefaultRemoteHostAlt2 {
+		t.Fatalf("workbench fallback collided with remote host port: %d", wbPort)
+	}
+
 	plan, err := ResolvePortPlan(0, 0, 0, 0)
 	if err != nil {
 		t.Fatalf("ResolvePortPlan: %v", err)

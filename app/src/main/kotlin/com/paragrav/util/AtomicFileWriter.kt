@@ -30,16 +30,15 @@ object AtomicFileWriter {
             } catch (_: Exception) {
             }
         }
-        writeText(target, content)
-        return true
+        return writeText(target, content)
     }
 
-    /** Text write via a sibling temp file then rename; falls back to a retry. */
+    /** Text write via a sibling temp file then rename; returns true if the file was updated. */
     @JvmStatic
-    fun writeText(target: File, content: String) {
+    fun writeText(target: File, content: String): Boolean {
         val dir = target.parentFile
         if (dir != null && !dir.isDirectory && !dir.mkdirs() && !dir.isDirectory) {
-            return
+            return false
         }
         val tmp = File(dir, "${target.name}.${UUID.randomUUID()}.tmp")
         try {
@@ -50,21 +49,21 @@ object AtomicFileWriter {
             }
         } catch (_: Exception) {
             IoUtil.deleteQuietly(tmp)
-            return
+            return false
         }
         if (tmp.renameTo(target)) {
-            return
+            return true
         }
         if (target.delete() && tmp.renameTo(target)) {
-            return
+            return true
         }
         IoUtil.deleteQuietly(tmp)
+        return false
     }
 
     /**
      * Byte write used by the prefix rewriters: temp file, preserve permissions,
-     * rename over. Falls back to an in-place write when rename-over is refused.
-     * Returns true when the bytes landed.
+     * rename over. Returns true only when the atomic rename succeeds.
      */
     @JvmStatic
     fun writeBytes(file: File, data: ByteArray): Boolean {
@@ -79,15 +78,18 @@ object AtomicFileWriter {
             }
             FileOutputStream(tmp).use { out ->
                 out.write(data)
+                out.flush()
+                try {
+                    out.fd.sync()
+                } catch (_: Exception) {
+                }
             }
             FileModeUtil.copyPermissions(file, tmp)
-            if (!tmp.renameTo(file)) {
-                FileOutputStream(file).use { out ->
-                    out.write(data)
-                }
-                IoUtil.deleteQuietly(tmp)
+            if (tmp.renameTo(file)) {
+                return true
             }
-            true
+            IoUtil.deleteQuietly(tmp)
+            false
         } catch (_: Exception) {
             IoUtil.deleteQuietly(tmp)
             false

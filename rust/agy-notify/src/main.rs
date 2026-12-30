@@ -334,7 +334,8 @@ fn main() {
         return;
     }
 
-    println!("[agy-notify] notification queued: {} - {}", title, message);
+    eprintln!("[agy-notify] failed to post notification: {} - {}", title, message);
+    process::exit(1);
 }
 
 #[cfg(test)]

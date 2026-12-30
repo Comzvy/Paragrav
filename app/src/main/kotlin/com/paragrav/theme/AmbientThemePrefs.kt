@@ -78,9 +78,16 @@ object AmbientThemePrefs {
     private var cached: AmbientThemeConfig? = null
 
     @JvmStatic
-    fun normalizeHex(raw: String?): String {
+    fun normalizeHex(raw: String?): String = normalizeHexOrNull(raw) ?: DEFAULT_COLOR
+
+    /**
+     * Parses a `#RGB`, `RGB`, `#RRGGBB`, or `RRGGBB` string into uppercase `"#RRGGBB"`,
+     * returning `null` when blank or containing non-hex characters.
+     */
+    @JvmStatic
+    fun normalizeHexOrNull(raw: String?): String? {
         val trimmed = raw?.trim().orEmpty()
-        if (trimmed.isEmpty()) return DEFAULT_COLOR
+        if (trimmed.isEmpty()) return null
         val s = if (trimmed.startsWith("#")) trimmed.substring(1) else trimmed
         if (s.length == 3 && s.all { isHexDigit(it) }) {
             val sb = StringBuilder(7).append('#')
@@ -93,11 +100,34 @@ object AmbientThemePrefs {
         if (s.length == 6 && s.all { isHexDigit(it) }) {
             return "#" + s.uppercase()
         }
-        return DEFAULT_COLOR
+        return null
     }
 
-    private fun isHexDigit(c: Char): Boolean =
-        (c in '0'..'9') || (c in 'a'..'f') || (c in 'A'..'F')
+    /**
+     * Pure-JVM parser for `#RGB`, `RGB`, `#RRGGBB`, or `RRGGBB` hex colors
+     * returning opaque ARGB (`0xFFRRGGBB`), falling back to [fallbackArgb].
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun parseHexRgb(hex: String?, fallbackArgb: Int = 0xFF264AD9.toInt()): Int {
+        val norm = normalizeHexOrNull(hex) ?: return fallbackArgb
+        var acc = 0
+        for (i in 1..6) {
+            val n = hexNibble(norm[i])
+            if (n < 0) return fallbackArgb
+            acc = (acc shl 4) or n
+        }
+        return (0xFF shl 24) or acc
+    }
+
+    private fun hexNibble(c: Char): Int = when (c) {
+        in '0'..'9' -> c - '0'
+        in 'a'..'f' -> c - 'a' + 10
+        in 'A'..'F' -> c - 'A' + 10
+        else -> -1
+    }
+
+    private fun isHexDigit(c: Char): Boolean = hexNibble(c) >= 0
 
     @JvmStatic
     fun normalizeGlass(raw: String?): String = when (raw?.trim()?.lowercase()) {

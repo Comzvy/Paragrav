@@ -8,11 +8,11 @@ import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.view.KeyEvent
-import android.view.View
 import android.view.ViewGroup
 import android.view.Window
 import android.view.WindowManager
 import android.webkit.ConsoleMessage
+import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -25,12 +25,12 @@ import com.paragrav.engine.opencode.EngineManager
 import com.paragrav.engine.opencode.OpenCodePrefs
 import com.paragrav.engine.opencode.OpenCodeSupervisor
 import com.paragrav.theme.AmbientThemePrefs
-import com.paragrav.theme.ThemeColors
 import com.paragrav.theme.ThemeManager
+import com.paragrav.ui.touch.TouchMotionHelper
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.File
-import java.nio.charset.StandardCharsets
+import java.lang.ref.WeakReference
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -39,9 +39,13 @@ import java.util.concurrent.atomic.AtomicBoolean
  * is active.
  *
  * Security & synchronization invariants:
- * - Binds the existing [AndroidBridge] instance (zero new `@JavascriptInterface`
- *   methods) ONLY inside this isolated dialog WebView, never in the OpenCode SPA.
+ * - Exposes a minimal scoped bridge ([ScopedAiModalBridge]) containing only the
+ *   AI, Local AI, Google/xAI modal helper, local plugin, clipboard, export, and
+ *   theme methods referenced by `web/src/patches/ai_models_menu/` (zero new
+ *   `@JavascriptInterface` methods on [AndroidBridge]), never in the OpenCode SPA.
  * - Blocks external network navigation and remote requests via `shouldInterceptRequest`.
+ * - Tracks the owning [Activity] via [WeakReference] so Activity recreation never
+ *   leaks the dialog or causes `WindowLeaked`.
  * - Supports Back-key dismissal and replays Light/Dark/System + Ambient theme CSS.
  * - On dismissal, immediately syncs `opencode.json` and triggers OpenCode upstream
  *   reload + OpenCode WebView card summary refresh.
@@ -54,16 +58,28 @@ object OpenCodeAiModelsDialog {
     @Volatile
     private var activeDialog: Dialog? = null
 
+    @Volatile
+    private var activeActivityRef: WeakReference<Activity>? = null
+
     @JvmStatic
     fun isShowing(): Boolean = activeDialog?.isShowing == true
 
     @JvmStatic
     fun dismissActive() {
+        val dlg = activeDialog
+        activeDialog = null
+        activeActivityRef = null
         try {
-            activeDialog?.dismiss()
+            dlg?.dismiss()
         } catch (_: Throwable) {
         }
-        activeDialog = null
+    }
+
+    @JvmStatic
+    fun dismissForActivity(activity: Activity) {
+        if (activeActivityRef?.get() === activity) {
+            dismissActive()
+        }
     }
 
     @JvmStatic
@@ -76,7 +92,10 @@ object OpenCodeAiModelsDialog {
     ): Boolean {
         if (activity.isFinishing || activity.isDestroyed) return false
         if (isShowing()) {
-            return true
+            if (activeActivityRef?.get() === activity) {
+                return true
+            }
+            dismissActive()
         }
         val appCtx = activity.applicationContext ?: activity
         val isDark = resolveIsDark(appCtx, themeManager)
@@ -120,7 +139,7 @@ object OpenCodeAiModelsDialog {
             WebView.setWebContentsDebuggingEnabled(true)
         }
 
-        webView.addJavascriptInterface(bridge, "Android")
+        webView.addJavascriptInterface(ScopedAiModalBridge(bridge), "Android")
 
         val changed = AtomicBoolean(false)
         val dismissedOnce = AtomicBoolean(false)
@@ -129,7 +148,10 @@ object OpenCodeAiModelsDialog {
                 try { webView.stopLoading() } catch (_: Throwable) {}
                 try { webView.removeJavascriptInterface("Android") } catch (_: Throwable) {}
                 try { webView.destroy() } catch (_: Throwable) {}
-                if (activeDialog === dialog) activeDialog = null
+                if (activeDialog === dialog) {
+                    activeDialog = null
+                    activeActivityRef = null
+                }
                 try {
                     Thread({
                         if (OpenCodePrefs.isAutoSyncByok(appCtx) || changed.get()) {
@@ -174,10 +196,7 @@ object OpenCodeAiModelsDialog {
                         "UTF-8",
                         200,
                         "OK",
-                        mapOf(
-                            "Cache-Control" to "no-store",
-                            "Access-Control-Allow-Origin" to "*"
-                        ),
+                        mapOf("Cache-Control" to "no-store"),
                         ByteArrayInputStream(bytes)
                     )
                 }
@@ -253,7 +272,9 @@ object OpenCodeAiModelsDialog {
             }
         }
         activeDialog = dialog
+        activeActivityRef = WeakReference(activity)
         dialog.show()
+        TouchMotionHelper.installWebViewEdgeToEdgeImeInsets(dialog.window, root, webView)
         webView.loadDataWithBaseURL(MODAL_ORIGIN, html, "text/html", "UTF-8", null)
         return true
     }
@@ -291,6 +312,7 @@ object OpenCodeAiModelsDialog {
         val safeToken = AndroidBridge.escapeJsonForEvaluateJavascript(JSONObject.quote(bridgeToken))
         val safeAmbientColor = AndroidBridge.escapeJsonForEvaluateJavascript(JSONObject.quote(ambientColor))
         val themeAttr = if (isDark) "dark" else "light"
+        val customThemeAttr = if (ambientEnabled) "true" else "false"
         val ambientAttr = if (ambientEnabled) {
             val modeAttr = if (ambientLight) "light" else "dark"
             " data-agy-ambient=\"true\" data-agy-ambient-mode=\"$modeAttr\" style=\"--agy-amb-color:${escapeAttr(ambientColor)}\""
@@ -299,7 +321,7 @@ object OpenCodeAiModelsDialog {
         }
         return """
 <!doctype html>
-<html lang="en" class="$themeAttr" data-theme="$themeAttr" data-agy-theme="$themeAttr" data-agy-custom-theme="false"$ambientAttr>
+<html lang="en" class="$themeAttr" data-theme="$themeAttr" data-agy-theme="$themeAttr" data-agy-custom-theme="$customThemeAttr"$ambientAttr>
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=1.0, interactive-widget=resizes-content" />
@@ -525,5 +547,201 @@ object OpenCodeAiModelsDialog {
 
     private fun escapeAttr(s: String): String {
         return s.replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;").replace(">", "&gt;")
+    }
+
+    /**
+     * Least-privilege JS bridge surface exposed strictly inside the isolated
+     * [OpenCodeAiModelsDialog] WebView, delegating only the AI, Local AI,
+     * modal account/plugin helpers, clipboard, export, and theme methods
+     * referenced by `web/src/patches/ai_models_menu/`.
+     */
+    private class ScopedAiModalBridge(private val delegate: AndroidBridge) {
+
+        @JavascriptInterface
+        fun isHybridAiMode(token: String?): Boolean = delegate.isHybridAiMode(token)
+
+        @JavascriptInterface
+        fun enterLocalByokMode(token: String?): Boolean = delegate.enterLocalByokMode(token)
+
+        @JavascriptInterface
+        fun getAiConfig(token: String?): String = delegate.getAiConfig(token)
+
+        @JavascriptInterface
+        fun saveAiConfig(token: String?, jsonConfig: String?): Boolean =
+            delegate.saveAiConfig(token, jsonConfig)
+
+        @JavascriptInterface
+        fun fetchAiModels(
+            token: String?,
+            providerId: String?,
+            baseUrl: String?,
+            apiKey: String?,
+            wireProtocol: String?,
+        ): String = delegate.fetchAiModels(token, providerId, baseUrl, apiKey, wireProtocol)
+
+        @JavascriptInterface
+        fun testAiProfile(
+            token: String?,
+            profileId: String?,
+            providerId: String?,
+            baseUrl: String?,
+            apiKey: String?,
+            wireProtocol: String?,
+        ): String = delegate.testAiProfile(token, profileId, providerId, baseUrl, apiKey, wireProtocol)
+
+        @JavascriptInterface
+        fun testAiProfileAsync(
+            token: String?,
+            requestId: String?,
+            profileId: String?,
+            providerId: String?,
+            baseUrl: String?,
+            apiKey: String?,
+            wireProtocol: String?,
+        ) = delegate.testAiProfileAsync(token, requestId, profileId, providerId, baseUrl, apiKey, wireProtocol)
+
+        @JavascriptInterface
+        fun getAiProfileHealth(token: String?): String = delegate.getAiProfileHealth(token)
+
+        @JavascriptInterface
+        fun resetAiProfileHealth(token: String?, profileId: String?): Boolean =
+            delegate.resetAiProfileHealth(token, profileId)
+
+        @JavascriptInterface
+        fun fetchAiProfileUsageAsync(
+            token: String?,
+            requestId: String?,
+            profileId: String?,
+        ) = delegate.fetchAiProfileUsageAsync(token, requestId, profileId)
+
+        @JavascriptInterface
+        fun getLocalLlmState(token: String?): String = delegate.getLocalLlmState(token)
+
+        @JavascriptInterface
+        fun installLocalLlmRuntime(token: String?, backend: String?) =
+            delegate.installLocalLlmRuntime(token, backend)
+
+        @JavascriptInterface
+        fun installLiteRtRuntime(token: String?) = delegate.installLiteRtRuntime(token)
+
+        @JavascriptInterface
+        fun searchHuggingFaceModels(token: String?, requestId: String?, query: String?) =
+            delegate.searchHuggingFaceModels(token, requestId, query)
+
+        @JavascriptInterface
+        fun searchHuggingFaceModelsWithFormat(
+            token: String?,
+            requestId: String?,
+            query: String?,
+            format: String?,
+        ) = delegate.searchHuggingFaceModelsWithFormat(token, requestId, query, format)
+
+        @JavascriptInterface
+        fun openLocalModelFilePicker(token: String?): Boolean =
+            delegate.openLocalModelFilePicker(token)
+
+        @JavascriptInterface
+        fun scanExternalLocalModels(token: String?, requestId: String?) =
+            delegate.scanExternalLocalModels(token, requestId)
+
+        @JavascriptInterface
+        fun importLocalModelPath(token: String?, filePath: String?): String =
+            delegate.importLocalModelPath(token, filePath)
+
+        @JavascriptInterface
+        fun listHuggingFaceRepoFiles(token: String?, requestId: String?, repoId: String?) =
+            delegate.listHuggingFaceRepoFiles(token, requestId, repoId)
+
+        @JavascriptInterface
+        fun downloadLocalLlmModel(token: String?, specJson: String?) =
+            delegate.downloadLocalLlmModel(token, specJson)
+
+        @JavascriptInterface
+        fun cancelLocalLlmDownload(token: String?, modelId: String?): Boolean =
+            delegate.cancelLocalLlmDownload(token, modelId)
+
+        @JavascriptInterface
+        fun deleteLocalLlmModel(token: String?, modelId: String?): String =
+            delegate.deleteLocalLlmModel(token, modelId)
+
+        @JavascriptInterface
+        fun startLocalLlmServer(token: String?, modelId: String?): String =
+            delegate.startLocalLlmServer(token, modelId)
+
+        @JavascriptInterface
+        fun startLocalLlmServerWithOptions(
+            token: String?,
+            modelId: String?,
+            runtimeMode: String?,
+            ctxOverride: Int,
+        ): String = delegate.startLocalLlmServerWithOptions(token, modelId, runtimeMode, ctxOverride)
+
+        @JavascriptInterface
+        fun stopLocalLlmServer(token: String?): String = delegate.stopLocalLlmServer(token)
+
+        @JavascriptInterface
+        fun saveLocalLlmSettings(token: String?, settingsJson: String?): String =
+            delegate.saveLocalLlmSettings(token, settingsJson)
+
+        @JavascriptInterface
+        fun getGoogleAccounts(token: String?): String = delegate.getGoogleAccounts(token)
+
+        @JavascriptInterface
+        fun beginAddGoogleAccount(token: String?): String = delegate.beginAddGoogleAccount(token)
+
+        @JavascriptInterface
+        fun resumeOrAddGoogleAccount(token: String?): String =
+            delegate.resumeOrAddGoogleAccount(token)
+
+        @JavascriptInterface
+        fun saveXaiBillingConfig(
+            token: String?,
+            accountId: String?,
+            managementKey: String?,
+            teamId: String?,
+        ): Boolean = delegate.saveXaiBillingConfig(token, accountId, managementKey, teamId)
+
+        @JavascriptInterface
+        fun checkEngineReady(token: String?): Boolean = delegate.checkEngineReady(token)
+
+        @JavascriptInterface
+        fun installLocalPlugin(
+            token: String?,
+            uid: String?,
+            name: String?,
+            description: String?,
+        ): String = delegate.installLocalPlugin(token, uid, name, description)
+
+        @JavascriptInterface
+        fun removeLocalPlugin(token: String?, uid: String?): String =
+            delegate.removeLocalPlugin(token, uid)
+
+        @JavascriptInterface
+        fun copyToClipboard(token: String?, text: String?): Boolean =
+            delegate.copyToClipboard(token, text)
+
+        @JavascriptInterface
+        fun readClipboard(token: String?): String = delegate.readClipboard(token)
+
+        @JavascriptInterface
+        fun saveBlob(token: String?, base64Data: String?, filename: String?, mimeType: String?) =
+            delegate.saveBlob(token, base64Data, filename, mimeType)
+
+        @JavascriptInterface
+        fun getTheme(): String = delegate.getTheme()
+
+        @JavascriptInterface
+        fun getSystemTheme(): String = delegate.getSystemTheme()
+
+        @JavascriptInterface
+        fun setTheme(token: String?, mode: String?): Boolean = delegate.setTheme(token, mode)
+
+        @JavascriptInterface
+        fun setThemeByUser(token: String?, mode: String?): Boolean =
+            delegate.setThemeByUser(token, mode)
+
+        @JavascriptInterface
+        fun onVisualThemeChanged(token: String?, visual: String?) =
+            delegate.onVisualThemeChanged(token, visual)
     }
 }

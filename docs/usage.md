@@ -28,7 +28,7 @@
 Shared across Android and Windows 11 Desktop:
 
 1. Open **Settings ➔ Models & Usage** (or **Account**) ➔ **AI Models & API Keys**, or tap/click **Without Account** on the welcome screen.
-2. In **Edit Profile**, choose one of the **10 provider presets** (**Google GenAI API**, OpenRouter, OpenAI, Anthropic Claude, Custom Anthropic, DeepSeek, Groq Cloud, xAI Grok, Mistral/Codestral, or Custom/Local Ollama), enter your API key/Base URL, run **Test Connection** to discover models, and optionally tune per-model **Max ctx** (`maxTokens`).
+2. In **Edit Profile**, choose one of the **12 provider presets** (**Google GenAI API**, OpenRouter, OpenAI, Anthropic Claude, Custom Anthropic, DeepSeek, Groq Cloud, xAI Grok, Mistral/Codestral, CommandCode, OpenCode, or Custom/Local Ollama), enter your API key/Base URL, run **Test Connection** to discover models, and optionally tune per-model **Max ctx** (`maxTokens`).
 3. In **Profiles**, enable multiple profiles and drag to reorder priority (press-and-hold on Android). When a profile hits quota limits or errors, Paragrav automatically fails over to the next healthy profile.
 4. Open the **Local** tab to run offline models over loopback (`127.0.0.1:45272`) with idle auto-unload:
    - **Android — LiteRT-LM NPU / GPU / CPU (`.litertlm` / `.litert`):** Install the SHA-256-verified Google AI Edge LiteRT-LM runtime on demand (`$HOME/litert_runtime/lib/`) with automatic hardware detection (Google Tensor TPU, Qualcomm Hexagon, MediaTek NeuroPilot, Samsung Exynos, Kirin, NNAPI) and graceful `NPU -> GPU -> CPU` fallback.
@@ -85,7 +85,7 @@ Paragrav defaults to **System** theme and delivers crisp **Light** (`#FBF9F7` / 
 ### Official xAI / Grok Build Accounts (API Key & OAuth 2.0 PKCE)
 Open **Settings ➔ Account ➔ Manage Account**, switch **Account Provider** to **xAI / Grok**, and connect with either:
 - **Official API Key (`xai-...`):** Validated via `GET https://api.x.ai/v1/models` (links to `https://console.x.ai`).
-- **Official OAuth 2.0 + PKCE (S256):** Supply a user-registered xAI OAuth Application (`oauth_client_...`) and optional client secret/scopes/callback port (default ephemeral; ports `45257..45272` are reserved by Paragrav). Token discovery uses `https://auth.x.ai/.well-known/openid-configuration` with `/oauth2/*` fallback and refreshes expired OAuth tokens automatically without restarting core.
+- **Official OAuth 2.0 + PKCE (S256):** Supply a user-registered xAI OAuth Application (`oauth_client_...`) and optional client secret/scopes/callback port (default ephemeral; ports `45257..45274` are reserved by Paragrav). Token discovery uses `https://auth.x.ai/.well-known/openid-configuration` with `/oauth2/*` fallback and refreshes expired OAuth tokens automatically without restarting core.
 
 Account tokens, refresh tokens, and client secrets are never exposed in UI/status JSON and are redacted from logs and errors. Multiple xAI accounts can be saved and switched safely; no unofficial CLI proxy or hardware spoofing is used.
 

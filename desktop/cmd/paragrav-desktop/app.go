@@ -167,6 +167,7 @@ type App struct {
 
 	logger        *log.Logger
 	logFile       *os.File
+	mu            sync.Mutex
 	stopOnce      sync.Once
 	runtimeFn     string
 	byokWatchStop chan struct{}
@@ -585,7 +586,9 @@ func StartAppWithHooks(ctx context.Context, cfg CLIConfig, hooks BootHooks) (*Ap
 		ctx:          ctx,
 		logger:       logger.Printf,
 		onSupervisor: func(sup *opencode.Supervisor) {
+			app.mu.Lock()
 			app.OpenCode = sup
+			app.mu.Unlock()
 		},
 	}
 	app.engineSwitch = engineSw
@@ -861,8 +864,13 @@ func (a *App) Stop(ctx context.Context) {
 		}
 		if a.engineSwitch != nil {
 			a.engineSwitch.StopOpenCode()
-		} else if a.OpenCode != nil {
-			a.OpenCode.Stop()
+		} else {
+			a.mu.Lock()
+			oc := a.OpenCode
+			a.mu.Unlock()
+			if oc != nil {
+				oc.Stop()
+			}
 		}
 		if a.Bridge != nil {
 			a.Bridge.SetOpenCodeServices(nil, nil, nil)

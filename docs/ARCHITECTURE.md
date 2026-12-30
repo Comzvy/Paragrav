@@ -1,6 +1,6 @@
 # Paragrav Architecture & Contracts
 
-This document is the authoritative architectural contract for **Paragrav** (`v1.1.6-rc.1` / `versionCode 51`, upstream `language_server` `v2.43.1` / `2.43.1-4643048328658944`), covering both **Paragrav for Android** (`com.paragrav`, ARM64 v8.0-A+) and **Paragrav for Desktop** (`paragrav-desktop.exe`, Windows 11 x64 WebView2) — sharing dedicated loopback ports (`45257..45274`), security invariants, BYOK/Hybrid routing, on-device Local AI, Dual-Engine Antigravity & OpenCode support, custom theme parity, and the `web/` workbench layer.
+This document is the authoritative architectural contract for **Paragrav** (`v1.1.6-rc.14` / `versionCode 64`, upstream `language_server` `v2.43.1` / `2.43.1-4643048328658944`), covering both **Paragrav for Android** (`com.paragrav`, ARM64 v8.0-A+) and **Paragrav for Desktop** (`paragrav-desktop.exe`, Windows 11 x64 WebView2) — sharing dedicated loopback ports (`45257..45274`), security invariants, BYOK/Hybrid routing, on-device Local AI, Dual-Engine Antigravity & OpenCode support, custom theme parity, and the `web/` workbench layer.
 
 ---
 
@@ -12,8 +12,8 @@ Paragrav builds and verifies reproducibly across GitHub Actions CI (`ubuntu-24.0
 | :--- | :--- | :--- |
 | **Windows 11 Desktop (`desktop/`)** | Go `1.26+`, Windows 11 x64 + Edge WebView2 Runtime | `(cd desktop && go vet ./... && go test ./... && go build -trimpath -ldflags="-s -w -H=windowsgui" -o paragrav-desktop.exe ./cmd/paragrav-desktop)` |
 | **Native Engine (`rust/`, 9 crates)** | Rust stable (`aarch64-linux-android` + `aarch64-unknown-linux-gnu`), Android NDK `r26d`, `gcc-aarch64-linux-gnu` | `cargo test --manifest-path rust/Cargo.toml --workspace` |
-| **Platform CLI & Shared BYOK (`go/`, 7 cmds + `pkg/byok`)** | Go `1.22+` (`CGO_ENABLED=0`, `GOARM64=v8.0` for Android) | `(cd go && go vet ./... && go test -count=1 ./...)` |
-| **Android Host (`app/`, 218 main / 58 test suites)** | JDK 17 (or JDK 21 targeting `-jvm-target 17`), Kotlin `2.5.0`, Gradle `8.14.9` / AGP `8.13.2` | `gradle :app:testStandardDebugUnitTest` |
+| **Platform CLI & Shared BYOK (`go/`, 16 cmds + `pkg/byok`)** | Go `1.26+` (`CGO_ENABLED=0`, `GOARM64=v8.0` for Android) | `(cd go && go vet ./... && go test -count=1 ./...)` |
+| **Android Host (`app/`, 221 main / 61 test files)** | JDK 17 (or JDK 21 targeting `-jvm-target 17`), Kotlin `2.5.0`, Gradle `8.14.9` / AGP `8.13.2` | `gradle :app:testStandardDebugUnitTest` |
 | **Android Packaging & API 24 Bytecode** | `aapt`, `zipalign`, `apksigner`, `tools/android.jar` (API 34), `tools/r8.jar` (`8.2.42`) | `(cd go && go run ./cmd/agy-build apk --gradle)` |
 | **WebView Patches & Remote Proxy** | Node.js `v18+` | `(cd go && go run ./cmd/agy-build web build)` + `node --check` on `web/generated/**/*.js` & `app/src/main/assets/remote/byok-proxy.mjs` |
 | **Unified Verification Gate** | Go `1.22+`, OpenSSL, Rust, JDK 17+, Node.js | `(cd go && go run ./cmd/agy-test)` |
@@ -27,7 +27,7 @@ Paragrav builds and verifies reproducibly across GitHub Actions CI (`ubuntu-24.0
 ```mermaid
 flowchart LR
   ANDROID["Android Host (com.paragrav)\nWebViewHost · AndroidBridge (130) · NativeSheets (6) · In-App Updater · Themes · TouchMotion · SidecarAuthProxy"]
-  DESKTOP["Windows 11 Desktop (paragrav-desktop.exe)\nWin32/WebView2 · Workbench (:45259) · Bridge (120) · Tray · DWM Chrome"]
+  DESKTOP["Windows 11 Desktop (paragrav-desktop.exe)\nWin32/WebView2 · Workbench (:45259) · Bridge (132) · Tray · DWM Chrome"]
   CORE["Core Server (127.0.0.1:45257)\nPatched language_server + glibc/liblse_compat (Android) or language_server.exe (Windows)"]
   GW["System & AI Gateway (127.0.0.1:45260)\nLoopbackHttpProxy · CloudCodeHybridProxy / pkg/byok · BYOK & System APIs"]
   LLM["Local AI (127.0.0.1:45272)\nLiteRT-LM + llama-server (Android) / CUDA-Vulkan-CPU llama-server.exe + Ollama (Windows)"]
@@ -66,7 +66,7 @@ flowchart LR
 2. **Loopback Isolation:** Core, Workbench front-door, Gateway, Remote Relay, CDP Router, and Local AI bind strictly to `127.0.0.1` by default. Opt-in LAN endpoints (Desktop Remote Host `:45263`, Android Mode B LAN BYOK `0.0.0.0:0`) require per-session 64-hex constant-time token auth.
 3. **Gateway Auth, Payload Limits & SSRF:** Per-boot `0600` / Windows owner-ACL 256-bit hex `logs/gateway.token` checked in constant time on `/gateway*`, `/v1*`, `/v1beta*`, `/models*`, `/chat/completions*`, `/messages*`; non-empty browser `Origin` returns `403`; `MAX_BODY_BYTES = 64 MiB` across Android `SystemGatewayServer`, Desktop `gateway.Server`, `CloudCodeHybridProxy`, `RemoteByokLanServer`, and `byok-proxy.mjs` (returning HTTP `413 Payload Too Large` JSON on oversized fixed/chunked requests); forward proxies enforce SSRF checks across every resolved IP (IPv4 + IPv6).
 4. **Per-Boot Core CSRF Isolation:** Android passes the core CSRF token solely via `ANTIGRAVITY_SERVER_CSRF_TOKEN` (never CLI args); Windows Desktop sets `ANTIGRAVITY_SERVER_CSRF_TOKEN` in the isolated child environment (with dynamic flag probing for `language_server.exe`).
-5. **Token-Gated JS Bridges:** All mutating methods on Android `window.Android` (**130** `@JavascriptInterface` methods; zero overloaded names), `window.AgyRemoteBridge` (19), `SplashRetryBridge` (3), and Windows Desktop's HTTP bridge dispatcher (**130** methods: 94 Android-parity + 15 Windows desktop shell/pref/notification/remote-host methods + 12 OpenCode methods + 9 xAI/CommandCode methods) validate the per-session 64-hex token in constant time.
+5. **Token-Gated JS Bridges:** All mutating methods on Android `window.Android` (**130** `@JavascriptInterface` methods; zero overloaded names), `window.AgyRemoteBridge` (19), `SplashRetryBridge` (3), and Windows Desktop's HTTP bridge dispatcher (**132** methods: 96 Android-parity + 15 Windows desktop shell/pref/notification/remote-host methods + 12 OpenCode methods + 9 xAI/CommandCode methods) validate the per-session 64-hex token in constant time.
 6. **Zero Secret Leaks & Sensitive Path Denylist:** Android `AppFileProvider.isSensitivePath` blocks `shared_prefs/`, the core state directory's OAuth/account files (`agy-google-accounts.json`, `jetski-standalone-oauth-token*`), `config/mcp_config.json`, `config/local_llm_config.json`, `antigravity-app`, `agy-backups/`, `.bash_history`, `logs/gateway.token`, `logs/agent_browser.state`, `logs/*.log`, and `DevToolsActivePort`. Windows Desktop isolates all runtime state inside `%LOCALAPPDATA%\Paragrav` with owner-only Windows ACLs (`EnforceWindowsUserOnlyACL`) and never reads or writes the host user's profile state.
 7. **Windows Process & WebView2 Hardening:** Desktop child processes (`language_server.exe`, `llama-server.exe`) are assigned to Windows Job Objects (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) to guarantee zero orphan processes on exit or crash; WebView2 hooks `NavigationStarting`, `FrameNavigationStarting`, and `NewWindowRequested` to keep external/auth URLs out of the workbench window.
 8. **ELF Page Alignment & ARMv8.0-A Hygiene (Android):**
@@ -139,11 +139,11 @@ flowchart LR
 
 ## 4. Windows 11 Desktop Host (`desktop/`) — Architecture & Contracts
 
-Module `desktop/go.mod` (`module paragrav-desktop`, Go `1.26.0`, using `github.com/wailsapp/go-webview2`, `golang.org/x/sys`, and local `replace agy => ../go` to share `agy/pkg/byok`). Comprises **79** main files and **32** test files across 11 packages.
+Module `desktop/go.mod` (`module paragrav-desktop`, Go `1.26.0`, using `github.com/wailsapp/go-webview2`, `golang.org/x/sys`, and local `replace agy => ../go` to share `agy/pkg/byok`). Comprises **82** main files and **33** test files across 12 packages (`+ assets`).
 
 ### 4.1 Startup & Teardown Lifecycle
 
-- **Startup order (`StartAppWithHooks`):** `Paths/Prefs & SingleInstance` → `Gateway (:45260)` → `LocalAI (:45272)` → `Catalogue` → `Core Supervisor (:45257, or Standalone fallback)` → `Bridge Dispatcher (130 methods)` → `Workbench Front-Door (:45259)` → `Win32/WebView2 Navigation` (replacing instant frame-0 theme-matched splash).
+- **Startup order (`StartAppWithHooks`):** `Paths/Prefs & SingleInstance` → `Gateway (:45260)` → `LocalAI (:45272)` → `Catalogue` → `Core Supervisor (:45257, or Standalone fallback)` → `Bridge Dispatcher (132 methods)` → `Workbench Front-Door (:45259)` → `Win32/WebView2 Navigation` (replacing instant frame-0 theme-matched splash).
 - **Teardown order (`App.Stop`):** `EventHub` → `RemoteHost` → `Workbench` → `Core` (Job Object kill, zero orphan `language_server.exe`) → `LocalAI` (Job Object kill, zero orphan `llama-server.exe`) → `Gateway` → `KeepScreenOn` release → `Prefs` atomic save → secret-free `<LogsDir>/desktop-runtime.json`.
 
 ### 4.2 Desktop Package Matrix
@@ -158,7 +158,7 @@ Module `desktop/go.mod` (`module paragrav-desktop`, Go `1.26.0`, using `github.c
 | **`internal/gateway`** | Loopback System & AI Gateway (`127.0.0.1:45260`): embeds `agy/pkg/byok.HybridProxyServer` on `/cloudcode/k<32-hex>/*` (per-boot SHA-256 derived path token authentication), pure-BYOK/Local AI router (`/v1/*`, `/v1beta/*`, `/models`, `/chat/completions`, `/messages`), SSRF-guarded CONNECT/HTTP forward proxy with idle timeouts, PowerShell/`cmd` system handlers, and opt-in BYOK-only-ready Direct/LAN `RemoteHost` (`0.0.0.0:45263`, fallbacks `45265`/`45267`, 64-hex pairing token via `X-Paragrav-Remote-Token` or `HttpOnly; SameSite=Strict` cookie, Host/Origin validation, authenticated `/__paragrav_remote_info`, `X-Paragrav-Client: android-direct` HTML rewrite & separate client tracking). |
 | **`internal/localai`** | Windows display registry + CUDA/Vulkan/OpenCL DLL + cached `nvidia-smi` GPU/VRAM telemetry, official Windows x64 `llama.cpp` CUDA/Vulkan/CPU installer (`%LOCALAPPDATA%\Paragrav\bin\llama-cpp\`), Ollama auto-discovery (`127.0.0.1:11434`), Hugging Face `.gguf` catalog & downloader, Job Object `llama-server.exe` supervisor (`127.0.0.1:45272`) with idle auto-unload and on-demand auto-start. |
 | **`internal/catalogue`** | Isolated skills/plugins/MCP manager with 15-category auto-detection, zip-bomb & trusted-host download guards, and atomic secret-redacted `mcp_config.json`. |
-| **`internal/bridge`** | **130-method** constant-time token-gated dispatcher (94 Android-parity + 15 Windows desktop shell/pref/notification/remote-host methods + 12 OpenCode methods + 9 xAI/CommandCode methods), 24-callback SSE `EventHub`, `GoogleAccountVault`, remote URL normalizer & deterministic `DirectInstanceIDFromURL` (`direct-<12-hex>`). |
+| **`internal/bridge`** | **132-method** constant-time token-gated dispatcher (96 Android-parity + 15 Windows desktop shell/pref/notification/remote-host methods + 12 OpenCode methods + 9 xAI/CommandCode methods), 24-callback SSE `EventHub`, `GoogleAccountVault`, remote URL normalizer & deterministic `DirectInstanceIDFromURL` (`direct-<12-hex>`). |
 | **`internal/opencode`** | Optional OpenCode dual-engine runtime: 5-tier `opencode.exe` discovery, official GitHub Releases downloader / local `.exe` import with SHA-256 + zip-slip protection (`engines/opencode/`), Windows Job Object (`KILL_ON_JOB_CLOSE`) supervisor (`opencode serve --hostname 127.0.0.1 --port 45273`), and non-destructive `opencode.json` BYOK/Local AI/**MCP** sync (`{env:PARAGRAV_GATEWAY_TOKEN}`, `mcp_config.json` ↔ `opencode.json`, plus `/__paragrav_engine/*` workspaces, Skills & Rules, Context Handoff, read-only Plugins/LSP). |
 | **`internal/workbench`** | Loopback HTTP front-door (`127.0.0.1:45259`, fallbacks `45263`/`45265`): serves `web/` with boot/bridge/ergonomics injection, `/__paragrav_bridge/*`, `/__paragrav_events` SSE, `/__paragrav_health`, `/__paragrav_standalone`, ConnectRPC & `/connect-websocket` reverse proxy, loopback sidecar proxy. |
 | **`internal/win32`** | Native Win32 HWND + Edge WebView2 (`go-webview2`): Per-Monitor V2 DPI, Option A unified 38px DWM frameless chrome (rounded corners, 1px themed border, Aero Snap) or Option B `--native-titlebar`, `RegNotifyChangeKeyValue` live theme watcher, persistent tray & context menu, HWND-owned Explorer pickers, Action Center notifications, WebView2 navigation/popup guards, `SingleInstance` mutex, `HeadlessHost` for `--headless` and automated tests. |
@@ -187,7 +187,7 @@ Workspace root `rust/Cargo.toml` (`edition = "2021"`, `resolver = "2"`, **0 exte
 
 Module `go/go.mod` (`module agy`, `go 1.22`, **0 external dependencies**). Compiled with `CGO_ENABLED=0 -trimpath -ldflags="-s -w"`; on-device Android binaries use `GOOS=linux GOARCH=arm64 GOARM64=v8.0`.
 
-- **Shared Public Package (`go/pkg/byok`):** Exposes Paragrav's BYOK config store, 10-provider catalog, `HybridProxyServer`, profile health/failover, Local AI context compaction & `maxMessageTokens` floor enforcement, proto3 JSON Schema type normalization, and `agy-byok-bundle-v1` crypto (`PBKDF2-SHA256` + `AES-256-GCM`) to both `go/cmd/agy-byok-proxy` and `desktop/internal/gateway`.
+- **Shared Public Package (`go/pkg/byok`):** Exposes Paragrav's BYOK config store, **12-provider** catalog, `HybridProxyServer`, profile health/failover, Local AI context compaction & `maxMessageTokens` floor enforcement, proto3 JSON Schema type normalization, and `agy-byok-bundle-v1` crypto (`PBKDF2-SHA256` + `AES-256-GCM`) to both `go/cmd/agy-byok-proxy` and `desktop/internal/gateway`.
 
 | Binary (`go/cmd/*`) | Internal Package | Target Platforms | Role & Contract |
 | :--- | :--- | :--- | :--- |
@@ -205,8 +205,8 @@ Module `go/go.mod` (`module agy`, `go 1.22`, **0 external dependencies**). Compi
 | `cmd/agy-patcher` | `agy/internal/patcher` | Android `linux/arm64` (`env/overlay/bin/agy-patcher`) + Host (`go/bin/agy-patcher`) | Go port of all 12 fail-closed AArch64 ELF binary patches + `pclntab`/PIE scanner (`--verify`, `--dry-run`, `--manifest`, `--skip-gates`) |
 | `cmd/agy-core-kit` | `agy/internal/corekit` | Android `linux/arm64` (`env/overlay/bin/agy-core-kit`) + Host (`go/bin/agy-core-kit`) | Go port of archive detector, stdlib `tar`/`gzip` extractor, ELF64/AArch64 validator, runtime assembler, schema-1 manifest builder/verifier, `verify-pipeline` |
 | `cmd/agy-daemon` | `agy/internal/daemon` | Android `linux/arm64` (`env/overlay/bin/agy-daemon`) + Host | Go port of background scheduler (cron, delay, interval, file-watch, battery, GitHub, loopback webhook server, `flock` `tasks.json`, timeout watchdog) |
-| `cmd/agy-sync-meta` | `agy/internal/syncmeta` | Host (CI) | Go port of `.github/scripts/sync_meta.py` (`--check`, updates `site/index.html`, `site/release-meta.json`, `docs/ARCHITECTURE.md`) |
-| `cmd/agy-release-notes` | `agy/internal/releasenotes` | Host (CI) | Go port of `.github/scripts/release_notes.sh` (GitHub Release body generator with RC rollup & SHA-256 verification block) |
+| `cmd/agy-sync-meta` | `agy/internal/syncmeta` | Host (CI) | Go port replacing the removed `.github/scripts/sync_meta.py` (`--check`, updates `site/index.html`, `site/release-meta.json`, `docs/ARCHITECTURE.md`) |
+| `cmd/agy-release-notes` | `agy/internal/releasenotes` | Host (CI) | Go port replacing the removed `.github/scripts/release_notes.sh` (GitHub Release body generator with RC rollup & SHA-256 verification block) |
 
 ### 6.1 Architectural Decision on `app/src/main/assets/remote/byok-proxy.mjs`
 
@@ -229,12 +229,12 @@ Both Android WebView and Windows 11 Desktop WebView2 render the same `web/` work
 
 ## 8. Static & Non-Code Runtime Assets
 
-- **Licensing & config:** `LICENSE`, `NOTICE`, `LICENSES/` (5 texts), `config/app.env`, `config/upstream.lock.json` *(single source of truth for upstream Antigravity version, build ID/tag, download URL, archive/pristine/patched SHA-256 digests, verified by `agy-build upstream check` and `agy-test --only upstream`; tracked automatically every 6 hours by `.github/workflows/upstream-watch.yml` against Google's official Antigravity Hub auto-updater manifests with automated 12-binary + 35-web patch evaluation, PR creation, or diagnostic issue reporting)*, `config/AGENTS.md`, `docs/assets/{logo.png,logo_dark.png}`
+- **Licensing & config:** `LICENSE`, `NOTICE`, `LICENSES/` (5 texts), `config/app.env`, `config/upstream.lock.json` *(single source of truth for upstream Antigravity version, build ID/tag, download URL, archive/pristine/patched SHA-256 digests, verified by `agy-build upstream check` and `agy-test --only upstream`; tracked automatically every 6 hours by `.github/workflows/upstream-watch.yml` against Google's official Antigravity Hub auto-updater manifests with automated 12-binary + 39-web patch evaluation, PR creation, or diagnostic issue reporting)*, `config/AGENTS.md`, `docs/assets/{logo.png,logo_dark.png}`
 - **Core glibc & pristine Linux ARM64 binary (`v2.43.1` / `2.43.1-4643048328658944`, `go1.28-20261211-RC00`):** `modules/core/glibc/` (11 ELF `.so` + `etc/*`), `modules/core/certs/ca-certificates.crt`, `modules/core/seed/` (4 files), `modules/core/spec/` (4 files), `modules/core/shims/` (10 POSIX exec wrappers); `modules/core/pristine/language_server.tar.gz` *(gitignored, hydrated with SHA-256 verification)*:
   - `language_server.tar.gz` archive SHA-256: `cf1295e1998ccfa95b4bea2394e9e72b99b73e4c96ca0f389a3c56a4616f034d`
   - Pristine `language_server`: `268,063,720` bytes, SHA-256 `06ba5d8493a5a6f120c7eb5a91bc2b4879a1c4c2aae8453d38464eac9477a7eb`
   - Patched full (`TargetSHAFull`): SHA-256 `f7bd4d5eae1c4b2f25a1e441fd425eff8efd23ba3645fb0736755904514f8c05`
   - Patched `--skip-gates` (`TargetSHANoBypass`): SHA-256 `30942427847660e09fde55c0d341e979090f7b85907e935d47dc87c24352b105`
-- **Android Bionic bootstrap & overlay:** `env/bootstrap/bootstrap.tar.gz`, `env/packages/git.deb`, `env/overlay/etc/`, `env/overlay/lib/libtermux-exec.so`; `env/bootstrap/bootstrap-aarch64.zip` *(gitignored, hydrated with SHA-256 verification)*
+- **Android Bionic bootstrap & overlay:** `env/packages/git.deb`, `env/overlay/etc/`, `env/overlay/lib/libparagrav-exec.so`, `env/overlay/lib/libtermux-exec.so`; `env/bootstrap/bootstrap-aarch64.zip` *(gitignored, hydrated with SHA-256 verification)*
 - **Prebuilt JNI & companion script:** `app/src/main/jniLibs/arm64-v8a/libagy_native.so`, `app/src/main/assets/remote/byok-proxy.mjs`; `tools/{android.jar,r8.jar,debug.keystore}` *(gitignored, hydrated on demand)*
 - **Build configs:** `.gitignore`, `.gitattributes`, `gradle.properties`, `settings.gradle.kts`, `build.gradle.kts`, `app/build.gradle.kts`, `desktop/go.mod`, `rust/Cargo.toml`, `rust/.cargo/config.toml`, `go/go.mod`, `README.md`.

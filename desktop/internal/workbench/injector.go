@@ -147,6 +147,7 @@ func buildBootHeadSnippet(data BootInjectionData) string {
 	b.WriteString(`;_r.classList.remove("dark","light");_r.classList.add(`)
 	b.WriteString(jsStringLiteral(themeClass))
 	b.WriteString(`);}}catch(_){}`)
+	b.WriteString(`;try{if(window.history&&typeof window.history.replaceState==="function"&&window.location&&window.location.search&&window.location.search.indexOf("boot=")!==-1){var _u=new URL(window.location.href);if(_u.searchParams.has("boot")){_u.searchParams.delete("boot");window.history.replaceState(null,"",_u.pathname+_u.search+_u.hash);}}}catch(_){}`)
 	b.WriteString(`;})();</script>`)
 
 	// CRITICAL order: desktop-bridge.js MUST load BEFORE theme-bootstrap.js so
@@ -393,6 +394,7 @@ func (s *Server) writeInjectedHTML(w http.ResponseWriter, r *http.Request, html,
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", cacheControlNoStore)
+	w.Header().Set("Referrer-Policy", "no-referrer")
 	s.writeFrameProtection(w)
 	w.WriteHeader(http.StatusOK)
 	if r.Method != http.MethodHead {

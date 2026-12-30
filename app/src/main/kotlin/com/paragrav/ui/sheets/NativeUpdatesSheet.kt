@@ -358,7 +358,12 @@ object NativeUpdatesSheet {
             // Download / verify progress bar
             if (phase == "downloading" || phase == "verifying") {
                 val pct = if (phase == "verifying") 100 else st.progressPercent.coerceIn(0, 100)
-                val bar = sheet.createProgressBar(pct, fillColor = p.progressFill, heightDp = 6)
+                val bar = sheet.createProgressBar(
+                    pct,
+                    fillColor = p.progressFill,
+                    heightDp = 6,
+                    label = "App update $phase",
+                )
                 container.addView(
                     bar,
                     LinearLayout.LayoutParams(
@@ -589,7 +594,12 @@ object NativeUpdatesSheet {
             )
 
             if (phase == "downloading" || phase == "verifying" || phase == "installing") {
-                val bar = sheet.createProgressBar(if (phase == "downloading") pct else 100, fillColor = p.progressFill, heightDp = 6)
+                val bar = sheet.createProgressBar(
+                    if (phase == "downloading") pct else 100,
+                    fillColor = p.progressFill,
+                    heightDp = 6,
+                    label = "Core update $phase",
+                )
                 container.addView(
                     bar,
                     LinearLayout.LayoutParams(

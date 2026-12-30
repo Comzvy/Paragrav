@@ -23,6 +23,8 @@ src/core/config.js
 src/core/csrf.js
 src/core/endpoints.js
 src/core/fetch-rewrite.js
+src/core/helpers.js
+src/core/modal-a11y.js
 src/core/public-api.js
 
 bundle iife patches/web_optimizations.js

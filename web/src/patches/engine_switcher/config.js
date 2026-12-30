@@ -23,6 +23,9 @@ function isEngineSwitcherWindowsDesktop() {
 
 function getEngineSwitcherBridgeToken() {
   try {
+    if (typeof window !== 'undefined' && window.__agBridge && typeof window.__agBridge.getToken === 'function') {
+      return window.__agBridge.getToken();
+    }
     return (typeof window !== 'undefined' && typeof window.__AG_NATIVE_BRIDGE_TOKEN__ === 'string')
       ? window.__AG_NATIVE_BRIDGE_TOKEN__
       : '';

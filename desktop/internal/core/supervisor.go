@@ -113,6 +113,8 @@ type Supervisor struct {
 	autoRestartCount   int
 	restartGen         uint64
 	restartLoopRunning bool
+	restartCancel      context.CancelFunc
+	restartStopCh      chan struct{}
 	readyAt            time.Time
 	holdAutoRestart    bool
 }
@@ -632,16 +634,42 @@ func (s *Supervisor) streamOutput(mp *managedProcess, r io.ReadCloser, level str
 	defer mp.streamsWG.Done()
 	defer r.Close()
 
-	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 0, 64*1024), 512*1024)
-	for scanner.Scan() {
-		line := scanner.Text()
-		s.logs.Append(level, line)
-		if s.openURL != nil {
-			s.openURL.HandleLine(line)
-		}
-		if s.opts.OnLogLine != nil {
-			s.opts.OnLogLine(line)
+	const maxLineBytes = 512 * 1024
+	br := bufio.NewReaderSize(r, 64*1024)
+	for {
+		var lineBuf []byte
+		discarded := false
+		for {
+			chunk, isPrefix, err := br.ReadLine()
+			if !discarded {
+				if len(lineBuf)+len(chunk) <= maxLineBytes {
+					lineBuf = append(lineBuf, chunk...)
+				} else {
+					remaining := maxLineBytes - len(lineBuf)
+					if remaining > 0 {
+						lineBuf = append(lineBuf, chunk[:remaining]...)
+					}
+					discarded = true
+				}
+			}
+			if !isPrefix || err != nil {
+				if len(lineBuf) > 0 || !discarded {
+					if len(lineBuf) > 0 {
+						line := string(lineBuf)
+						s.logs.Append(level, line)
+						if s.openURL != nil {
+							s.openURL.HandleLine(line)
+						}
+						if s.opts.OnLogLine != nil {
+							s.opts.OnLogLine(line)
+						}
+					}
+				}
+				if err != nil {
+					return
+				}
+				break
+			}
 		}
 	}
 }

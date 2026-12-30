@@ -7,9 +7,9 @@ import com.paragrav.log.CommandHistory
 import com.paragrav.log.CommandRecord
 import com.paragrav.log.LogRedactor
 import com.paragrav.log.LogRingBuffer
+import com.paragrav.shell.RishLocator
 import com.paragrav.util.ProcessUtils
 import org.json.JSONObject
-import java.io.BufferedReader
 import java.io.File
 import java.io.InputStream
 import java.io.InputStreamReader
@@ -103,8 +103,30 @@ class ExecHandler(
             }
 
             // Drain stdout and stderr concurrently on bounded named daemon threads to avoid pipe deadlocks.
-            val awaitStdout = startDrain(startedProc.inputStream, stdoutBuf, "AgyExecStdout")
-            val awaitStderr = startDrain(startedProc.errorStream, stderrBuf, "AgyExecStderr")
+            val awaitStdout: () -> Unit
+            val awaitStderr: () -> Unit
+            try {
+                awaitStdout = startDrain(startedProc.inputStream, stdoutBuf)
+                awaitStderr = try {
+                    startDrain(startedProc.errorStream, stderrBuf)
+                } catch (rej: RejectedExecutionException) {
+                    ProcessUtils.destroyForciblyCompat(startedProc)
+                    closeProcessPipesQuietly(startedProc)
+                    awaitStdout()
+                    throw rej
+                }
+            } catch (_: RejectedExecutionException) {
+                ProcessUtils.destroyForciblyCompat(startedProc)
+                closeProcessPipesQuietly(startedProc)
+                val busy = JSONObject()
+                try {
+                    busy.put("ok", false)
+                    busy.put("status", 503)
+                    busy.put("error", "exec drain pool saturated")
+                } catch (_: Exception) {
+                }
+                return busy
+            }
 
             try {
                 finished = ProcessUtils.waitFor(startedProc, timeoutMs, TimeUnit.MILLISECONDS)
@@ -169,49 +191,11 @@ class ExecHandler(
         return resp
     }
 
-    private fun resolveRishPath(): String {
-        val files = context.filesDir
-        val candidates = arrayOf(
-            File(files, "usr/bin/rish"),
-            File(files, "runtime/bin/rish"),
-            File(files, "bin/rish"),
-        )
-        for (candidate in candidates) {
-            if (candidate.exists() && candidate.canExecute()) {
-                return candidate.absolutePath
-            }
-        }
-        for (candidate in candidates) {
-            if (candidate.exists()) {
-                return candidate.absolutePath
-            }
-        }
-        return File(files, "usr/bin/rish").absolutePath
-    }
+    private fun resolveRishPath(): String = RishLocator(context).rishBinary().absolutePath
 
     private class BoundedStringBuffer(private val maxChars: Int) {
         private val sb = StringBuilder()
         private var truncated = false
-
-        @Synchronized
-        fun appendLine(line: String) {
-            if (truncated) return
-            val sep = if (sb.isNotEmpty()) 1 else 0
-            val remaining = maxChars - sb.length - sep
-            if (remaining <= 0) {
-                truncated = true
-                sb.append("\n[output truncated at ").append(maxChars).append(" chars]")
-                return
-            }
-            if (sep > 0) sb.append('\n')
-            if (line.length <= remaining) {
-                sb.append(line)
-            } else {
-                sb.append(line, 0, remaining)
-                truncated = true
-                sb.append("\n[output truncated at ").append(maxChars).append(" chars]")
-            }
-        }
 
         @Synchronized
         fun appendChars(buf: CharArray, offset: Int, len: Int) {
@@ -280,31 +264,17 @@ class ExecHandler(
             }
         }
 
-        private fun startDrain(stream: InputStream, out: BoundedStringBuffer, fallbackName: String): () -> Unit {
+        private fun startDrain(stream: InputStream, out: BoundedStringBuffer): () -> Unit {
             val task = Runnable { drainStream(stream, out) }
-            return try {
-                val future = DRAIN_EXECUTOR.submit(task)
-                val awaitFuture: () -> Unit = {
-                    try {
-                        future.get(DRAIN_JOIN_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-                    } catch (_: InterruptedException) {
-                        Thread.currentThread().interrupt()
-                    } catch (_: Exception) {
-                        future.cancel(true)
-                    }
+            val future = DRAIN_EXECUTOR.submit(task)
+            return {
+                try {
+                    future.get(DRAIN_JOIN_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                } catch (_: Exception) {
+                    future.cancel(true)
                 }
-                awaitFuture
-            } catch (_: RejectedExecutionException) {
-                val thread = Thread(task, fallbackName).apply { isDaemon = true }
-                thread.start()
-                val awaitThread: () -> Unit = {
-                    try {
-                        thread.join(DRAIN_JOIN_TIMEOUT_MS)
-                    } catch (_: InterruptedException) {
-                        Thread.currentThread().interrupt()
-                    }
-                }
-                awaitThread
             }
         }
 

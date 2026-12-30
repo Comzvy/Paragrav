@@ -376,12 +376,23 @@ function createGaProviderToolbar(opts) {
   return bar;
 }
 
+var activeGaModalA11y = null;
+var activeGaEscFallback = null;
+
 function closeGoogleAccountsModal() {
   modalState.isOpen = false;
   modalState.isActionPending = false;
   modalState.pendingRemoveId = '';
   lastRenderedModalSig = '';
   closeGaAccountPicker({ force: true });
+  if (activeGaModalA11y) {
+    try { activeGaModalA11y.detach(); } catch (_) {}
+    activeGaModalA11y = null;
+  }
+  if (activeGaEscFallback && typeof document !== 'undefined') {
+    try { document.removeEventListener('keydown', activeGaEscFallback, true); } catch (_) {}
+    activeGaEscFallback = null;
+  }
   if (activeGaSwipeCtrl) {
     try { activeGaSwipeCtrl.destroy(); } catch (_) {}
     activeGaSwipeCtrl = null;
@@ -451,6 +462,9 @@ function openGoogleAccountsModal() {
 
   var modal = document.createElement('div');
   modal.className = 'agy-ga-modal';
+  modal.setAttribute('role', 'dialog');
+  modal.setAttribute('aria-modal', 'true');
+  modal.setAttribute('aria-label', 'Account');
 
   var handle = document.createElement('div');
   handle.className = 'agy-sheet-handle';
@@ -486,6 +500,21 @@ function openGoogleAccountsModal() {
 
   backdrop.appendChild(modal);
   document.body.appendChild(backdrop);
+
+  if (typeof window !== 'undefined' && window.__agModalA11y && typeof window.__agModalA11y.attach === 'function') {
+    activeGaModalA11y = window.__agModalA11y.attach(backdrop, modal, function () {
+      if (activeGaSwipeCtrl) activeGaSwipeCtrl.dismissAnimated();
+      else closeGoogleAccountsModal();
+    }, { label: 'Account' });
+  } else {
+    activeGaEscFallback = function (ev) {
+      if (ev && (ev.key === 'Escape' || ev.keyCode === 27) && !ev.isComposing) {
+        if (activeGaSwipeCtrl) activeGaSwipeCtrl.dismissAnimated();
+        else closeGoogleAccountsModal();
+      }
+    };
+    document.addEventListener('keydown', activeGaEscFallback, true);
+  }
 
   if (typeof window.__agAttachSwipeDismiss === 'function') {
     activeGaSwipeCtrl = window.__agAttachSwipeDismiss(backdrop, modal, closeGoogleAccountsModal, {
@@ -1766,6 +1795,9 @@ function openCommandCodeModal() {
   backdrop.id = 'agy-commandcode-accounts-modal';
   var modal = document.createElement('div');
   modal.className = 'agy-ga-modal';
+  modal.setAttribute('role', 'dialog');
+  modal.setAttribute('aria-modal', 'true');
+  modal.setAttribute('aria-label', 'CommandCode Accounts');
   var header = document.createElement('div');
   header.className = 'agy-ga-header';
   var tw = document.createElement('div');
@@ -2104,6 +2136,9 @@ function openOpenCodeModal() {
   backdrop.id = 'agy-opencode-accounts-modal';
   var modal = document.createElement('div');
   modal.className = 'agy-ga-modal';
+  modal.setAttribute('role', 'dialog');
+  modal.setAttribute('aria-modal', 'true');
+  modal.setAttribute('aria-label', 'OpenCode Accounts');
   var header = document.createElement('div');
   header.className = 'agy-ga-header';
   var tw = document.createElement('div');
@@ -2753,6 +2788,9 @@ function openXaiModal() {
   backdrop.id = 'agy-xai-accounts-modal';
   var modal = document.createElement('div');
   modal.className = 'agy-ga-modal';
+  modal.setAttribute('role', 'dialog');
+  modal.setAttribute('aria-modal', 'true');
+  modal.setAttribute('aria-label', 'xAI / Grok Accounts');
   var header = document.createElement('div');
   header.className = 'agy-ga-header';
   var tw = document.createElement('div');

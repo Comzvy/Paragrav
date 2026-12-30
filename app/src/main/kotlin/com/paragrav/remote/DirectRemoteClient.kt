@@ -14,6 +14,8 @@ import java.util.Locale
 import java.util.concurrent.Callable
 import java.util.concurrent.Future
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.SynchronousQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.HttpsURLConnection
@@ -49,6 +51,7 @@ object DirectRemoteClient {
 
     private const val DEFAULT_CONNECT_TIMEOUT_MS = 5_000
     private const val DEFAULT_HEADER_READ_TIMEOUT_MS = 30_000
+    private const val WS_IDLE_TIMEOUT_MS = 10 * 60 * 1000
     private const val MAX_REQUEST_BODY_BYTES = 64 * 1024 * 1024 // 64 MiB
     private const val MAX_REWRITE_HTML_BYTES = 16 * 1024 * 1024 // 16 MiB
     private const val MAX_PROBE_BODY_BYTES = 256 * 1024 // 256 KiB
@@ -61,6 +64,16 @@ object DirectRemoteClient {
         LinkedBlockingQueue(32),
         RelayCodec.namedDaemonFactory("AgyDirectProbe"),
     ).apply { allowCoreThreadTimeOut(true) }
+
+    private val WS_PUMP_EXECUTOR = ThreadPoolExecutor(
+        0,
+        32,
+        30L,
+        TimeUnit.SECONDS,
+        SynchronousQueue(),
+        RelayCodec.namedDaemonFactory("AgyDirectWsC2U"),
+        ThreadPoolExecutor.AbortPolicy(),
+    )
 
     private val HOP_BY_HOP_REQUEST_HEADERS = setOf(
         "connection",
@@ -525,25 +538,27 @@ object DirectRemoteClient {
                 return
             }
 
-            // Upgraded to WebSocket: disable read timeouts on both legs and pump bidirectionally.
-            clientSock.soTimeout = 0
-            upstreamSock.soTimeout = 0
+            // Upgraded to WebSocket: apply bounded idle timeouts on both legs and pump via bounded executor.
+            clientSock.soTimeout = WS_IDLE_TIMEOUT_MS
+            upstreamSock.soTimeout = WS_IDLE_TIMEOUT_MS
 
-            val c2uThread = Thread({
-                try {
-                    val buf = ByteArray(16 * 1024)
-                    var n: Int
-                    while (clientInput.read(buf).also { n = it } != -1) {
-                        upOut.write(buf, 0, n)
-                        upOut.flush()
+            val c2uFuture = try {
+                WS_PUMP_EXECUTOR.submit {
+                    try {
+                        val buf = ByteArray(16 * 1024)
+                        var n: Int
+                        while (clientInput.read(buf).also { n = it } != -1) {
+                            upOut.write(buf, 0, n)
+                            upOut.flush()
+                        }
+                    } catch (_: Throwable) {
+                    } finally {
+                        closeQuietly(upstreamSock)
                     }
-                } catch (_: Throwable) {
-                } finally {
-                    closeQuietly(upstreamSock)
                 }
-            }, "AgyDirectWsC2U").apply {
-                isDaemon = true
-                start()
+            } catch (_: RejectedExecutionException) {
+                writeErrorHttp(clientOut, 503, "Service Unavailable", "WebSocket pump pool saturated")
+                return
             }
 
             try {
@@ -558,9 +573,12 @@ object DirectRemoteClient {
                 closeQuietly(clientSock)
                 closeQuietly(upstreamSock)
                 try {
-                    c2uThread.join(1_000)
+                    c2uFuture.get(1_000, TimeUnit.MILLISECONDS)
                 } catch (_: InterruptedException) {
+                    c2uFuture.cancel(true)
                     Thread.currentThread().interrupt()
+                } catch (_: Throwable) {
+                    c2uFuture.cancel(true)
                 }
             }
         } finally {

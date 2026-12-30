@@ -804,7 +804,10 @@ function getDefaultConfig() {
 }
 
 function getBridgeToken() {
-  return window.__AG_NATIVE_BRIDGE_TOKEN__ || '';
+  if (typeof window !== 'undefined' && window.__agBridge && typeof window.__agBridge.getToken === 'function') {
+    return window.__agBridge.getToken();
+  }
+  return (typeof window !== 'undefined' && window.__AG_NATIVE_BRIDGE_TOKEN__) || '';
 }
 
 function isKeylessProviderId(pid) {
@@ -2196,6 +2199,9 @@ function fallbackCopyTextExecCommand(str) {
 
 function copyBundleTextToClipboard(text) {
   var str = String(text || '');
+  if (typeof window !== 'undefined' && typeof window.__agCopyText === 'function') {
+    return window.__agCopyText(str);
+  }
   try {
     if (window.Android && typeof window.Android.copyToClipboard === 'function') {
       var ok = Boolean(window.Android.copyToClipboard(getBridgeToken(), str));

@@ -57,7 +57,7 @@ migrations: {
 const defaultAgentsMD = `# Paragrav Windows Desktop Agent Rules
 
 - This workspace runs inside an isolated Paragrav Desktop environment.
-- Local development servers should bind to 127.0.0.1 / localhost and avoid Paragrav reserved ports (45257-45272).
+- Local development servers should bind to 127.0.0.1 / localhost and avoid Paragrav reserved ports (45257-45274).
 - Never mutate host user files outside the active project workspace unless explicitly requested.
 `
 

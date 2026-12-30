@@ -53,7 +53,7 @@ func TestPatchAgentStreamResyncAndOlderMessagesResumeBehavior(t *testing.T) {
 	// the REAL patched code (not a hand-copied mock).
 	rdaStart := strings.Index(patched, "var Rda=new Set([3,7]);")
 	if rdaStart < 0 {
-		t.Skip("skipping Rda..Xda behavioral extraction (upstream minified identifier changed outside v2.42.0)")
+		t.Skip("skipping Rda..Xda behavioral extraction (upstream minified identifier changed in current web/main.js)")
 	}
 	xdaEnd := strings.Index(patched[rdaStart:], ";var Yda=")
 	if xdaEnd < 0 {

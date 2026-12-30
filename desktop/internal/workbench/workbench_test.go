@@ -1043,8 +1043,23 @@ func TestStandaloneModeHealthGatewayAndSidecarProxies(t *testing.T) {
 		t.Fatalf("CRITICAL: gateway token leaked into standalone HTML!")
 	}
 
-	// 3. GET /__paragrav_health returns structured JSON.
-	hResp, err := http.Get(srv.BaseURL() + "/__paragrav_health")
+	// 3. GET /__paragrav_health redacts webDir unauthenticated and returns full payload authenticated.
+	hRespUnauth, err := http.Get(srv.BaseURL() + "/__paragrav_health")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var healthUnauth HealthResponse
+	if err := json.NewDecoder(hRespUnauth.Body).Decode(&healthUnauth); err != nil {
+		t.Fatal(err)
+	}
+	hRespUnauth.Body.Close()
+	if !healthUnauth.Ready || healthUnauth.WebDir != "" || healthUnauth.LastNotification != nil {
+		t.Fatalf("expected unauthenticated health redaction, got: %+v", healthUnauth)
+	}
+
+	hReqAuth, _ := http.NewRequest(http.MethodGet, srv.BaseURL()+"/__paragrav_health", nil)
+	hReqAuth.Header.Set("X-Paragrav-Bridge-Token", bridgeTok)
+	hResp, err := http.DefaultClient.Do(hReqAuth)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1654,8 +1669,20 @@ func TestDesktopNotificationBridgeAndHealthTelemetry(t *testing.T) {
 		t.Fatalf("showAgentNotification status = %d, want 200 (body=%s)", rec2.Code, rec2.Body.String())
 	}
 
-	// 3. /__paragrav_health reports notificationCount=2 and lastNotification details.
+	// 3. /__paragrav_health redacts lastNotification unauthenticated and exposes details authenticated.
+	hReqUnauth := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:45259/__paragrav_health", nil)
+	hRecUnauth := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(hRecUnauth, hReqUnauth)
+	var healthUnauth HealthResponse
+	if err := json.Unmarshal(hRecUnauth.Body.Bytes(), &healthUnauth); err != nil {
+		t.Fatalf("unmarshal unauth health: %v", err)
+	}
+	if healthUnauth.LastNotification != nil || healthUnauth.WebDir != "" {
+		t.Fatalf("expected unauthenticated health redaction, got %+v", healthUnauth)
+	}
+
 	hReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:45259/__paragrav_health", nil)
+	hReq.Header.Set("X-Paragrav-Bridge-Token", btok)
 	hRec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(hRec, hReq)
 	var health HealthResponse

@@ -15,7 +15,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Loads our asset UI (`assets/web/index.html`) with the app config injected
- * ahead of every app script, based at the core's https origin so relative
+ * ahead of every app script, based at the core's loopback HTTP origin so relative
  * assets and ConnectRPC are same-origin.
  */
 object AppLoader {

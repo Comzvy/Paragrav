@@ -181,7 +181,7 @@ object GoogleAccountManager {
             val target = GoogleAccountPool.resolveActiveMetadataTarget(state, email)
             if (target == null) {
                 if (email != null && email.trim().isNotEmpty()) {
-                    Log.w(TAG, "Ignoring stale metadata/quota sync for non-active email: $email")
+                    Log.w(TAG, "Ignoring stale metadata/quota sync for non-active account")
                 }
                 return
             }

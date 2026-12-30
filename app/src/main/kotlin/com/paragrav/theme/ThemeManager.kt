@@ -6,7 +6,7 @@ import android.webkit.WebView
 
 /**
  * Three user modes (system/dark/light) collapse to two real themes:
- * dark `#101010` and light `#ffffff`. Thin facade over the theme helpers.
+ * dark `#131314` and light `#FBF9F7`. Thin facade over the theme helpers.
  */
 class ThemeManager(context: Context) {
 

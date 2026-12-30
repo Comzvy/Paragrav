@@ -64,7 +64,6 @@ func PatchTokenRateIndicator(content string) (string, bool) {
 
 	renderStart := hookIdx[1] + relRenderIdx[0]
 	renderEnd := hookIdx[1] + relRenderIdx[1]
-	renderMatch := content[renderStart:renderEnd]
 	relID := submatchGroup(content[hookIdx[1]:winEnd], relRenderIdx, 1)
 	renderReactID := submatchGroup(content[hookIdx[1]:winEnd], relRenderIdx, 2)
 	tipID := submatchGroup(content[hookIdx[1]:winEnd], relRenderIdx, 3)
@@ -87,7 +86,6 @@ func PatchTokenRateIndicator(content string) (string, bool) {
 	)
 
 	// Apply render replacement first (higher offset) so hook offsets stay valid.
-	_ = renderMatch
 	content = content[:renderStart] + renderRepl + content[renderEnd:]
 	content = content[:hookIdx[0]] + hookRepl + content[hookIdx[1]:]
 

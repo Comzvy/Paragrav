@@ -179,6 +179,9 @@ func ValidateCommandCodeAPIKey(ctx context.Context, baseURL, apiKey string) (*Co
 	if _, err := ValidateUpstreamURL(base, 0); err != nil {
 		return nil, err
 	}
+	if u, err := url.Parse(base); err != nil || !strings.EqualFold(u.Scheme, "https") {
+		return nil, errors.New("CommandCode API key validation requires an https:// endpoint")
+	}
 	if ctx == nil {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(context.Background(), commandCodeAuthTimeout)

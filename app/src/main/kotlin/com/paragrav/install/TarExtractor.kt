@@ -107,7 +107,6 @@ object TarExtractor {
                 pendingSize = null
             }
             totalBytes = addBoundedBytes(totalBytes, size)
-            val hadLongName = pendingName != null
             if (pendingName != null) {
                 name = pendingName
                 pendingName = null
@@ -118,8 +117,6 @@ object TarExtractor {
                 link = pendingLink
                 pendingLink = null
             }
-            @Suppress("UNUSED_VARIABLE")
-            val ignoredHadLongName = hadLongName
             name = TarPath.normalize(name)
             if (name == null) {
                 throw IOException("unsafe tar entry path")

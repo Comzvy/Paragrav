@@ -36,9 +36,11 @@ var geminiCustomThemeObserver = null;
 var geminiCustomThemeHtmlObserved = false;
 var geminiCustomThemeBodyObserved = false;
 var geminiLastSentAccentDirective = '';
+var geminiAccentHydrated = false;
 
-function pushGeminiAccentToNative(doc, isCustom) {
+function pushGeminiAccentToNative(doc, isCustom, isHydrationBoot) {
   if (!doc || !doc.documentElement) return;
+  if (isHydrationBoot || !geminiAccentHydrated) return;
   try {
     // When Ambient Glass is active, Ambient Glass already owns the launcher icon color.
     if (doc.documentElement.getAttribute('data-agy-ambient') === 'true') return;
@@ -53,7 +55,9 @@ function pushGeminiAccentToNative(doc, isCustom) {
         primary = raw.toUpperCase();
       }
     }
-    var token = window.__AG_NATIVE_BRIDGE_TOKEN__ || '';
+    var token = (window.__agBridge && typeof window.__agBridge.getToken === 'function')
+      ? window.__agBridge.getToken()
+      : (window.__AG_NATIVE_BRIDGE_TOKEN__ || '');
     if (!token) return;
     var directive = '__pref:theme_accent=' + (primary || 'default');
     // Never echo 'default' to the native bridge on boot or host-driven Ambient Glass
@@ -147,7 +151,7 @@ function detectGeminiCustomTheme(doc) {
   return !isFactoryDefault;
 }
 
-function syncGeminiCustomTheme(doc) {
+function syncGeminiCustomTheme(doc, isHydrationBoot) {
   var targetDoc = doc || (typeof document !== 'undefined' ? document : null);
   if (!targetDoc || !targetDoc.documentElement) return false;
   var attr = (typeof GEMINI_ATTRS !== 'undefined' && GEMINI_ATTRS.CUSTOM_THEME)
@@ -168,7 +172,7 @@ function syncGeminiCustomTheme(doc) {
     }
   } catch (_) {}
 
-  pushGeminiAccentToNative(targetDoc, isCustom);
+  pushGeminiAccentToNative(targetDoc, isCustom, Boolean(isHydrationBoot));
 
   return isCustom;
 }
@@ -185,13 +189,15 @@ function installGeminiCustomThemeObserver(doc) {
   var targetDoc = doc || (typeof document !== 'undefined' ? document : null);
   if (!targetDoc || !targetDoc.documentElement) return false;
 
-  syncGeminiCustomTheme(targetDoc);
+  geminiAccentHydrated = false;
+  syncGeminiCustomTheme(targetDoc, true);
+  geminiAccentHydrated = true;
 
   if (typeof MutationObserver !== 'function') return true;
 
   if (!geminiCustomThemeObserver) {
     geminiCustomThemeObserver = new MutationObserver(function () {
-      syncGeminiCustomTheme(targetDoc);
+      syncGeminiCustomTheme(targetDoc, false);
     });
   }
 
@@ -220,6 +226,16 @@ function installGeminiCustomThemeObserver(doc) {
 
 function getGeminiTokensCss() {
   return [
+    '/* === Shared Z-Index Layer Scale === */',
+    ':root {',
+    '  --agy-z-hud: 99990;',
+    '  --agy-z-banner: 99994;',
+    '  --agy-z-modal: 99998;',
+    '  --agy-z-submodal: 100005;',
+    '  --agy-z-scanner: 100020;',
+    '  --agy-z-critical: 100050;',
+    '}',
+    '',
     '/* === Paragrav Document Canvas Fallbacks (Default Themes Only) === */',
     'html.light:not([data-agy-custom-theme="true"]) {',
     '  --bg-main: #FBF9F7;',
@@ -668,25 +684,7 @@ function getGeminiTokensCss() {
     '    background-color: color-mix(in srgb, var(--primary) 28%, transparent);',
     '  }',
     '}',
-    '[data-native-scrollbar]::-webkit-scrollbar {',
-    '  display: none;',
-    '  width: 0;',
-    '  height: 0;',
-    '}',
-    '[data-native-scrollbar]::-webkit-scrollbar-track {',
-    '  background: transparent;',
-    '}',
-    '[data-native-scrollbar]::-webkit-scrollbar-thumb {',
-    '  background-color: transparent;',
-    '}',
-    '[data-native-scrollbar]::-webkit-scrollbar-thumb:hover {',
-    '  background-color: transparent;',
-    '}',
-    '@supports not selector(::-webkit-scrollbar) {',
-    '  [data-native-scrollbar] {',
-    '    scrollbar-width: none;',
-    '  }',
-    '}',
+    /* Scrollbar-hiding rules are centralized in web_optimizations/taps.js. */
     '',
     '/* === Lite Motion / Performance Mode (<= 100ms GPU-only durations, zero ambient aura) === */',
     'html[data-agy-perf="lite"],',

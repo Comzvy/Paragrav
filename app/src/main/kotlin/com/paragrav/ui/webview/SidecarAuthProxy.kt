@@ -25,7 +25,7 @@ import java.util.concurrent.ConcurrentHashMap
  * Authenticates GET/HEAD subresource and API requests from the WebView to local HTTP
  * sidecar gateways (e.g., Swarm, Device Hub, Compose Preview).
  *
- * Because the main workbench loads from `https://127.0.0.1:<corePort>` while
+ * Because the main workbench loads from `http://127.0.0.1:<corePort>` while
  * sidecar gateways run on `http://localhost:<sidecarPort>`, Chromium treats the
  * iframe as cross-site and drops `SameSite=Strict` session cookies on subresources
  * (`/styles.css`, `/app.js`, `/preload.js`), causing 401 `text/plain`
@@ -318,8 +318,20 @@ class SidecarAuthProxy {
             "  function clearHold() { if (holdTimer !== null) { clearTimeout(holdTimer); holdTimer = null; } }\n" +
             "  function reset() { clearHold(); if (cleanup) { cleanup(); cleanup = null; } }\n" +
             "  function closePanel() {\n" +
-            "    try { window.parent.postMessage({ type: 'toggle-aux-pane', payload: { open: false } }, '*'); } catch (_) {}\n" +
-            "    try { window.parent.postMessage({ type: '__ag_sidecar_swipe', direction: 'right' }, '*'); } catch (_) {}\n" +
+            "    var targetOrigin = window.location.origin;\n" +
+            "    try {\n" +
+            "      var candidate = '';\n" +
+            "      if (window.location.ancestorOrigins && window.location.ancestorOrigins.length > 0) {\n" +
+            "        candidate = window.location.ancestorOrigins[0];\n" +
+            "      } else if (document.referrer) {\n" +
+            "        candidate = new URL(document.referrer).origin;\n" +
+            "      }\n" +
+            "      if (candidate && /^https?:\\/\\/(127\\.0\\.0\\.1|localhost|\\[::1\\])(:\\d+)?$/i.test(candidate)) {\n" +
+            "        targetOrigin = candidate;\n" +
+            "      }\n" +
+            "    } catch (_) {}\n" +
+            "    try { window.parent.postMessage({ type: 'toggle-aux-pane', payload: { open: false } }, targetOrigin); } catch (_) {}\n" +
+            "    try { window.parent.postMessage({ type: '__ag_sidecar_swipe', direction: 'right' }, targetOrigin); } catch (_) {}\n" +
             "  }\n" +
             "  window.addEventListener('touchstart', function(ev) {\n" +
             "    reset();\n" +
@@ -442,7 +454,7 @@ class SidecarAuthProxy {
             "})();\n"
 
         /**
-         * Ports this app itself listens on (core HTTPS, system gateway, remote relay, BYOK desktop
+         * Ports this app itself listens on (core HTTP, system gateway, remote relay, BYOK desktop
          * bridge, CDP router, ...). None of them may ever be treated as a sidecar target.
          */
         private val APP_RESERVED_PORTS = intArrayOf(
@@ -462,14 +474,18 @@ class SidecarAuthProxy {
         ): Boolean {
             if (reqHeaders == null) return true
             val origin = findHeaderCaseInsensitive(reqHeaders, "Origin")?.trim()
-            if (!origin.isNullOrEmpty() && !origin.equals("null", ignoreCase = true)) {
-                if (!isTrustedLoopbackOriginOrUrl(origin, corePort, targetPort)) {
-                    return false
-                }
-            }
             val referer = findHeaderCaseInsensitive(reqHeaders, "Referer")?.trim()
-            if (!referer.isNullOrEmpty()) {
-                if (!isTrustedLoopbackOriginOrUrl(referer, corePort, targetPort)) {
+            val hasTrustedReferer = !referer.isNullOrEmpty() &&
+                isTrustedLoopbackOriginOrUrl(referer, corePort, targetPort)
+            if (!referer.isNullOrEmpty() && !hasTrustedReferer) {
+                return false
+            }
+            if (!origin.isNullOrEmpty()) {
+                if (origin.equals("null", ignoreCase = true)) {
+                    if (!hasTrustedReferer) {
+                        return false
+                    }
+                } else if (!isTrustedLoopbackOriginOrUrl(origin, corePort, targetPort)) {
                     return false
                 }
             }

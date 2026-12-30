@@ -226,7 +226,7 @@ func (s *Server) handleWebSocketTunnel(w http.ResponseWriter, r *http.Request) {
 	if !s.requireUISession(w, r) {
 		return
 	}
-	if !s.isAllowedOrigin(r) {
+	if !s.isAllowedOrigin(r) || isCrossSiteFetch(r) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "Forbidden WebSocket origin"})
 		return
 	}
@@ -589,7 +589,11 @@ func (s *Server) handleGatewaySysProxy(w http.ResponseWriter, r *http.Request) {
 	case "", "gateway":
 		gwPath = "/gateway"
 	default:
-		gwPath = "/gateway/" + sub
+		gwPath = path.Clean("/gateway/" + strings.TrimPrefix(sub, "/"))
+		if gwPath != "/gateway" && !strings.HasPrefix(gwPath, "/gateway/") {
+			writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "Forbidden gateway path"})
+			return
+		}
 	}
 
 	target, _ := url.Parse(baseTarget)
@@ -808,10 +812,6 @@ func (s *Server) handleSidecarProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.isAllowedSidecarOrigin(r, secretOK) {
-		writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "Forbidden origin"})
-		return
-	}
-	if isCrossSiteFetch(r) && !secretOK {
 		writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "Forbidden origin"})
 		return
 	}
@@ -1347,8 +1347,32 @@ func mergeCookieHeader(existing, nameValue string) string {
 	return strings.Join(parts, "; ")
 }
 
+var hopByHopHeaders = map[string]bool{
+	"connection":          true,
+	"keep-alive":          true,
+	"proxy-authenticate":  true,
+	"proxy-authorization": true,
+	"proxy-connection":    true,
+	"te":                  true,
+	"trailer":             true,
+	"transfer-encoding":   true,
+	"upgrade":             true,
+}
+
 func copyHeader(dst, src http.Header) {
+	connTokens := make(map[string]bool)
+	for _, val := range src.Values("Connection") {
+		for _, part := range strings.Split(val, ",") {
+			if tok := strings.ToLower(strings.TrimSpace(part)); tok != "" {
+				connTokens[tok] = true
+			}
+		}
+	}
 	for k, vals := range src {
+		kl := strings.ToLower(strings.TrimSpace(k))
+		if hopByHopHeaders[kl] || connTokens[kl] {
+			continue
+		}
 		for _, v := range vals {
 			dst.Add(k, v)
 		}

@@ -168,7 +168,9 @@ func (p *Paths) EnsureDirs() error {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			return fmt.Errorf("mkdir %s: %w", d, err)
 		}
-		_ = byok.EnforceWindowsUserOnlyACL(d, true)
+		if ok := byok.EnforceWindowsUserOnlyACL(d, true); !ok && runtime.GOOS == "windows" {
+			return fmt.Errorf("enforce owner-only ACL on %s", d)
+		}
 	}
 	normalDirs := []string{
 		p.AppDataDir,

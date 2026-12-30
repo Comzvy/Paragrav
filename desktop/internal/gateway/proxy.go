@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"paragrav-desktop/internal/config"
 )
 
 const (
@@ -638,11 +640,32 @@ func (s *Server) handleHTTPForwardProxy(w http.ResponseWriter, r *http.Request) 
 		outReq.ContentLength = int64(len(bodyBytes))
 	}
 
+	s.mu.RLock()
+	expectedToken := s.publishedToken
+	s.mu.RUnlock()
+
 	connTokens := parseConnectionHeaderTokens(r.Header)
 	for k, vals := range r.Header {
 		kl := strings.ToLower(strings.TrimSpace(k))
-		if proxyHopByHopHeaders[kl] || connTokens[kl] || kl == "host" || kl == "content-length" {
+		if proxyHopByHopHeaders[kl] || connTokens[kl] || kl == "host" || kl == "content-length" || kl == "x-agy-gateway-token" {
 			continue
+		}
+		if kl == "authorization" && expectedToken != "" {
+			if len(vals) > 0 {
+				rawAuth := strings.TrimSpace(vals[0])
+				candTok := rawAuth
+				if len(rawAuth) > 7 && strings.EqualFold(rawAuth[:7], "Bearer ") {
+					candTok = strings.TrimSpace(rawAuth[7:])
+				}
+				if config.ConstantTimeEqual(expectedToken, candTok) {
+					continue
+				}
+			}
+		}
+		if kl == "x-goog-api-key" && expectedToken != "" {
+			if len(vals) > 0 && config.ConstantTimeEqual(expectedToken, strings.TrimSpace(vals[0])) {
+				continue
+			}
 		}
 		copied := make([]string, len(vals))
 		copy(copied, vals)

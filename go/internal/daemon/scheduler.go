@@ -252,9 +252,22 @@ func loadTasksLocked(p Paths) ([]map[string]any, error) {
 	}
 	var tasks []map[string]any
 	if err := json.Unmarshal(trimmed, &tasks); err != nil {
-		return nil, fmt.Errorf("invalid tasks.json: %w", err)
+		bak := fmt.Sprintf("%s.corrupt.%d", p.TasksFile, time.Now().Unix())
+		_ = os.Rename(p.TasksFile, bak)
+		return nil, fmt.Errorf("invalid tasks.json (backed up to %s): %w", bak, err)
 	}
 	return tasks, nil
+}
+
+func truncateUTF8(s string, maxRunes int) string {
+	if maxRunes <= 0 || len(s) <= maxRunes {
+		return s
+	}
+	r := []rune(s)
+	if len(r) <= maxRunes {
+		return s
+	}
+	return string(r[:maxRunes])
 }
 
 func saveTasksLocked(p Paths, tasks []map[string]any) error {
@@ -268,8 +281,29 @@ func saveTasksLocked(p Paths, tasks []map[string]any) error {
 	if err != nil {
 		return err
 	}
-	tmp := fmt.Sprintf("%s.%d.tmp", p.TasksFile, os.Getpid())
-	if err := os.WriteFile(tmp, []byte(pretty+"\n"), 0o600); err != nil {
+	f, err := os.CreateTemp(p.ConfigDir, ".tasks-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	cleanup := func() {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+	}
+	if err := f.Chmod(0o600); err != nil {
+		cleanup()
+		return err
+	}
+	if _, err := f.WriteString(pretty + "\n"); err != nil {
+		cleanup()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		cleanup()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
 		return err
 	}
 	if err := os.Rename(tmp, p.TasksFile); err != nil {
@@ -483,15 +517,9 @@ func executeTaskSync(p Paths, task map[string]any, tasksMu *sync.Mutex) bool {
 		statusStr = "Completed successfully"
 		runStatus = "success"
 	}
-	summary := outcome.output
-	if len(summary) > 200 {
-		summary = summary[:200]
-	}
+	summary := truncateUTF8(outcome.output, 200)
 	logMsg(p, fmt.Sprintf("Task [%s] %s in %ds. Output summary: %s", name, statusStr, duration, summary))
-	shortOut := outcome.output
-	if len(shortOut) > 120 {
-		shortOut = shortOut[:120]
-	}
+	shortOut := truncateUTF8(outcome.output, 120)
 	notifyUser(p, fmt.Sprintf("Task %s: %s", statusStr, name), fmt.Sprintf("Finished in %ds. %s", duration, shortOut), "task_done_"+taskID)
 	if wakeApp {
 		wakeParagravApp(p)
@@ -507,11 +535,7 @@ func executeTaskSync(p Paths, task map[string]any, tasksMu *sync.Mutex) bool {
 					t["last_run_status"] = runStatus
 					t["last_run_duration"] = float64(duration)
 					t["last_run_ts"] = float64(time.Now().UnixNano()) / 1e9
-					stored := outcome.output
-					if len(stored) > 1000 {
-						stored = stored[:1000]
-					}
-					t["last_output"] = stored
+					t["last_output"] = truncateUTF8(outcome.output, 1000)
 					break
 				}
 			}
@@ -646,6 +670,15 @@ type probeResult struct {
 }
 
 func matchWebhookTask(tasks []map[string]any, port int) map[string]any {
+	matched := matchWebhookTasks(tasks, port)
+	if len(matched) == 0 {
+		return nil
+	}
+	return matched[0]
+}
+
+func matchWebhookTasks(tasks []map[string]any, port int) []map[string]any {
+	var matched []map[string]any
 	for _, t := range tasks {
 		if !boolField(t, "enabled", true) {
 			continue
@@ -655,10 +688,10 @@ func matchWebhookTask(tasks []map[string]any, port int) map[string]any {
 			continue
 		}
 		if int(floatField(trig, "port")) == port {
-			return t
+			matched = append(matched, t)
 		}
 	}
-	return nil
+	return matched
 }
 
 func daemonLoop(p Paths) {
@@ -722,34 +755,47 @@ func daemonLoop(p Paths) {
 		}
 		mux := http.NewServeMux()
 		mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/" {
+				http.Error(w, "not found", http.StatusNotFound)
+				return
+			}
 			if r.Method != http.MethodPost {
 				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 				return
 			}
-			_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, webhookMaxBodyBytes))
 			got := r.Header.Get("X-AGY-Token")
 			tasksMu.Lock()
-			var matched map[string]any
+			var candidates []map[string]any
 			if lock, err := acquireTasksLock(p); err == nil {
 				if all, err := loadTasksLocked(p); err == nil {
-					matched = matchWebhookTask(all, port)
+					candidates = matchWebhookTasks(all, port)
 				}
 				lock.Release()
 			}
 			tasksMu.Unlock()
-			if matched == nil {
+			if len(candidates) == 0 {
 				http.Error(w, "not found", http.StatusNotFound)
 				return
 			}
-			want := ""
-			if trig, ok := matched["trigger"].(map[string]any); ok {
-				want = strField(trig, "token")
+			var matched []map[string]any
+			gotBytes := []byte(got)
+			for _, cand := range candidates {
+				want := ""
+				if trig, ok := cand["trigger"].(map[string]any); ok {
+					want = strField(trig, "token")
+				}
+				if want != "" && subtle.ConstantTimeCompare(gotBytes, []byte(want)) == 1 {
+					matched = append(matched, cand)
+				}
 			}
-			if want == "" || len(got) != len(want) || subtle.ConstantTimeCompare([]byte(got), []byte(want)) != 1 {
+			if len(matched) == 0 {
 				http.Error(w, "unauthorized", http.StatusUnauthorized)
 				return
 			}
-			launchAsync(matched)
+			_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, webhookMaxBodyBytes))
+			for _, task := range matched {
+				launchAsync(task)
+			}
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = io.WriteString(w, `{"ok":true}`)
 		})

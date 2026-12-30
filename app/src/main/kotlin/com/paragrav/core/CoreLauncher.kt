@@ -173,7 +173,7 @@ object CoreLauncher {
         val loopback = InetAddress.getByName("127.0.0.1")
         val heldRejected = ArrayList<ServerSocket>(4)
         try {
-            for (attempt in 0 until 16) {
+            for (attempt in 0 until 48) {
                 val candidateSocket = ServerSocket(0, 1, loopback)
                 val candidatePort = candidateSocket.localPort
                 if (candidatePort > 0 &&
@@ -185,9 +185,7 @@ object CoreLauncher {
                 }
                 heldRejected.add(candidateSocket)
             }
-            ServerSocket(0, 1, loopback).use { fallback ->
-                return fallback.localPort
-            }
+            throw IOException("Unable to allocate non-reserved loopback port after 48 attempts")
         } finally {
             for (s in heldRejected) {
                 try {
@@ -212,8 +210,10 @@ object CoreLauncher {
         // never competes with cold startup.
         val mainHandler = Handler(Looper.getMainLooper())
         val envInstallTriggered = AtomicBoolean(false)
-        val triggerEnvInstall = Runnable {
+        lateinit var triggerEnvInstall: Runnable
+        triggerEnvInstall = Runnable {
             if (envInstallTriggered.compareAndSet(false, true)) {
+                mainHandler.removeCallbacks(triggerEnvInstall)
                 runtime.installEnvInBackground()
             }
         }

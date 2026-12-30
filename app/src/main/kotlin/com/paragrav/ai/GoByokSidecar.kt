@@ -1,5 +1,6 @@
 package com.paragrav.ai
 
+import android.system.Os
 import android.util.Log
 import com.paragrav.util.ProcessUtils
 import org.json.JSONObject
@@ -11,6 +12,8 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.charset.StandardCharsets
 import java.security.SecureRandom
+import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
@@ -208,9 +211,10 @@ object GoByokSidecar {
     internal fun isLoopbackUrl(rawUrl: String): Boolean {
         return try {
             val u = URL(rawUrl)
-            val host = u.host?.lowercase() ?: return false
-            (u.protocol == "http" || u.protocol == "https") &&
-                (host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "[::1]")
+            if (!u.userInfo.isNullOrEmpty() || u.port <= 0) return false
+            val host = u.host?.lowercase(Locale.US)?.trim('[', ']') ?: return false
+            (u.protocol.equals("http", ignoreCase = true) || u.protocol.equals("https", ignoreCase = true)) &&
+                (host == "127.0.0.1" || host == "localhost" || host == "::1")
         } catch (_: Throwable) {
             false
         }
@@ -316,10 +320,7 @@ object GoByokSidecar {
     }
 
     @JvmStatic
-    internal fun currentAuthToken(): String? {
-        val tok = authToken
-        return if (!tok.isNullOrBlank() && currentEndpoint() != null) tok else tok?.takeIf { it.isNotBlank() }
-    }
+    internal fun currentAuthToken(): String? = authToken?.takeIf { it.isNotBlank() }
 
     @JvmStatic
     fun isRunning(): Boolean = currentEndpoint() != null
@@ -345,35 +346,50 @@ object GoByokSidecar {
         if (!parent.exists() && !parent.mkdirs() && !parent.isDirectory) {
             throw IOException("cannot create runtime directory: ${parent.absolutePath}")
         }
-        val tmp = File(parent, target.name + ".tmp")
+        val tmp = File(parent, ".${target.name}.${UUID.randomUUID()}.tmp")
         val bytes = configJson.toByteArray(StandardCharsets.UTF_8)
-        FileOutputStream(tmp).use { out ->
-            out.write(bytes)
-            out.flush()
-            try {
-                out.fd.sync()
-            } catch (_: Throwable) {
+        try {
+            if (tmp.createNewFile()) {
+                applyPrivateMode(tmp)
             }
-        }
-        tmp.setReadable(false, false)
-        tmp.setReadable(true, true)
-        tmp.setWritable(false, false)
-        tmp.setWritable(true, true)
-        if (!tmp.renameTo(target)) {
-            if (target.exists() && !target.delete()) {
-                tmp.delete()
-                throw IOException("cannot replace config file: ${target.absolutePath}")
+            FileOutputStream(tmp).use { out ->
+                applyPrivateMode(tmp)
+                out.write(bytes)
+                out.flush()
+                try {
+                    out.fd.sync()
+                } catch (_: Throwable) {
+                }
             }
             if (!tmp.renameTo(target)) {
-                tmp.delete()
-                throw IOException("cannot rename config temp file to ${target.absolutePath}")
+                if (target.exists() && !target.delete()) {
+                    throw IOException("cannot replace config file: ${target.absolutePath}")
+                }
+                if (!tmp.renameTo(target)) {
+                    throw IOException("cannot rename config temp file to ${target.absolutePath}")
+                }
             }
+            applyPrivateMode(target)
+            return target
+        } catch (t: Throwable) {
+            tmp.delete()
+            throw t
         }
-        target.setReadable(false, false)
-        target.setReadable(true, true)
-        target.setWritable(false, false)
-        target.setWritable(true, true)
-        return target
+    }
+
+    private fun applyPrivateMode(f: File) {
+        try {
+            Os.chmod(f.absolutePath, 0x180) // 0600 (rw-------)
+        } catch (_: Throwable) {
+        }
+        try {
+            f.setReadable(false, false)
+            f.setReadable(true, true)
+            f.setWritable(false, false)
+            f.setWritable(true, true)
+            f.setExecutable(false, false)
+        } catch (_: Throwable) {
+        }
     }
 
     /** Starts the Go BYOK sidecar on loopback, returning its verified startup info or null. */
@@ -403,15 +419,15 @@ object GoByokSidecar {
             applyAuthToken(pb.environment(), token)
             pb.redirectErrorStream(false)
             val proc = pb.start()
+            drainQuietly(proc.errorStream, "GoByokSidecarStderr")
             val line = readStartupLine(proc.inputStream, START_TIMEOUT_MS)
             if (line == null) {
                 proc.destroy()
-                proc.waitFor(STOP_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-                if (proc.isAlive) proc.destroyForcibly()
+                ProcessUtils.waitFor(proc, STOP_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                if (ProcessUtils.isAlive(proc)) ProcessUtils.destroyForciblyCompat(proc)
                 return null
             }
             drainQuietly(proc.inputStream, "GoByokSidecarStdout")
-            drainQuietly(proc.errorStream, "GoByokSidecarStderr")
             val info = parseStartupLine(line)
             authToken = token
             if (info == null || !checkHealth(info.healthUrl)) {

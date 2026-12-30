@@ -59,7 +59,21 @@ var OWN_INJECTED_IDS = {
   'agy-desktop-toast': 1,
   'agy-engine-switcher-styles': 1,
   'agy-engine-settings-pane': 1,
-  'agy-engine-switcher-modal-backdrop': 1
+  'agy-engine-switcher-modal-backdrop': 1,
+  'agy-app-updates-section': 1,
+  'agy-app-updates-styles': 1,
+  'agy-app-updates-inline-styles': 1,
+  'agy-app-updates-modal-backdrop': 1,
+  'agy-ambient-glass-styles': 1,
+  'agy-ambient-glass-bg': 1,
+  'agy-ambient-settings-card': 1,
+  'agy-perf-settings-section': 1,
+  'agy-hm-style': 1,
+  'agy-voice-hud': 1,
+  'agy-voice-hud-styles': 1,
+  'agy-first-run-styles': 1,
+  'agy-first-run-key-card': 1,
+  'agy-first-run-turbo-card': 1
 };
 
 var UPSTREAM_DECORATOR_CLASSES = {
@@ -349,7 +363,12 @@ function isOwnSingleElement(el) {
         tok.indexOf('agy-term-') === 0 ||
         tok.indexOf('agy-ctx-') === 0 ||
         tok.indexOf('agy-gem-') === 0 ||
-        tok.indexOf('agy-eng-') === 0
+        tok.indexOf('agy-eng-') === 0 ||
+        tok.indexOf('agy-upd-') === 0 ||
+        tok.indexOf('agy-amb-') === 0 ||
+        tok.indexOf('agy-ambient-') === 0 ||
+        tok.indexOf('agy-hm-') === 0 ||
+        tok.indexOf('agy-voice-') === 0
       ) {
         return true;
       }

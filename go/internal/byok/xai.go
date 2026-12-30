@@ -529,7 +529,7 @@ func ValidateXaiAPIKey(ctx context.Context, modelsURL, apiKey string) (*XaiCrede
 	if target == "" {
 		target = XaiModelsURL
 	}
-	if _, err := ValidateUpstreamURL(target, 0); err != nil {
+	if _, err := validateOfficialXaiAuthURL(target); err != nil {
 		return nil, err
 	}
 	if ctx == nil {
@@ -575,11 +575,23 @@ func ValidateXaiAPIKey(ctx context.Context, modelsURL, apiKey string) (*XaiCrede
 }
 
 func xaiOAuthAllowedLocalhostOrigin(origin string) string {
-	low := strings.ToLower(strings.TrimSpace(origin))
-	if strings.HasPrefix(low, "http://127.0.0.1:") || strings.HasPrefix(low, "http://localhost:") {
-		return origin
+	trimmed := strings.TrimSpace(origin)
+	if trimmed == "" {
+		return ""
 	}
-	return ""
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Scheme != "http" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		return ""
+	}
+	host := strings.ToLower(u.Hostname())
+	port := u.Port()
+	if (host != "127.0.0.1" && host != "localhost") || port == "" {
+		return ""
+	}
+	if _, err := strconv.Atoi(port); err != nil {
+		return ""
+	}
+	return trimmed
 }
 
 func renderXaiCallbackHTML(title, message string, ok bool) string {

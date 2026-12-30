@@ -214,7 +214,11 @@ object AiProfileUsageFetcher {
                 .put("profileId", spec.id)
                 .put("error", "Usage/quota lookup is not supported for this provider.")
         }
-        if (spec.apiKey.isEmpty()) {
+        val raw = spec.rawJson ?: JSONObject()
+        val hasXaiBillingCreds = pid == "xai" &&
+            optTrimmed(raw, "xaiTeamId").isNotEmpty() &&
+            optTrimmed(raw, "xaiManagementKey").isNotEmpty()
+        if (spec.apiKey.isEmpty() && !hasXaiBillingCreds) {
             return JSONObject()
                 .put("ok", false)
                 .put("supported", true)
@@ -222,7 +226,6 @@ object AiProfileUsageFetcher {
                 .put("profileId", spec.id)
                 .put("error", "Add an API key first to check usage/quota.")
         }
-        val raw = spec.rawJson ?: JSONObject()
         return when (pid) {
             "commandcode" -> fetchCommandCode(appCtx, spec, raw)
             "xai" -> fetchXai(spec, raw)

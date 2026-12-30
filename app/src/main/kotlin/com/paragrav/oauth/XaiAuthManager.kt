@@ -6,10 +6,13 @@ import android.util.Log
 import com.paragrav.ai.AiModelManager
 import com.paragrav.ai.AiProfileStore
 import com.paragrav.ai.CloudCodeHybridProxy
+import com.paragrav.core.CoreLauncher
 import com.paragrav.core.CoreRuntimeState
 import com.paragrav.core.CoreServerService
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -51,6 +54,7 @@ object XaiAuthManager {
     private const val AUTH_TIMEOUT_MS = 10_000
     private const val LOGIN_TIMEOUT_MS = 3 * 60 * 1000L
     private const val REFRESH_SKEW_MS = 60_000L
+    private const val MAX_AUTH_RESPONSE_BYTES = 1024 * 1024
 
     data class Credentials(
         val authMode: String = "api_key",
@@ -150,8 +154,8 @@ object XaiAuthManager {
         if (port < 1024) {
             return Pair(null, "Invalid OAuth callback port $port: port must be 0 (ephemeral) or in 1024..65535.")
         }
-        if (port in 45257..45272) {
-            return Pair(null, "OAuth callback port $port is reserved by Paragrav (45257..45272); choose another port.")
+        if (CoreLauncher.isReservedLoopbackPort(port)) {
+            return Pair(null, "OAuth callback port $port is reserved by Paragrav; choose another port.")
         }
         return Pair(port, null)
     }
@@ -732,7 +736,7 @@ object XaiAuthManager {
             conn.setRequestProperty("Authorization", "Bearer $key")
             val balStatus = conn.responseCode
             val balStream = if (balStatus in 200..299) conn.inputStream else conn.errorStream
-            val balBody = balStream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() } ?: ""
+            val balBody = readBoundedUtf8(balStream)
             if (balStatus !in 200..299) {
                 val prev = redact(if (balBody.length > 140) balBody.take(140) + "..." else balBody, key)
                 error = "xAI balance query failed (HTTP $balStatus): $prev"
@@ -797,7 +801,7 @@ object XaiAuthManager {
                 usageConn.outputStream.use { it.write(payload) }
                 val uStatus = usageConn.responseCode
                 val uStream = if (uStatus in 200..299) usageConn.inputStream else usageConn.errorStream
-                val uBody = uStream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() } ?: ""
+                val uBody = readBoundedUtf8(uStream)
                 if (uStatus !in 200..299) {
                     val prev = redact(if (uBody.length > 140) uBody.take(140) + "..." else uBody, key)
                     usageError = "xAI usage query failed (HTTP $uStatus): $prev"
@@ -900,8 +904,9 @@ object XaiAuthManager {
         var conn: HttpURLConnection? = null
         return try {
             val url = URL(target)
+            if (!url.userInfo.isNullOrEmpty()) return Pair(false, "Invalid models URL")
             val isHttps = url.protocol.equals("https", ignoreCase = true)
-            val isLoopback = url.host in setOf("127.0.0.1", "localhost", "::1")
+            val isLoopback = isLoopbackHttpUrl(url)
             conn = when {
                 isHttps -> (url.openConnection() as? HttpsURLConnection)
                 isLoopback -> (url.openConnection() as? HttpURLConnection)
@@ -916,7 +921,7 @@ object XaiAuthManager {
             c.setRequestProperty("Authorization", "Bearer $key")
             val status = c.responseCode
             val stream = if (status in 200..299) c.inputStream else c.errorStream
-            val body = stream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() } ?: ""
+            val body = readBoundedUtf8(stream)
             if (status == 401 || status == 403) {
                 return Pair(false, "xAI credentials rejected (HTTP $status).")
             }
@@ -968,7 +973,8 @@ object XaiAuthManager {
         } catch (e: Exception) {
             return Pair(null, "Invalid xAI OAuth issuer URL: $base")
         }
-        if (!parsedBase.protocol.equals("https", ignoreCase = true) && parsedBase.host !in setOf("127.0.0.1", "localhost")) {
+        val issuerIsLoopbackHttp = isLoopbackHttpUrl(parsedBase)
+        if (!parsedBase.userInfo.isNullOrEmpty() || (!parsedBase.protocol.equals("https", ignoreCase = true) && !issuerIsLoopbackHttp)) {
             return Pair(null, "xAI OAuth issuer must use HTTPS.")
         }
         var conn: HttpURLConnection? = null
@@ -987,7 +993,7 @@ object XaiAuthManager {
             if (status !in 200..299) {
                 return Pair(null, "xAI OIDC discovery returned HTTP $status.")
             }
-            val body = conn.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
+            val body = readBoundedUtf8(conn.inputStream)
             val obj = JSONObject(body)
             val authUrl = AiProfileStore.trimTrailingSlashes(obj.optString("authorization_endpoint", ""))
             val tokenUrl = AiProfileStore.trimTrailingSlashes(obj.optString("token_endpoint", ""))
@@ -998,8 +1004,9 @@ object XaiAuthManager {
             fun isSafeEndpoint(rawUrl: String): Boolean {
                 return try {
                     val u = URL(rawUrl)
-                    val isHttps = u.protocol.equals("https", ignoreCase = true)
-                    isHttps || u.host in setOf("127.0.0.1", "localhost")
+                    if (!u.userInfo.isNullOrEmpty()) return false
+                    if (u.protocol.equals("https", ignoreCase = true)) return true
+                    issuerIsLoopbackHttp && isLoopbackHttpUrl(u)
                 } catch (_: Throwable) {
                     false
                 }
@@ -1271,7 +1278,7 @@ object XaiAuthManager {
             conn.outputStream.use { it.write(form) }
             val status = conn.responseCode
             val stream = if (status in 200..299) conn.inputStream else conn.errorStream
-            val body = stream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() } ?: ""
+            val body = readBoundedUtf8(stream)
             if (status !in 200..299) {
                 val preview = redact(if (body.length > 140) body.take(140) + "..." else body, clientSecret, verifier, code)
                 return Triple(false, "xAI token exchange failed (HTTP $status): $preview", null)
@@ -1307,7 +1314,7 @@ object XaiAuthManager {
                 setRequestProperty("Authorization", "Bearer $accessToken")
             }
             if (conn.responseCode !in 200..299) return null
-            val body = conn.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
+            val body = readBoundedUtf8(conn.inputStream)
             val obj = JSONObject(body)
             val uid = obj.optString("sub", "").trim().ifBlank { obj.optString("user_id", obj.optString("id", "")).trim() }
             val uname = obj.optString("preferred_username", "").trim().ifBlank { obj.optString("name", obj.optString("username", "")).trim() }
@@ -1395,7 +1402,7 @@ object XaiAuthManager {
                 conn.outputStream.use { it.write(form) }
                 val status = conn.responseCode
                 val stream = if (status in 200..299) conn.inputStream else conn.errorStream
-                val body = stream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() } ?: ""
+                val body = readBoundedUtf8(stream)
                 if (status !in 200..299) {
                     val preview = redact(if (body.length > 140) body.take(140) + "..." else body, freshRefresh, clientSecret)
                     return Pair("", "xAI OAuth token refresh failed (HTTP $status): $preview")
@@ -1472,6 +1479,30 @@ object XaiAuthManager {
             ".dot{width:12px;height:12px;border-radius:999px;background:$dot;display:inline-block;margin-bottom:12px}" +
             "</style></head><body><div class=\"card\"><span class=\"dot\"></span>" +
             "<h1 style=\"font-size:20px;margin:0 0 8px\">${esc(title)}</h1><p style=\"font-size:14px;color:#a1a1aa;margin:0;line-height:1.5\">${esc(msg)}</p></div></body></html>"
+    }
+
+    private fun isLoopbackHttpUrl(url: URL): Boolean {
+        if (!url.userInfo.isNullOrEmpty()) return false
+        if (!url.protocol.equals("http", ignoreCase = true)) return false
+        val host = url.host?.lowercase(Locale.US)?.trim('[', ']') ?: return false
+        return host == "127.0.0.1" || host == "localhost" || host == "::1"
+    }
+
+    private fun readBoundedUtf8(stream: InputStream?): String {
+        if (stream == null) return ""
+        return stream.use { input ->
+            val buf = ByteArray(8192)
+            val out = ByteArrayOutputStream()
+            var total = 0
+            while (true) {
+                val n = input.read(buf, 0, minOf(buf.size, MAX_AUTH_RESPONSE_BYTES - total))
+                if (n <= 0) break
+                out.write(buf, 0, n)
+                total += n
+                if (total >= MAX_AUTH_RESPONSE_BYTES) break
+            }
+            String(out.toByteArray(), StandardCharsets.UTF_8)
+        }
     }
 
     private fun randomHexState(): String {

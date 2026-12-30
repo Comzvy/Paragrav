@@ -64,7 +64,7 @@ function arm() {
     if (isUiRendered() || state.signalled) {
       cleanupWatchers();
     }
-  }, 20);
+  }, 120);
 
   // Fallback: 5.5 seconds maximum waiting time
   fallbackTimer = global.setTimeout(function () {

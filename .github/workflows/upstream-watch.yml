@@ -267,6 +267,9 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y aapt zipalign apksigner file zip unzip gzip nodejs
+          if ! command -v google-chrome >/dev/null 2>&1 && ! command -v chromium >/dev/null 2>&1 && ! command -v chromium-browser >/dev/null 2>&1; then
+            sudo apt-get install -y chromium || sudo apt-get install -y chromium-browser
+          fi
           mkdir -p tools env/bootstrap modules/core/pristine
 
           if [ ! -f "tools/android.jar" ]; then
@@ -321,7 +324,7 @@ jobs:
             fi
           '
           run_gate "go-platform-tests" bash -c 'cd go && go vet ./... && go test -count=1 ./...'
-          run_gate "desktop-vet-and-updater-tests" bash -c 'cd desktop && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go vet ./... && go test -count=1 ./internal/updater/... ./assets/...'
+          run_gate "desktop-vet-and-tests" bash -c 'cd desktop && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go vet ./... && go test -count=1 ./...'
           run_gate "android-kotlin-tests" gradle :app:testStandardDebugUnitTest --stacktrace
           run_gate "agy-test-unified" bash -c 'cd go && go run ./cmd/agy-test'
           run_gate "ui-smoke-regression" bash -c 'node .github/scripts/ui_smoke_check.test.mjs && node .github/scripts/upstream_watch_contract.test.mjs'

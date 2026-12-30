@@ -377,6 +377,14 @@ func (v *GoogleAccountVault) RemoveAccount(accountID string, byokEnabled bool) (
 					break
 				}
 			}
+			if replacement == nil {
+				for _, cand := range st.Accounts {
+					if cand.Enabled {
+						replacement = cand
+						break
+					}
+				}
+			}
 			if replacement == nil && len(st.Accounts) > 0 {
 				replacement = st.Accounts[0]
 			}

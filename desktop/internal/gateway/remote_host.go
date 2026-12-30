@@ -29,10 +29,10 @@ const (
 	// DefaultRemoteHostPort is the default LAN Remote Control Host TCP port,
 	// distinct from Core (45257), Workbench (45259), Gateway (45260),
 	// RemoteRelay (45262/45264), Gateway fallbacks (45266/45268), and LocalAI (45272).
-	DefaultRemoteHostPort = 45263
+	DefaultRemoteHostPort = config.DefaultRemoteHostPort
 
-	remoteHostAltPort1 = 45265
-	remoteHostAltPort2 = 45267
+	remoteHostAltPort1 = config.DefaultRemoteHostAlt1
+	remoteHostAltPort2 = config.DefaultRemoteHostAlt2
 
 	remoteSessionCookieName = "paragrav_remote_session"
 	remoteTokenQueryParam   = "remote_token"
@@ -900,6 +900,10 @@ func (rh *RemoteHost) handleHTTPProxy(w http.ResponseWriter, r *http.Request, ta
 				resp.Header.Set("Location", rewriteLoopbackOriginString(loc, target.Host, incomingHost))
 			}
 
+			// Never rewrite proxied sidecar HTML with host LAN/platform scripts.
+			if resp.Request != nil && strings.HasPrefix(resp.Request.URL.Path, "/__paragrav_sidecar/") {
+				return nil
+			}
 			ct := strings.ToLower(resp.Header.Get("Content-Type"))
 			if strings.Contains(ct, "text/html") && resp.Body != nil {
 				ce := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Encoding")))
@@ -1469,7 +1473,7 @@ func isValidRemoteOrigin(r *http.Request) bool {
 		reqPort = p
 	} else {
 		reqHostname = strings.TrimSuffix(strings.TrimPrefix(reqHost, "["), "]")
-		if scheme == "https" {
+		if r.TLS != nil {
 			reqPort = "443"
 		} else {
 			reqPort = "80"

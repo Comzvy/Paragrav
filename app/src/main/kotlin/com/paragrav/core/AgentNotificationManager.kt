@@ -18,6 +18,7 @@ import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.ArrayDeque
+import java.util.Locale
 
 /**
  * Posts, updates, and cancels native Android desktop-style notifications when an
@@ -259,14 +260,14 @@ object AgentNotificationManager {
      */
     @JvmStatic
     fun isAgentFinishedNotification(tag: String?, body: String?): Boolean {
-        val cleanTag = tag?.trim()?.lowercase() ?: ""
+        val cleanTag = tag?.trim()?.lowercase(Locale.US) ?: ""
         if (cleanTag == "agent-finished" ||
             cleanTag.startsWith("agent-finished-") ||
             cleanTag.startsWith("${NOTIFICATION_TAG_PREFIX}agent-finished-")
         ) {
             return true
         }
-        val cleanBody = body?.trim()?.lowercase() ?: ""
+        val cleanBody = body?.trim()?.lowercase(Locale.US) ?: ""
         return cleanBody == "agent finished" || cleanBody.startsWith("agent finished:")
     }
 
@@ -528,7 +529,7 @@ object AgentNotificationManager {
         }
     }
 
-    private fun resolveSmallIcon(appCtx: Context): Int {
+    internal fun resolveSmallIcon(appCtx: Context): Int {
         var icon = cachedSmallIcon
         if (icon != 0) return icon
         val res = appCtx.resources

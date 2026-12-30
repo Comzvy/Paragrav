@@ -7,6 +7,7 @@ import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.InsetDrawable
 import android.graphics.drawable.RippleDrawable
 import android.os.Build
 import android.os.Handler
@@ -35,6 +36,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
+import com.paragrav.ui.Api28Views
 import com.paragrav.ui.touch.TouchHapticsPrefs
 import com.paragrav.ui.touch.TouchMotionHelper
 import kotlin.math.abs
@@ -203,6 +205,7 @@ open class NativeBottomSheet(
             typeface = Typeface.DEFAULT_BOLD
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
+            Api28Views.setHeading(this)
         }
         headerSubtitleView = TextView(activity).apply {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
@@ -248,16 +251,18 @@ open class NativeBottomSheet(
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
             typeface = Typeface.DEFAULT_BOLD
             contentDescription = "Close"
-            val size = dp(36)
-            minWidth = size
-            minHeight = size
+            val touchSize = dp(48)
+            minWidth = touchSize
+            minHeight = touchSize
+            minimumWidth = touchSize
+            minimumHeight = touchSize
             setOnClickListener { dismiss(animated = true) }
             TouchMotionHelper.attachTactilePress(this, pressedScale = 0.90f, haptic = true)
         }
         headerContainer.addView(
             headerCloseButton,
-            LinearLayout.LayoutParams(dp(36), dp(36)).apply {
-                marginStart = dp(4)
+            LinearLayout.LayoutParams(dp(48), dp(48)).apply {
+                marginStart = dp(2)
             },
         )
         sheetCard.addView(
@@ -476,12 +481,15 @@ open class NativeBottomSheet(
         headerTitleView.setTextColor(p.textPrimary)
         headerSubtitleView.setTextColor(p.textMuted)
         headerCloseButton.setTextColor(p.textSecondary)
-        headerCloseButton.background = buildPillRipple(
-            fillColor = p.secondaryButtonBg,
-            strokeColor = Color.TRANSPARENT,
-            strokeWidthPx = 0,
-            radiusPx = dpF(99f),
-            isDark = p.isDark,
+        headerCloseButton.background = InsetDrawable(
+            buildPillRipple(
+                fillColor = p.secondaryButtonBg,
+                strokeColor = Color.TRANSPARENT,
+                strokeWidthPx = 0,
+                radiusPx = dpF(99f),
+                isDark = p.isDark,
+            ),
+            dp(6),
         )
 
         headerDivider.setBackgroundColor(p.dividerColor)
@@ -751,6 +759,7 @@ open class NativeBottomSheet(
         letterSpacing = 0.06f
         setTextColor(palette.textMuted)
         setPadding(dp(4), dp(4), dp(4), dp(6))
+        Api28Views.setHeading(this)
     }
 
     fun createCard(elevated: Boolean = false, accented: Boolean = false): LinearLayout =
@@ -811,6 +820,7 @@ open class NativeBottomSheet(
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
             setLineSpacing(0f, 1.25f)
             setPadding(dp(13), dp(10), dp(13), dp(10))
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
             val (fg, bg) = resolveBadgeColors(tone)
             setTextColor(fg)
             background = GradientDrawable().apply {
@@ -847,16 +857,16 @@ open class NativeBottomSheet(
         ellipsize = TextUtils.TruncateAt.END
         typeface = Typeface.DEFAULT_BOLD
         setTextSize(TypedValue.COMPLEX_UNIT_SP, if (compact) 12.5f else 14f)
-        val minH = dp(if (compact) 38 else 46)
+        val minH = dp(48)
         minHeight = minH
         minimumHeight = minH
         minWidth = dp(if (compact) 64 else 88)
         minimumWidth = dp(if (compact) 64 else 88)
         setPadding(
             dp(if (compact) 14 else 20),
-            dp(if (compact) 7 else 11),
+            dp(if (compact) 10 else 11),
             dp(if (compact) 14 else 20),
-            dp(if (compact) 7 else 11),
+            dp(if (compact) 10 else 11),
         )
         stateListAnimator = null
         val (fill, fg, stroke, strokeW) = when (style) {
@@ -875,13 +885,14 @@ open class NativeBottomSheet(
             )
         }
         setTextColor(fg)
-        background = buildPillRipple(
+        val ripple = buildPillRipple(
             fillColor = fill,
             strokeColor = stroke,
             strokeWidthPx = strokeW,
             radiusPx = dpF(99f),
             isDark = palette.isDark,
         )
+        background = if (compact) InsetDrawable(ripple, 0, dp(5), 0, dp(5)) else ripple
         setOnClickListener { onClick() }
         TouchMotionHelper.attachTactilePress(this, pressedScale = 0.96f, haptic = true)
     }
@@ -1010,15 +1021,22 @@ open class NativeBottomSheet(
                 typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
                 isSingleLine = true
                 gravity = Gravity.CENTER
-                minHeight = dp(36)
-                setPadding(dp(14), dp(7), dp(14), dp(7))
+                minHeight = dp(48)
+                minimumHeight = dp(48)
+                setPadding(dp(14), dp(10), dp(14), dp(10))
                 setTextColor(if (active) palette.chipActiveText else palette.chipText)
-                background = buildPillRipple(
-                    fillColor = if (active) palette.chipActiveBg else palette.chipBg,
-                    strokeColor = if (active) Color.TRANSPARENT else palette.cardBorder,
-                    strokeWidthPx = if (active) 0 else max(1, dp(1)),
-                    radiusPx = dpF(99f),
-                    isDark = palette.isDark,
+                background = InsetDrawable(
+                    buildPillRipple(
+                        fillColor = if (active) palette.chipActiveBg else palette.chipBg,
+                        strokeColor = if (active) Color.TRANSPARENT else palette.cardBorder,
+                        strokeWidthPx = if (active) 0 else max(1, dp(1)),
+                        radiusPx = dpF(99f),
+                        isDark = palette.isDark,
+                    ),
+                    0,
+                    dp(6),
+                    0,
+                    dp(6),
                 )
                 setOnClickListener { onSelect(i) }
                 TouchMotionHelper.attachTactilePress(this, pressedScale = 0.95f, haptic = true)
@@ -1048,6 +1066,7 @@ open class NativeBottomSheet(
         progressPercent: Int,
         fillColor: Int = palette.progressFill,
         heightDp: Int = 7,
+        label: String? = null,
     ): FrameLayout {
         val pct = progressPercent.coerceIn(0, 100)
         val heightPx = max(dp(4), dp(heightDp))
@@ -1061,6 +1080,8 @@ open class NativeBottomSheet(
                 cornerRadius = dpF(99f)
             }
             clipToOutline = true
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            contentDescription = if (!label.isNullOrBlank()) "$label: $pct%" else "Progress: $pct%"
         }
         val fill = View(activity).apply {
             background = GradientDrawable().apply {

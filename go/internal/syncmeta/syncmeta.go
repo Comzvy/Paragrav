@@ -24,7 +24,7 @@ var (
 	htmlCoreVerRe      = regexp.MustCompile(`(<[^>]*\bdata-core-version\b[^>]*>)[^<]*(</[^>]+>)`)
 	htmlRelAPKRe       = regexp.MustCompile(`(<[^>]*\bdata-release-apk\b[^>]*>)[^<]*(</[^>]+>)`)
 	htmlBridgeCountRe  = regexp.MustCompile(`(<[^>]*\bdata-android-bridge-count\b[^>]*>)[^<]*(</[^>]+>)`)
-	archHeaderRe       = regexp.MustCompile(`\*\*Paragrav\*\* \(` + "`" + `v[0-9.]+` + "`" + ` / ` + "`" + `versionCode [0-9]+` + "`" + `, upstream ` + "`" + `language_server` + "`" + ` ` + "`" + `v[0-9.]+` + "`" + ` / ` + "`" + `[^` + "`" + `]+` + "`" + `\)`)
+	archHeaderRe       = regexp.MustCompile(`\*\*Paragrav\*\* \(` + "`" + `v[0-9A-Za-z.+-]+` + "`" + ` / ` + "`" + `versionCode [0-9]+` + "`" + `, upstream ` + "`" + `language_server` + "`" + ` ` + "`" + `v[0-9A-Za-z.+-]+` + "`" + ` / ` + "`" + `[^` + "`" + `]+` + "`" + `\)`)
 	archAndroid1Re     = regexp.MustCompile(`AndroidBridge \(\d+\)`)
 	archAndroid2Re     = regexp.MustCompile(`window\.Android` + "`" + ` \(\*\*\d+\*\* methods`)
 	archAndroid3Re     = regexp.MustCompile(`\*\*` + "`" + `AndroidBridge` + "`" + `\*\*: \*\*\d+\*\* ` + "`" + `@JavascriptInterface` + "`")

@@ -545,10 +545,28 @@ export function validateResolvedIpAddress(ipStr, { selfPort = 0, effectivePort =
         groups[0] === 0 && groups[1] === 0 && groups[2] === 0 &&
         groups[3] === 0 && groups[4] === 0 && groups[5] === 0 &&
         !(groups[6] === 0 && (groups[7] === 0 || groups[7] === 1));
+      const is6to4 = groups[0] === 0x2002;
+      if (is6to4) {
+        const a = (groups[1] >> 8) & 0xff;
+        const b = groups[1] & 0xff;
+        const c = (groups[2] >> 8) & 0xff;
+        const d = groups[2] & 0xff;
+        if (a === 169 && b === 254) {
+          throw new Error(`Refusing blocked link-local/IMDS 6to4 resolved address "${ipStr}"`);
+        }
+        if (a === 100 && b === 100 && c === 100 && d === 200) {
+          throw new Error(`Refusing blocked cloud metadata/IMDS 6to4 resolved address "${ipStr}"`);
+        }
+        if (a === 127 || (a === 0 && b === 0 && c === 0 && d === 0)) {
+          isLoopback = true;
+        }
+      }
       const isNat64 =
         groups[0] === 0x0064 && groups[1] === 0xff9b &&
-        (groups[2] === 0 || groups[2] === 1) &&
-        groups[3] === 0 && groups[4] === 0 && groups[5] === 0;
+        (
+          (groups[2] === 0 && groups[3] === 0 && groups[4] === 0 && groups[5] === 0) ||
+          groups[2] === 1
+        );
       if (isIpv4Mapped || isIpv4Translated || isIpv4Compatible || isNat64) {
         const a = (groups[6] >> 8) & 0xff;
         const b = groups[6] & 0xff;
@@ -4578,13 +4596,22 @@ export function writeAuthTokenFile(filePath, token) {
   const tok = normalizeAuthToken(token);
   if (!tok) throw new Error('refusing to write empty BYOK auth token');
   ensureParentDir(path.dirname(filePath));
-  fs.writeFileSync(filePath, tok + '\n', { mode: 0o600 });
+  const tmpPath = `${filePath}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+  fs.writeFileSync(tmpPath, tok + '\n', { mode: 0o600, flag: 'wx' });
+  try {
+    fs.chmodSync(tmpPath, 0o600);
+  } catch {
+    // Windows may ignore POSIX modes
+  }
+  fs.renameSync(tmpPath, filePath);
   try {
     fs.chmodSync(filePath, 0o600);
   } catch {
     // Windows may ignore POSIX modes
   }
 }
+
+const DANGEROUS_PROP_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 /**
  * Sanitizes profile customHeaders:
@@ -4601,6 +4628,7 @@ export function sanitizeCustomHeaders(rawCustomHeaders) {
     const kt = String(k || '').trim();
     const vt = String(v ?? '').trim();
     if (!kt || !vt) continue;
+    if (DANGEROUS_PROP_KEYS.has(kt.toLowerCase())) continue;
     if (kt.length > 128 || vt.length > 8192) continue;
     const kl = kt.toLowerCase();
     if (HOP_BY_HOP_HEADERS.has(kl)) continue;
@@ -5939,33 +5967,34 @@ export function createHybridProxyServer(options = {}) {
 
       if (isStream) {
         if (isTitleReq) {
-          let rawSse = Buffer.alloc(0);
+          let rawSseLen = 0;
           let overflowed = false;
           let chunks = [];
           for await (const chunk of decodedStream) {
             const bufChunk = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-            if (!overflowed && rawSse.length + bufChunk.length > MAX_TITLE_RESPONSE_BUFFER_BYTES) {
+            if (!overflowed && rawSseLen + bufChunk.length > MAX_TITLE_RESPONSE_BUFFER_BYTES) {
               overflowed = true;
               res.writeHead(200, {
                 'Content-Type': 'text/event-stream; charset=utf-8',
                 'Cache-Control': 'no-cache',
               });
               res.flushHeaders?.();
-              if (rawSse.length > 0) {
-                if (!res.write(rawSse)) await waitForDrainOrClose(res);
+              if (rawSseLen > 0) {
+                const flushed = Buffer.concat(chunks, rawSseLen);
+                if (!res.write(flushed)) await waitForDrainOrClose(res);
               }
-              rawSse = null;
+              chunks = null;
             }
             if (overflowed) {
               if (res.destroyed || res.writableEnded) break;
               if (!res.write(bufChunk)) await waitForDrainOrClose(res);
             } else {
               chunks.push(bufChunk);
-              rawSse = Buffer.concat([rawSse, bufChunk]);
+              rawSseLen += bufChunk.length;
             }
           }
           if (!overflowed && !res.destroyed && !res.writableEnded) {
-            const plainSse = Buffer.concat(chunks);
+            const plainSse = Buffer.concat(chunks, rawSseLen);
             const sanitized = sanitizeGeminiTitleSseBody(plainSse, MAX_CONVERSATION_TITLE_CHARS);
             if (sanitized) {
               res.writeHead(200, {
@@ -6090,6 +6119,10 @@ export function createHybridProxyServer(options = {}) {
 
     const curState = reloadStateIfNeeded();
     const cfg = curState.config;
+    if (!cfg || cfg.enabled === false) {
+      writeHttpJsonError(res, 403, 'BYOK proxy is disabled');
+      return;
+    }
     const allSpecs = extractSpecs(cfg);
     const activeProfileId = typeof cfg.activeProfileId === 'string' ? cfg.activeProfileId : '';
     const autoFailover = cfg.autoFailover !== false;
@@ -6128,7 +6161,7 @@ export function createHybridProxyServer(options = {}) {
 
     for (let i = 0; i < chain.length; i++) {
       const cand = chain[i];
-      const actualModelId = resolveModelForProfile(cand, baseModelId, primary.providerId, requestedIsReasoning);
+      const actualModelId = resolveModelForProfile(cand, baseModelId, expectedPrimarySpec ? expectedPrimarySpec.providerId : primary.providerId, requestedIsReasoning);
       const candEfforts = findModelSupportedEfforts(cand, actualModelId);
       const effectiveEffort = clampEffortForSupported(requestedEffort, candEfforts);
 
@@ -6315,6 +6348,10 @@ export function createHybridProxyServer(options = {}) {
   function handleHealth(res) {
     const curState = reloadStateIfNeeded();
     const cfg = curState.config;
+    if (!cfg || cfg.enabled === false) {
+      writeHttpJsonError(res, 403, 'BYOK proxy is disabled');
+      return;
+    }
     const allSpecs = extractSpecs(cfg);
     const usable = filterUsableSpecs(allSpecs);
     const { entries } = buildActiveByokEntries(cfg, { ...curState.slotMap }, health, Date.now());
@@ -6570,6 +6607,8 @@ export function parseCliArgs(argv) {
       flags.help = true;
     } else if (arg === '-v') {
       flags.version = true;
+    } else if (arg.startsWith('-') && arg !== '-') {
+      throw new Error(`Unknown option: ${arg}`);
     }
   }
   return flags;
@@ -6579,7 +6618,10 @@ function writePidFile(pidFile) {
   if (!pidFile) return;
   try {
     ensureParentDir(path.dirname(pidFile));
-    fs.writeFileSync(pidFile, `${process.pid}\n`, { encoding: 'utf8', mode: 0o600 });
+    const tmpPath = `${pidFile}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+    fs.writeFileSync(tmpPath, `${process.pid}\n`, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    enforcePosixMode(tmpPath, 0o600);
+    fs.renameSync(tmpPath, pidFile);
     enforcePosixMode(pidFile, 0o600);
   } catch {
     // Non-fatal

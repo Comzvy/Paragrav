@@ -1,6 +1,8 @@
 package opencode
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -59,7 +61,9 @@ func SyncFile(opts ConfigSyncOptions) (bool, error) {
 	if err := os.MkdirAll(filepath.Dir(opts.ConfigFile), 0o700); err != nil {
 		return false, err
 	}
-	tmp := filepath.Join(filepath.Dir(opts.ConfigFile), "."+filepath.Base(opts.ConfigFile)+".tmp")
+	var rnd [8]byte
+	_, _ = rand.Read(rnd[:])
+	tmp := filepath.Join(filepath.Dir(opts.ConfigFile), fmt.Sprintf(".%s.%s.tmp", filepath.Base(opts.ConfigFile), hex.EncodeToString(rnd[:])))
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return false, err
 	}

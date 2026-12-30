@@ -2,12 +2,12 @@
 
 ## Supported Versions
 
-Security fixes are applied to the latest Paragrav `v1.0.x` release line (Android ARM64 & Windows 11 Desktop, bundled/targeted with upstream `language_server` `v2.43.1`):
+Security fixes are applied to the latest Paragrav `v1.1.x` release line (Android ARM64 & Windows 11 Desktop, bundled/targeted with upstream `language_server` `v2.43.1`):
 
 | Version | Platforms | Upstream Core | Supported |
 | :--- | :--- | :--- | :--- |
-| `v1.0.x` (Paragrav) | Android (ARM64) & Windows 11 Desktop (x64) | `v2.43.1` | Yes |
-| Pre-Paragrav legacy releases | Android | `<= v2.41.1` | No |
+| `v1.1.x` (Paragrav) | Android (ARM64) & Windows 11 Desktop (x64) | `v2.43.1` | Yes |
+| `v1.0.x` / Pre-Paragrav legacy releases | Android | `<= v2.41.1` | No |
 
 ## Reporting a Vulnerability
 
@@ -22,7 +22,7 @@ Reports are acknowledged as soon as possible, and validated issues are fixed pri
 
 ## Security Architecture Summary
 
-See [README](../README.md#local-ports--security) and [`docs/ARCHITECTURE.md`](../docs/ARCHITECTURE.md#22-non-negotiable-security--platform-invariants) for loopback isolation, constant-time token-gated bridges (Android `window.Android`/`window.AgyRemoteBridge`, Windows Desktop 103-method HTTP bridge, `logs/gateway.token`), `0600` / Windows owner-ACL isolated credential vaults, `AppFileProvider` path denylist, SSRF guards, WebView2 navigation guards, opt-in LAN Remote Host token/cookie auth, Windows Job Object teardown, and supply-chain controls.
+See [README](../README.md#local-ports--security) and [`docs/ARCHITECTURE.md`](../docs/ARCHITECTURE.md#22-non-negotiable-security--platform-invariants) for loopback isolation, constant-time token-gated bridges (Android `window.Android`/`window.AgyRemoteBridge`, Windows Desktop 132-method HTTP bridge, `logs/gateway.token`), `0600` / Windows owner-ACL isolated credential vaults, `AppFileProvider` path denylist, SSRF guards, WebView2 navigation guards, opt-in LAN Remote Host token/cookie auth, Windows Job Object teardown, and supply-chain controls.
 
 <a id="apk-signing--provenance-v2383"></a>
 ## APK Signing & Provenance

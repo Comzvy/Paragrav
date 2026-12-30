@@ -153,7 +153,13 @@ func New(opts Options) (*Server, error) {
 		coreTransport: newLoopbackCoreTransport(),
 		gwTransport:   newLoopbackPlainTransport(),
 		ocTransport: &http.Transport{
-			Proxy:                 nil,
+			Proxy: nil,
+			DialContext: (&net.Dialer{
+				Timeout:   10 * time.Second,
+				KeepAlive: 30 * time.Second,
+			}).DialContext,
+			MaxIdleConns:          16,
+			IdleConnTimeout:       60 * time.Second,
 			DisableCompression:    true,
 			ForceAttemptHTTP2:     false,
 			ResponseHeaderTimeout: 0,
@@ -238,6 +244,9 @@ func (s *Server) Stop(ctx context.Context) error {
 
 	s.coreTransport.CloseIdleConnections()
 	s.gwTransport.CloseIdleConnections()
+	if s.ocTransport != nil {
+		s.ocTransport.CloseIdleConnections()
+	}
 	s.sidecarProxy.closeIdle()
 
 	if srv == nil {
@@ -547,6 +556,5 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 func isCoreAPIRoute(path string) bool {
 	return strings.HasPrefix(path, "/exa.") ||
 		strings.HasPrefix(path, "/jetski.") ||
-		strings.Contains(path, "Service/") ||
-		strings.Contains(path, "Service")
+		strings.Contains(path, "Service/")
 }

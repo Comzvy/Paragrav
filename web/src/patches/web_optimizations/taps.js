@@ -97,6 +97,9 @@ function isNativeHapticPrefDirective(type) {
 
 function getNativeBridgeTokenSafe() {
   try {
+    if (typeof window !== 'undefined' && window.__agBridge && typeof window.__agBridge.getToken === 'function') {
+      return window.__agBridge.getToken();
+    }
     return (typeof window !== 'undefined' && typeof window.__AG_NATIVE_BRIDGE_TOKEN__ === 'string')
       ? window.__AG_NATIVE_BRIDGE_TOKEN__
       : '';
@@ -561,11 +564,26 @@ function installTaps(doc) {
       '  [data-testid="app-icon-new-conversation-button"],',
       '  .settings-modal-container > button[aria-label="Close"],',
       '  .settings-modal-container > button[aria-label="Close (Esc)"] {',
+      '    position:relative;',
       '    min-width:36px;',
       '    min-height:36px;',
       '  }',
+      '  [data-testid="mobile-title-bar"] [data-testid="sidebar-toggle"]::after,',
+      '  [data-testid="app-icon-new-conversation-button"]::after,',
+      '  .settings-modal-container > button[aria-label="Close"]::after,',
+      '  .settings-modal-container > button[aria-label="Close (Esc)"]::after {',
+      '    content:"";',
+      '    position:absolute;',
+      '    inset:-4px;',
+      '  }',
       '  [role="tab"]:not([data-testid="featured-carousel-member-tile"]):not(.h-7) {',
+      '    position:relative;',
       '    min-height:32px;',
+      '  }',
+      '  [role="tab"]:not([data-testid="featured-carousel-member-tile"]):not(.h-7)::after {',
+      '    content:"";',
+      '    position:absolute;',
+      '    inset:-6px 0;',
       '  }',
       '}'
     ].join('\n');

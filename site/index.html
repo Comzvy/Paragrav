@@ -48,6 +48,23 @@
   </script>
 
   <link rel="stylesheet" href="./styles.css?v=4" />
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "Paragrav",
+    "operatingSystem": "Android 7.0+, Windows 11 x64",
+    "applicationCategory": "DeveloperApplication",
+    "description": "Lightweight open-source AI workspace for Android and Windows 11 with BYOK multi-provider routing, offline local AI, multi-account switching, and phone-to-PC remote control.",
+    "url": "https://comzvy.github.io/Paragrav/",
+    "license": "https://www.apache.org/licenses/LICENSE-2.0",
+    "offers": {
+      "@type": "Offer",
+      "price": "0",
+      "priceCurrency": "USD"
+    }
+  }
+  </script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -167,13 +184,13 @@
         <div class="preview-wrap">
           <div class="preview-toolbar">
             <div class="segmented" role="tablist" aria-label="Preview platform">
-              <button class="seg-btn is-active" type="button" role="tab" aria-selected="true" data-preview-platform="desktop">
+              <button class="seg-btn is-active" type="button" role="tab" id="preview-platform-desktop" aria-selected="true" aria-controls="preview-stage" data-preview-platform="desktop">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <rect x="2" y="3" width="20" height="14" rx="2" /><line x1="8" y1="21" x2="16" y2="21" /><line x1="12" y1="17" x2="12" y2="21" />
                 </svg>
                 Windows 11 Desktop
               </button>
-              <button class="seg-btn" type="button" role="tab" aria-selected="false" data-preview-platform="android">
+              <button class="seg-btn" type="button" role="tab" id="preview-platform-android" aria-selected="false" aria-controls="preview-stage" data-preview-platform="android">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <rect x="5" y="2" width="14" height="20" rx="2" /><line x1="12" y1="18" x2="12.01" y2="18" />
                 </svg>
@@ -182,13 +199,13 @@
             </div>
 
             <div class="segmented" role="tablist" aria-label="Preview workflow">
-              <button class="seg-btn is-active" type="button" data-preview-mode="hybrid">Hybrid BYOK</button>
-              <button class="seg-btn" type="button" data-preview-mode="local">Local AI</button>
-              <button class="seg-btn" type="button" data-preview-mode="remote">Remote Control</button>
+              <button class="seg-btn is-active" type="button" role="tab" id="preview-mode-hybrid" aria-selected="true" aria-controls="preview-stage" data-preview-mode="hybrid">Hybrid BYOK</button>
+              <button class="seg-btn" type="button" role="tab" id="preview-mode-local" aria-selected="false" aria-controls="preview-stage" data-preview-mode="local">Local AI</button>
+              <button class="seg-btn" type="button" role="tab" id="preview-mode-remote" aria-selected="false" aria-controls="preview-stage" data-preview-mode="remote">Remote Control</button>
             </div>
           </div>
 
-          <div class="preview-stage" id="preview-stage">
+          <div class="preview-stage" id="preview-stage" role="tabpanel" aria-labelledby="preview-platform-desktop">
             <!-- Windows 11 Desktop Frame -->
             <div class="workbench-window" aria-label="Paragrav for Desktop interactive preview">
               <div class="wb-titlebar">
@@ -358,7 +375,7 @@
             <div class="metric-label">x64 Win32 + WebView2</div>
           </div>
           <div class="metric-item">
-            <div class="metric-value">10 Providers</div>
+            <div class="metric-value">12 Providers</div>
             <div class="metric-label">No-Login BYOK + Hybrid</div>
           </div>
           <div class="metric-item">
@@ -523,7 +540,7 @@
             </div>
             <h3>Use Your Own AI Keys (No Account Needed)</h3>
             <p>
-              Tap <strong>Without Account</strong> and connect to <strong>10 popular AI providers</strong> right away. Add backups so Paragrav automatically switches if one provider is busy, and back up your settings safely with a password.
+              Tap <strong>Without Account</strong> and connect to <strong>12 popular AI providers</strong> right away. Add backups so Paragrav automatically switches if one provider is busy, and back up your settings safely with a password.
             </p>
             <div class="provider-pills" aria-label="Supported AI providers">
               <span class="provider-pill">Google Gemini</span>
@@ -534,6 +551,8 @@
               <span class="provider-pill">Groq</span>
               <span class="provider-pill">Grok</span>
               <span class="provider-pill">Mistral</span>
+              <span class="provider-pill">CommandCode</span>
+              <span class="provider-pill">OpenCode</span>
               <span class="provider-pill">Ollama</span>
               <span class="provider-pill">Custom</span>
             </div>
@@ -806,7 +825,7 @@
         <div class="security-grid reveal">
           <div class="security-card">
             <h4>Constant-Time Token Bridges</h4>
-            <p>All mutating JS bridge methods (<span data-android-bridge-count>130</span> Android / 120 Desktop) validate per-session 64-hex tokens in constant time with zero overloaded bridge names.</p>
+            <p>All mutating JS bridge methods (<span data-android-bridge-count>130</span> Android / 132 Desktop) validate per-session 64-hex tokens in constant time with zero overloaded bridge names.</p>
           </div>
           <div class="security-card">
             <h4>Zero-Orphan &amp; ACL Isolation</h4>
@@ -928,10 +947,10 @@
         <div class="code-tabs-card">
           <div class="code-tabs-head">
             <div class="tab-list" role="tablist" aria-label="Quick start commands">
-              <button class="tab-btn is-active" type="button" role="tab" aria-selected="true" data-code-tab="android-cli">Android CLI</button>
-              <button class="tab-btn" type="button" role="tab" aria-selected="false" data-code-tab="windows-cli">Windows Desktop</button>
-              <button class="tab-btn" type="button" role="tab" aria-selected="false" data-code-tab="build-source">Build from Source</button>
-              <button class="tab-btn" type="button" role="tab" aria-selected="false" data-code-tab="verify-release">Verify Release</button>
+              <button class="tab-btn is-active" type="button" role="tab" id="code-tab-android-cli" aria-selected="true" aria-controls="code-panel-android-cli" data-code-tab="android-cli">Android CLI</button>
+              <button class="tab-btn" type="button" role="tab" id="code-tab-windows-cli" aria-selected="false" aria-controls="code-panel-windows-cli" data-code-tab="windows-cli">Windows Desktop</button>
+              <button class="tab-btn" type="button" role="tab" id="code-tab-build-source" aria-selected="false" aria-controls="code-panel-build-source" data-code-tab="build-source">Build from Source</button>
+              <button class="tab-btn" type="button" role="tab" id="code-tab-verify-release" aria-selected="false" aria-controls="code-panel-verify-release" data-code-tab="verify-release">Verify Release</button>
             </div>
             <button class="copy-btn" type="button" id="copy-code-tab">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -941,7 +960,7 @@
             </button>
           </div>
 
-          <pre class="code-panel is-active" data-code-panel="android-cli"><code><span class="code-comment"># Install dev packages in Paragrav's native Bionic terminal</span>
+          <pre class="code-panel is-active" id="code-panel-android-cli" role="tabpanel" aria-labelledby="code-tab-android-cli" data-code-panel="android-cli"><code><span class="code-comment"># Install dev packages in Paragrav's native Bionic terminal</span>
 pkg update &amp;&amp; pkg install git python nodejs bash
 agy-fix-paths
 
@@ -953,7 +972,7 @@ agy-daemon task add --name "Battery Alert" --battery-below 15 --command "agy-not
 <span class="code-comment"># Back up agent brain, skills, configs &amp; pkg manifests (secrets excluded by default)</span>
 agy-upgrade backup /storage/emulated/0/Documents/paragrav-backup/latest.tar.gz</code></pre>
 
-          <pre class="code-panel" data-code-panel="windows-cli"><code><span class="code-comment"># Extract language_server.exe into isolated %LOCALAPPDATA%\Paragrav\core\<span data-core-version>v2.43.1</span></span>
+          <pre class="code-panel" id="code-panel-windows-cli" role="tabpanel" aria-labelledby="code-tab-windows-cli" data-code-panel="windows-cli"><code><span class="code-comment"># Extract language_server.exe into isolated %LOCALAPPDATA%\Paragrav\core\<span data-core-version>v2.43.1</span></span>
 .\paragrav-desktop.exe --install-core C:\path\to\AntigravitySetup.exe
 
 <span class="code-comment"># Check for GitHub Releases updates from PowerShell or Task Scheduler</span>
@@ -963,7 +982,7 @@ agy-upgrade backup /storage/emulated/0/Documents/paragrav-backup/latest.tar.gz</
 .\paragrav-desktop.exe --no-core
 .\paragrav-desktop.exe --headless --data-dir D:\ParagravProfiles\work</code></pre>
 
-          <pre class="code-panel" data-code-panel="build-source"><code><span class="code-comment"># Windows 11 Desktop — vet, test &amp; build native Win32/WebView2 GUI binary</span>
+          <pre class="code-panel" id="code-panel-build-source" role="tabpanel" aria-labelledby="code-tab-build-source" data-code-panel="build-source"><code><span class="code-comment"># Windows 11 Desktop — vet, test &amp; build native Win32/WebView2 GUI binary</span>
 (cd desktop &amp;&amp; go vet ./... &amp;&amp; go test ./... &amp;&amp; go build -trimpath -ldflags="-s -w -H=windowsgui" -o paragrav-desktop.exe ./cmd/paragrav-desktop)
 
 <span class="code-comment"># Native Rust workspace (9 crates), Go CLI/BYOK packages, and Android unit tests</span>
@@ -974,7 +993,7 @@ gradle :app:testStandardDebugUnitTest
 <span class="code-comment"># Build Android ARM64 APK (dist/paragrav.apk)</span>
 (cd go &amp;&amp; go run ./cmd/agy-build apk --gradle)</code></pre>
 
-          <pre class="code-panel" data-code-panel="verify-release"><code><span class="code-comment"># 1. Verify file checksums against SHA256SUMS.txt</span>
+          <pre class="code-panel" id="code-panel-verify-release" role="tabpanel" aria-labelledby="code-tab-verify-release" data-code-panel="verify-release"><code><span class="code-comment"># 1. Verify file checksums against SHA256SUMS.txt</span>
 sha256sum -c SHA256SUMS.txt
 
 <span class="code-comment"># 2. Verify official RSA-4096 Android APK signature (v2 + v3)</span>

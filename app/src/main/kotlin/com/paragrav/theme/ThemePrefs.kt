@@ -47,19 +47,7 @@ object ThemePrefs {
         if (value.isEmpty() || value.equals("default", ignoreCase = true) || value.equals("none", ignoreCase = true)) {
             return ""
         }
-        val hex = if (value.startsWith("#")) value.substring(1) else value
-        if (hex.length == 3 && hex.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {
-            val sb = StringBuilder(7).append('#')
-            for (c in hex) {
-                val u = c.uppercaseChar()
-                sb.append(u).append(u)
-            }
-            return sb.toString()
-        }
-        if (hex.length == 6 && hex.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {
-            return "#" + hex.uppercase()
-        }
-        return null
+        return AmbientThemePrefs.normalizeHexOrNull(value)
     }
 
     @JvmStatic
@@ -69,7 +57,7 @@ object ThemePrefs {
         return try {
             val raw = appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 ?.getString(KEY_ACCENT, null)
-            val norm = raw?.takeIf { it.length == 7 && it.startsWith('#') }
+            val norm = AmbientThemePrefs.normalizeHexOrNull(raw)
             cachedAccent = norm
             accentLoaded = true
             norm
@@ -80,7 +68,7 @@ object ThemePrefs {
 
     @JvmStatic
     fun saveAccent(context: Context?, hexOrEmpty: String?): String? {
-        val norm = hexOrEmpty?.takeIf { it.length == 7 && it.startsWith('#') }?.uppercase()
+        val norm = AmbientThemePrefs.normalizeHexOrNull(hexOrEmpty)
         cachedAccent = norm
         accentLoaded = true
         try {

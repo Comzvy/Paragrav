@@ -71,7 +71,7 @@ var tokenGatedMethodMeta = map[string]bridgeMethodMeta{
 	"desktopMinimize":                       {returnKind: "void"},
 	"desktopClose":                          {returnKind: "void"},
 
-	// Bool (19)
+	// Bool
 	"openAgentBrowser":            {returnKind: "bool", unauthResult: false},
 	"openLocalFile":               {returnKind: "bool", unauthResult: false},
 	"setTheme":                    {returnKind: "bool", unauthResult: false},
@@ -83,6 +83,23 @@ var tokenGatedMethodMeta = map[string]bridgeMethodMeta{
 	"resetAiProfileHealth":        {returnKind: "bool", unauthResult: false},
 	"openLocalModelFilePicker":    {returnKind: "bool", unauthResult: false},
 	"cancelLocalLlmDownload":      {returnKind: "bool", unauthResult: false},
+	"openFullScreenAccount":       {returnKind: "bool", unauthResult: false},
+	"beginCommandCodeLogin":       {returnKind: "bool", unauthResult: false},
+	"switchCommandCodeAccount":    {returnKind: "bool", unauthResult: false},
+	"removeCommandCodeAccount":    {returnKind: "bool", unauthResult: false},
+	"syncCommandCodeQuota":        {returnKind: "bool", unauthResult: false},
+	"beginOpenCodeLogin":          {returnKind: "bool", unauthResult: false},
+	"addOpenCodeApiKey":           {returnKind: "bool", unauthResult: false},
+	"importOpenCodeAuthFile":      {returnKind: "bool", unauthResult: false},
+	"switchOpenCodeAccount":       {returnKind: "bool", unauthResult: false},
+	"removeOpenCodeAccount":       {returnKind: "bool", unauthResult: false},
+	"beginXaiOAuthLogin":          {returnKind: "bool", unauthResult: false},
+	"openXaiConsole":              {returnKind: "bool", unauthResult: false},
+	"addXaiApiKey":                {returnKind: "bool", unauthResult: false},
+	"switchXaiAccount":            {returnKind: "bool", unauthResult: false},
+	"removeXaiAccount":            {returnKind: "bool", unauthResult: false},
+	"saveXaiBillingConfig":        {returnKind: "bool", unauthResult: false},
+	"syncXaiQuota":                {returnKind: "bool", unauthResult: false},
 	"checkEngineReady":            {returnKind: "bool", unauthResult: false},
 	"startVoiceRecognition":       {returnKind: "bool", unauthResult: false},
 	"restartCoreForCatalogue":     {returnKind: "bool", unauthResult: false},
@@ -92,17 +109,23 @@ var tokenGatedMethodMeta = map[string]bridgeMethodMeta{
 	"requestNotificationPermission": {returnKind: "bool", unauthResult: false},
 	"showAgentNotification":       {returnKind: "bool", unauthResult: false},
 	"isAppInForeground":           {returnKind: "bool", unauthResult: false},
+	"updateClientStorageItems":    {returnKind: "bool", unauthResult: false},
 	"desktopToggleMaximize":       {returnKind: "bool", unauthResult: false},
 	"desktopToggleFullscreen":     {returnKind: "bool", unauthResult: false},
 	"desktopOpenDevTools":         {returnKind: "bool", unauthResult: false},
 	"desktopRestartCore":          {returnKind: "bool", unauthResult: false},
 	"desktopSetPref":              {returnKind: "bool", unauthResult: false},
 	"desktopShowNotification":     {returnKind: "bool", unauthResult: false},
+	"switchEngine":                {returnKind: "bool", unauthResult: false},
+	"installOpenCodeBinary":       {returnKind: "bool", unauthResult: false},
+	"cancelOpenCodeInstall":       {returnKind: "bool", unauthResult: false},
+	"importOpenCodeBinary":        {returnKind: "bool", unauthResult: false},
+	"syncOpenCodeConfig":          {returnKind: "bool", unauthResult: false},
 
 	// Plain string (1)
 	"readClipboard": {returnKind: "string", unauthResult: ""},
 
-	// JSON string (33)
+	// JSON string
 	"getAiConfig":                    {returnKind: "json", unauthResult: "{}"},
 	"getAiSlotMap":                   {returnKind: "json", unauthResult: "{}"},
 	"fetchAiModels":                  {returnKind: "json", unauthResult: unauthorizedJSON},
@@ -126,6 +149,9 @@ var tokenGatedMethodMeta = map[string]bridgeMethodMeta{
 	"resetGoogleAccountCooldown":     {returnKind: "json", unauthResult: unauthorizedJSON},
 	"saveGoogleAccountSettings":      {returnKind: "json", unauthResult: unauthorizedJSON},
 	"reportGoogleQuotaExhausted":     {returnKind: "json", unauthResult: unauthorizedSwitchJSON},
+	"getCommandCodeAccounts":         {returnKind: "json", unauthResult: unauthorizedJSON},
+	"getOpenCodeAccounts":            {returnKind: "json", unauthResult: unauthorizedJSON},
+	"getXaiAccounts":                 {returnKind: "json", unauthResult: unauthorizedJSON},
 	"transcribeAudio":                {returnKind: "json", unauthResult: unauthorizedJSON},
 	"listInstalledCatalogue":         {returnKind: "json", unauthResult: unauthorizedJSON},
 	"installCatalogueItem":           {returnKind: "json", unauthResult: unauthorizedJSON},
@@ -137,12 +163,14 @@ var tokenGatedMethodMeta = map[string]bridgeMethodMeta{
 	"deleteRemoteDesktop":            {returnKind: "json", unauthResult: unauthorizedJSON},
 	"setRemotePreferences":           {returnKind: "json", unauthResult: unauthorizedJSON},
 	"getRemoteWorkspaceState":        {returnKind: "json", unauthResult: unauthorizedJSON},
+	"getClientStorageItems":          {returnKind: "json", unauthResult: "{}"},
 	"desktopSetZoom":                 {returnKind: "json", unauthResult: unauthorizedJSON},
 	"desktopGetWindowState":          {returnKind: "json", unauthResult: unauthorizedJSON},
 	"desktopGetPrefs":                {returnKind: "json", unauthResult: unauthorizedJSON},
 	"desktopGetRemoteHostState":      {returnKind: "json", unauthResult: unauthorizedJSON},
 	"desktopSetRemoteHostEnabled":    {returnKind: "json", unauthResult: unauthorizedJSON},
 	"desktopRotateRemoteHostToken":   {returnKind: "json", unauthResult: unauthorizedJSON},
+	"getEngineStatus":                {returnKind: "json", unauthResult: unauthorizedJSON},
 }
 
 type bridgeCallPayload struct {
@@ -441,6 +469,12 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	authed := s.hasUISession(r) || config.ConstantTimeEqual(s.bridgeToken(), r.Header.Get("X-Paragrav-Bridge-Token"))
+	webDir := s.opts.WebDir
+	if !authed {
+		webDir = ""
+		lastNotif = nil
+	}
 	resp := HealthResponse{
 		Ready:             true,
 		Mode:              s.effectiveMode(),
@@ -453,7 +487,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		Theme:             s.resolvedTheme(),
 		ThemeMode:         s.hostThemeMode(),
 		SystemTheme:       s.systemTheme(),
-		WebDir:            s.opts.WebDir,
+		WebDir:            webDir,
 		NativeTitlebar:    s.opts.NativeTitlebar,
 		NotificationCount: notifCount,
 		LastNotification:  lastNotif,

@@ -13,7 +13,7 @@ on:
       - 'docs/ARCHITECTURE.md'
       - 'app/src/main/kotlin/com/paragrav/bridge/AndroidBridge.kt'
       - 'app/src/main/kotlin/com/paragrav/remote/RemoteWorkspaceBridge.kt'
-      - '.github/scripts/sync_meta.py'
+      - 'app/src/main/kotlin/com/paragrav/ui/splash/SplashRetryBridge.kt'
       - 'go/internal/syncmeta/**'
       - 'go/cmd/agy-sync-meta/**'
       - '.github/workflows/pages.yml'

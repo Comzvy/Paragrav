@@ -11,7 +11,7 @@ function ensureCatalogueStyles() {
   style.id = CATALOGUE_STYLE_ID;
   style.textContent = [
     '.agy-cat-backdrop {',
-    '  position: fixed; top: 0; right: 0; bottom: 0; left: 0; inset: 0; z-index: 99999;',
+    '  position: fixed; top: 0; right: 0; bottom: 0; left: 0; inset: 0; z-index: var(--agy-z-modal, 99998);',
     '  width: 100%; height: 100%; max-height: 100%; overflow: hidden;',
     '  background: var(--scrim, rgba(0, 0, 0, 0.21));',
     '  display: flex; align-items: center; justify-content: center;',
@@ -179,7 +179,7 @@ function ensureCatalogueStyles() {
     '  display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;',
     '}',
     '.agy-cat-filter-backdrop {',
-    '  position: fixed; top: 0; right: 0; bottom: 0; left: 0; inset: 0; z-index: 100001;',
+    '  position: fixed; top: 0; right: 0; bottom: 0; left: 0; inset: 0; z-index: var(--agy-z-submodal, 100005);',
     '  background: var(--scrim, rgba(0, 0, 0, 0.21));',
     '  display: flex; align-items: flex-end; justify-content: center;',
     '  padding: 0; box-sizing: border-box;',
@@ -421,10 +421,15 @@ function ensureCatalogueStyles() {
     '  text-overflow: ellipsis;',
     '}',
     '@media (pointer: coarse) {',
-    '  .agy-cat-filter-btn { width: 40px; height: 40px; min-width: 40px; min-height: 40px; }',
+    '  .agy-cat-filter-btn { position: relative; width: 40px; height: 40px; min-width: 40px; min-height: 40px; }',
+    '  .agy-cat-filter-btn::after { content: ""; position: absolute; inset: -2px; }',
+    '  .agy-cat-active-filter-clear { position: relative; }',
+    '  .agy-cat-active-filter-clear::after { content: ""; position: absolute; inset: -10px -6px; }',
     '  .agy-cat-filter-option { min-height: 44px; }',
-    '  .agy-cat-tab { min-height: 34px; }',
-    '  .agy-cat-btn { min-height: 36px; }',
+    '  .agy-cat-tab { position: relative; min-height: 34px; }',
+    '  .agy-cat-tab::after { content: ""; position: absolute; inset: -5px 0; }',
+    '  .agy-cat-btn { position: relative; min-height: 36px; }',
+    '  .agy-cat-btn::after { content: ""; position: absolute; inset: -4px 0; }',
     '}'
   ].join('\n');
   (document.head || document.documentElement).appendChild(style);

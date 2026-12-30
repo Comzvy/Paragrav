@@ -1,4 +1,4 @@
-// Package bridge implements Paragrav Desktop's 86-method window.Android bridge
+// Package bridge implements Paragrav Desktop's 132-method window.Android bridge
 // dispatcher, Google OAuth multi-account vault, Remote Desktop preferences store,
 // and thread-safe native-to-JS SSE / ExecuteScript EventHub.
 package bridge
@@ -14,7 +14,7 @@ import (
 	"paragrav-desktop/internal/contracts"
 )
 
-// All 15 canonical native-to-JS callback names expected on window by web/src/**.
+// All 24 canonical native-to-JS callback names expected on window by web/src/**.
 const (
 	CallbackDirectoryPicked              = "__onDirectoryPicked"
 	CallbackSystemThemeChanged           = "__agOnSystemThemeChanged"

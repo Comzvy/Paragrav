@@ -44,7 +44,7 @@ object WebSettingsFactory {
         val desktop = DesktopModePrefs.isDesktopMode(view.context)
         applyDesktopMode(view, desktop)
 
-        // The app document uses its pinned HTTPS loopback origin; file:// access
+        // The app document uses its pinned HTTP loopback origin; file:// access
         // and HTTP mixed content are not needed and expand the bridge attack surface.
         settings.allowFileAccess = false
         // Content access is only needed while a file chooser is in flight; keep it off

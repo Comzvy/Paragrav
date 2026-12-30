@@ -60,7 +60,12 @@ object NativeAiModelsSheet {
         ProviderPreset("custom_anthropic", "Custom Anthropic", "", "anthropic"),
     )
 
-    private val WIRE_PROTOCOLS: List<String> = listOf("openai", "genai", "anthropic", "commandcode")
+    private val WIRE_PROTOCOLS: List<Pair<String, String>> = listOf(
+        "openai" to "OpenAI Compat",
+        "genai" to "Google GenAI",
+        "anthropic" to "Anthropic Messages",
+        "commandcode" to "CommandCode",
+    )
     private val LOCAL_BACKENDS: List<String> = listOf("cpu", "gpu", "vulkan", "npu")
     private val LOCAL_CTX_PRESETS: List<Int> = listOf(4096, 8192, 16384, 32768)
 
@@ -831,16 +836,16 @@ object NativeAiModelsSheet {
             formCard.addView(baseUrlInput)
 
             addFieldLabel("Wire Protocol", topMarginDp = 10)
-            val protoIdx = WIRE_PROTOCOLS.indexOf(draft.wireProtocol).coerceAtLeast(0)
+            val protoIdx = WIRE_PROTOCOLS.indexOfFirst { it.first == draft.wireProtocol }.coerceAtLeast(0)
             formCard.addView(
                 sheet.createTabBar(
-                    listOf("OpenAI Compat", "Google GenAI", "Anthropic Messages"),
+                    WIRE_PROTOCOLS.map { it.second },
                     protoIdx,
                 ) { idx ->
                     draft.name = nameInput.text?.toString()?.trim().orEmpty().ifEmpty { draft.name }
                     draft.apiKeyInput = apiKeyInput.text?.toString()?.trim().orEmpty()
                     draft.baseUrl = baseUrlInput.text?.toString()?.trim().orEmpty()
-                    draft.wireProtocol = WIRE_PROTOCOLS[idx]
+                    draft.wireProtocol = WIRE_PROTOCOLS[idx].first
                     render()
                 },
             )

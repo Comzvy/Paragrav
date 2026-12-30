@@ -124,7 +124,7 @@ object VoiceBridge {
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
             intent.resolveActivity(context.packageManager) != null
         } catch (_: Throwable) {
-            true
+            false
         }
     }
 

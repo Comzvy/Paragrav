@@ -12,6 +12,20 @@ use crate::abi::{KernelSigaction, AT_HWCAP, SIGILL};
 extern "C" {
     pub fn dlsym(handle: *mut c_void, symbol: *const u8) -> *mut c_void;
     pub fn getauxval(type_: usize) -> usize;
+    #[cfg(target_os = "linux")]
+    fn __errno_location() -> *mut i32;
+    #[cfg(target_os = "android")]
+    fn __errno() -> *mut i32;
+}
+
+pub unsafe fn set_errno(code: i32) {
+    #[cfg(target_os = "linux")]
+    let ptr = __errno_location();
+    #[cfg(target_os = "android")]
+    let ptr = __errno();
+    if !ptr.is_null() {
+        *ptr = code;
+    }
 }
 
 pub fn raw_write(fd: i32, buf: *const u8, len: usize) -> isize {

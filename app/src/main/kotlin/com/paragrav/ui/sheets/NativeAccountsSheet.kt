@@ -14,7 +14,6 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.paragrav.oauth.CommandCodeAuthManager
@@ -26,7 +25,12 @@ import com.paragrav.ui.touch.TouchMotionHelper
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
-import java.util.concurrent.Executors
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.max
 
 /**
@@ -207,9 +211,18 @@ object NativeAccountsSheet {
         return accountIds.firstOrNull().orEmpty()
     }
 
-    private val ioExecutor = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "NativeAccountsSheetIO").apply { isDaemon = true }
-    }
+    private val ioWorkerSeq = AtomicInteger(1)
+    private val ioExecutor = ThreadPoolExecutor(
+        2,
+        4,
+        30L,
+        TimeUnit.SECONDS,
+        LinkedBlockingQueue(32),
+        { r ->
+            Thread(r, "NativeAccountsSheetIO-${ioWorkerSeq.getAndIncrement()}").apply { isDaemon = true }
+        },
+        ThreadPoolExecutor.CallerRunsPolicy(),
+    ).apply { allowCoreThreadTimeOut(true) }
 
     @JvmStatic
     fun openFullScreen(host: SheetHostContext): Boolean {
@@ -646,20 +659,18 @@ object NativeAccountsSheet {
             }
             render()
             ioExecutor.execute {
-                var lastErr: String? = null
+                val lastErrRef = AtomicReference<String?>(null)
                 for (id in targetIds) {
-                    var done = false
+                    val latch = CountDownLatch(1)
                     CommandCodeAuthManager.syncQuotaAsync(appCtx, id, force = force) { _, errMsg, _ ->
-                        if (errMsg != null) lastErr = errMsg
-                        done = true
+                        if (errMsg != null) lastErrRef.set(errMsg)
+                        latch.countDown()
                     }
-                    val deadline = System.currentTimeMillis() + 12_000L
-                    while (!done && System.currentTimeMillis() < deadline) {
-                        try {
-                            Thread.sleep(25)
-                        } catch (_: InterruptedException) {
-                            break
-                        }
+                    try {
+                        latch.await(12L, TimeUnit.SECONDS)
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        break
                     }
                 }
                 val ccRaw = try {
@@ -672,7 +683,7 @@ object NativeAccountsSheet {
                     ccQuotaSyncing = false
                     ccState = parsedCc
                     if (statusMsg.isNotEmpty()) {
-                        val err = lastErr
+                        val err = lastErrRef.get()
                         if (err != null && parsedCc.accounts.none { it.quota?.ok == true }) {
                             statusMessage = err
                             statusTone = NativeBottomSheet.BadgeTone.WARNING
@@ -702,20 +713,18 @@ object NativeAccountsSheet {
             }
             render()
             ioExecutor.execute {
-                var lastErr: String? = null
+                val lastErrRef = AtomicReference<String?>(null)
                 for (id in targetIds) {
-                    var done = false
+                    val latch = CountDownLatch(1)
                     com.paragrav.oauth.XaiAuthManager.syncQuotaAsync(appCtx, id, force = force) { _, errMsg, _ ->
-                        if (errMsg != null) lastErr = errMsg
-                        done = true
+                        if (errMsg != null) lastErrRef.set(errMsg)
+                        latch.countDown()
                     }
-                    val deadline = System.currentTimeMillis() + 12_000L
-                    while (!done && System.currentTimeMillis() < deadline) {
-                        try {
-                            Thread.sleep(25)
-                        } catch (_: InterruptedException) {
-                            break
-                        }
+                    try {
+                        latch.await(12L, TimeUnit.SECONDS)
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        break
                     }
                 }
                 val xaiRaw = try {
@@ -728,7 +737,7 @@ object NativeAccountsSheet {
                     xaiQuotaSyncing = false
                     xaiState = parsedXai
                     if (statusMsg.isNotEmpty()) {
-                        val err = lastErr
+                        val err = lastErrRef.get()
                         if (err != null && parsedXai.accounts.none { it.quota?.ok == true }) {
                             statusMessage = err
                             statusTone = NativeBottomSheet.BadgeTone.WARNING
@@ -1660,7 +1669,7 @@ object NativeAccountsSheet {
                     w.remainingPercent < 50 -> p.warning
                     else -> p.success
                 }
-                val bar = sheet.createProgressBar(pct, fillColor = barColor, heightDp = 6)
+                val bar = sheet.createProgressBar(pct, fillColor = barColor, heightDp = 6, label = label)
                 val valTv = TextView(sheet.activity).apply {
                     text = formatQuotaStatusText(w.remainingPercent, w.resetRemainingMs, w.exceeded)
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
@@ -1743,22 +1752,17 @@ object NativeAccountsSheet {
             val keyRow = LinearLayout(sheet.activity).apply {
                 orientation = LinearLayout.VERTICAL
             }
-            val keyInput = EditText(sheet.activity).apply {
-                hint = "OPENCODE_API_KEY (sk-...)"
-                setSingleLine(true)
-                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-                setText(ocInputKey)
-                setTextColor(p.textPrimary)
-                setHintTextColor(p.textMuted)
-            }
-            val labelInput = EditText(sheet.activity).apply {
-                hint = "Optional label (e.g. Work / Personal)"
-                setSingleLine(true)
-                inputType = InputType.TYPE_CLASS_TEXT
-                setText(ocInputLabel)
-                setTextColor(p.textPrimary)
-                setHintTextColor(p.textMuted)
-            }
+            val keyInput = sheet.createTextInput(
+                hint = "OPENCODE_API_KEY (sk-...)",
+                initialValue = ocInputKey,
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD,
+                isPassword = true,
+            )
+            val labelInput = sheet.createTextInput(
+                hint = "Optional label (e.g. Work / Personal)",
+                initialValue = ocInputLabel,
+                inputType = InputType.TYPE_CLASS_TEXT,
+            )
             keyRow.addView(keyInput)
             keyRow.addView(labelInput, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = sheet.dp(6) })
             summaryCard.addView(
@@ -2122,22 +2126,17 @@ object NativeAccountsSheet {
 
             // API Key section
             val keyRow = LinearLayout(sheet.activity).apply { orientation = LinearLayout.VERTICAL }
-            val keyInput = EditText(sheet.activity).apply {
-                hint = "xAI API key (xai-...)"
-                setSingleLine(true)
-                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-                setText(xaiInputKey)
-                setTextColor(p.textPrimary)
-                setHintTextColor(p.textMuted)
-            }
-            val labelInput = EditText(sheet.activity).apply {
-                hint = "Optional label (e.g. Work / Personal)"
-                setSingleLine(true)
-                inputType = InputType.TYPE_CLASS_TEXT
-                setText(xaiInputLabel)
-                setTextColor(p.textPrimary)
-                setHintTextColor(p.textMuted)
-            }
+            val keyInput = sheet.createTextInput(
+                hint = "xAI API key (xai-...)",
+                initialValue = xaiInputKey,
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD,
+                isPassword = true,
+            )
+            val labelInput = sheet.createTextInput(
+                hint = "Optional label (e.g. Work / Personal)",
+                initialValue = xaiInputLabel,
+                inputType = InputType.TYPE_CLASS_TEXT,
+            )
             keyRow.addView(keyInput)
             keyRow.addView(
                 labelInput,
@@ -2239,38 +2238,27 @@ object NativeAccountsSheet {
 
             if (xaiShowOAuthForm) {
                 val oauthBox = LinearLayout(sheet.activity).apply { orientation = LinearLayout.VERTICAL }
-                val clientIdInput = EditText(sheet.activity).apply {
-                    hint = "OAuth Client ID (oauth_client_...)"
-                    setSingleLine(true)
-                    inputType = InputType.TYPE_CLASS_TEXT
-                    setText(xaiClientId)
-                    setTextColor(p.textPrimary)
-                    setHintTextColor(p.textMuted)
-                }
-                val clientSecretInput = EditText(sheet.activity).apply {
-                    hint = "Optional Client Secret (public PKCE clients leave blank)"
-                    setSingleLine(true)
-                    inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-                    setText(xaiClientSecret)
-                    setTextColor(p.textPrimary)
-                    setHintTextColor(p.textMuted)
-                }
-                val scopesInput = EditText(sheet.activity).apply {
-                    hint = "Scopes (default: ${com.paragrav.oauth.XaiAuthManager.DEFAULT_OAUTH_SCOPES})"
-                    setSingleLine(true)
-                    inputType = InputType.TYPE_CLASS_TEXT
-                    setText(xaiScopes)
-                    setTextColor(p.textPrimary)
-                    setHintTextColor(p.textMuted)
-                }
-                val portInput = EditText(sheet.activity).apply {
-                    hint = "Optional callback port (blank/0 = ephemeral; avoid 45257-45272)"
-                    setSingleLine(true)
-                    inputType = InputType.TYPE_CLASS_NUMBER
-                    setText(xaiCallbackPort)
-                    setTextColor(p.textPrimary)
-                    setHintTextColor(p.textMuted)
-                }
+                val clientIdInput = sheet.createTextInput(
+                    hint = "OAuth Client ID (oauth_client_...)",
+                    initialValue = xaiClientId,
+                    inputType = InputType.TYPE_CLASS_TEXT,
+                )
+                val clientSecretInput = sheet.createTextInput(
+                    hint = "Optional Client Secret (public PKCE clients leave blank)",
+                    initialValue = xaiClientSecret,
+                    inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD,
+                    isPassword = true,
+                )
+                val scopesInput = sheet.createTextInput(
+                    hint = "Scopes (default: ${com.paragrav.oauth.XaiAuthManager.DEFAULT_OAUTH_SCOPES})",
+                    initialValue = xaiScopes,
+                    inputType = InputType.TYPE_CLASS_TEXT,
+                )
+                val portInput = sheet.createTextInput(
+                    hint = "Optional callback port (blank/0 = ephemeral; avoid 45257-45272)",
+                    initialValue = xaiCallbackPort,
+                    inputType = InputType.TYPE_CLASS_NUMBER,
+                )
                 oauthBox.addView(clientIdInput)
                 oauthBox.addView(clientSecretInput, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = sheet.dp(6) })
                 oauthBox.addView(scopesInput, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = sheet.dp(6) })
@@ -2605,22 +2593,17 @@ object NativeAccountsSheet {
                 val editorBox = LinearLayout(sheet.activity).apply {
                     orientation = LinearLayout.VERTICAL
                 }
-                val teamInput = EditText(sheet.activity).apply {
-                    hint = "xAI Team ID (from console.x.ai)"
-                    setSingleLine(true)
-                    inputType = InputType.TYPE_CLASS_TEXT
-                    setText(xaiBillingTeamId)
-                    setTextColor(p.textPrimary)
-                    setHintTextColor(p.textMuted)
-                }
-                val keyInput = EditText(sheet.activity).apply {
-                    hint = if (acct.hasManagementKey) "Management API Key (leave blank to keep saved)" else "Management API Key (xai-...)"
-                    setSingleLine(true)
-                    inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-                    setText(xaiBillingKey)
-                    setTextColor(p.textPrimary)
-                    setHintTextColor(p.textMuted)
-                }
+                val teamInput = sheet.createTextInput(
+                    hint = "xAI Team ID (from console.x.ai)",
+                    initialValue = xaiBillingTeamId,
+                    inputType = InputType.TYPE_CLASS_TEXT,
+                )
+                val keyInput = sheet.createTextInput(
+                    hint = if (acct.hasManagementKey) "Management API Key (leave blank to keep saved)" else "Management API Key (xai-...)",
+                    initialValue = xaiBillingKey,
+                    inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD,
+                    isPassword = true,
+                )
                 val hintTv = TextView(sheet.activity).apply {
                     text = "Uses the official xAI Management API (management-api.x.ai) only. Leave both blank and tap Clear to remove."
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
@@ -2652,15 +2635,14 @@ object NativeAccountsSheet {
                     ioExecutor.execute {
                         val (ok, err) = com.paragrav.oauth.XaiAuthManager.saveBillingConfig(appCtx, acct.id, enteredKey, enteredTeam)
                         if (ok && (enteredKey.isNotEmpty() || acct.hasManagementKey)) {
-                            var done = false
-                            com.paragrav.oauth.XaiAuthManager.syncQuotaAsync(appCtx, acct.id, force = true) { _, _, _ -> done = true }
-                            val deadline = System.currentTimeMillis() + 12_000L
-                            while (!done && System.currentTimeMillis() < deadline) {
-                                try {
-                                    Thread.sleep(25)
-                                } catch (_: InterruptedException) {
-                                    break
-                                }
+                            val latch = CountDownLatch(1)
+                            com.paragrav.oauth.XaiAuthManager.syncQuotaAsync(appCtx, acct.id, force = true) { _, _, _ ->
+                                latch.countDown()
+                            }
+                            try {
+                                latch.await(12L, TimeUnit.SECONDS)
+                            } catch (_: InterruptedException) {
+                                Thread.currentThread().interrupt()
                             }
                         }
                         sheet.postOnUi {
@@ -2917,7 +2899,12 @@ object NativeAccountsSheet {
                         pct < 50 -> p.warning
                         else -> p.success
                     }
-                    val bar = sheet.createProgressBar(pct, fillColor = barColor, heightDp = 6)
+                    val bar = sheet.createProgressBar(
+                        pct,
+                        fillColor = barColor,
+                        heightDp = 6,
+                        label = formatQuotaLabel(m.label),
+                    )
                     val valTv = TextView(sheet.activity).apply {
                         text = formatQuotaStatusText(m.remainingPercent, m.resetRemainingMs, m.disabled)
                         setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)

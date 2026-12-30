@@ -115,75 +115,95 @@ func (s *openCodeEngineSwitcher) supervisorOptions(binPath string) opencode.Supe
 }
 
 func (s *openCodeEngineSwitcher) SwitchEngine(engineID string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	ctx := s.ctx
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	target := "antigravity"
 	if strings.EqualFold(strings.TrimSpace(engineID), "opencode") {
 		target = "opencode"
 	}
+
+	s.mu.Lock()
+	ctx := s.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	prevOC := s.ocSup
+	coreSup := s.coreSup
+	ocInstallDir := s.ocInstallDir
+	exeDir := s.exeDir
+	prefs := s.prefs
+	prevEngine := "antigravity"
+	savedBin := ""
+	if prefs != nil {
+		p := prefs.Get()
+		prevEngine = p.ActiveEngineOrDefault()
+		savedBin = p.OpenCodeBinaryPath
+	}
 	if target == "opencode" {
-		if prefs := s.prefs.Get(); prefs.ActiveEngineOrDefault() == "opencode" && s.ocSup != nil && s.ocSup.Port() > 0 {
+		if prevEngine == "opencode" && prevOC != nil && prevOC.Port() > 0 {
+			s.mu.Unlock()
 			return nil
 		}
 		binPath, found := opencode.DiscoverBinary(opencode.DownloaderOptions{
-			InstallDir:  s.ocInstallDir,
-			ExeDir:      s.exeDir,
-			SavedBinary: s.prefs.Get().OpenCodeBinaryPath,
+			InstallDir:  ocInstallDir,
+			ExeDir:      exeDir,
+			SavedBinary: savedBin,
 		})
 		if !found {
+			s.mu.Unlock()
 			return fmt.Errorf("OpenCode binary not installed; download or import opencode.exe first")
 		}
-		prevEngine := "antigravity"
-		if s.prefs != nil {
-			prevEngine = s.prefs.Get().ActiveEngineOrDefault()
-		}
-		// Mutually exclusive: stop Antigravity core before starting OpenCode.
-		if s.coreSup != nil {
-			_ = s.coreSup.Stop()
-		}
 		opts := s.supervisorOptions(binPath)
-		if s.ocSup == nil {
-			s.ocSup = opencode.NewSupervisor(opts)
+		ocSup := prevOC
+		if ocSup == nil {
+			ocSup = opencode.NewSupervisor(opts)
+			s.ocSup = ocSup
 		} else {
-			s.ocSup.SetOptions(opts)
+			ocSup.SetOptions(opts)
 		}
-		if s.onSupervisor != nil {
-			s.onSupervisor(s.ocSup)
+		onSup := s.onSupervisor
+		s.mu.Unlock()
+
+		if onSup != nil {
+			onSup(ocSup)
 		}
-		if err := s.ocSup.Start(ctx); err != nil {
-			if prevEngine != "opencode" && s.coreSup != nil {
-				if startErr := s.coreSup.Start(ctx); startErr != nil {
+		// Mutually exclusive: stop Antigravity core before starting OpenCode (without holding s.mu).
+		if coreSup != nil {
+			_ = coreSup.Stop()
+		}
+		if err := ocSup.Start(ctx); err != nil {
+			if prevEngine != "opencode" && coreSup != nil {
+				if startErr := coreSup.Start(ctx); startErr != nil {
 					s.logf("core restart after OpenCode start failure: %v", startErr)
 				}
 			}
 			return err
 		}
-		if _, err := s.prefs.Update(func(p *config.DesktopPrefs) {
-			p.ActiveEngine = "opencode"
-			p.OpenCodeBinaryPath = binPath
-		}); err != nil {
-			s.logf("prefs update warning: %v", err)
+		if prefs != nil {
+			if _, err := prefs.Update(func(p *config.DesktopPrefs) {
+				p.ActiveEngine = "opencode"
+				p.OpenCodeBinaryPath = binPath
+			}); err != nil {
+				s.logf("prefs update warning: %v", err)
+			}
 		}
 		return nil
 	}
+	s.mu.Unlock()
 
-	// Switch back to Antigravity.
-	if s.ocSup != nil {
-		s.ocSup.Stop()
+	// Switch back to Antigravity without holding s.mu across blocking stop/start calls.
+	if prevOC != nil {
+		prevOC.Stop()
 	}
-	if s.coreSup != nil {
-		if err := s.coreSup.Start(ctx); err != nil {
+	if coreSup != nil {
+		if err := coreSup.Start(ctx); err != nil {
 			return err
 		}
 	}
-	if _, err := s.prefs.Update(func(p *config.DesktopPrefs) {
-		p.ActiveEngine = "antigravity"
-	}); err != nil {
-		s.logf("prefs update warning: %v", err)
+	if prefs != nil {
+		if _, err := prefs.Update(func(p *config.DesktopPrefs) {
+			p.ActiveEngine = "antigravity"
+		}); err != nil {
+			s.logf("prefs update warning: %v", err)
+		}
 	}
 	return nil
 }

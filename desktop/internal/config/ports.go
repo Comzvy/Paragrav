@@ -13,8 +13,11 @@ const (
 	DefaultGatewayPort     = 45260
 	DefaultGatewayDevPort  = 45261
 	DefaultRemoteRelayPort = 45262
+	DefaultRemoteHostPort  = 45263
 	DefaultRemoteRelayAlt  = 45264
+	DefaultRemoteHostAlt1  = 45265
 	DefaultGatewayAlt1     = 45266
+	DefaultRemoteHostAlt2  = 45267
 	DefaultGatewayAlt2     = 45268
 	DefaultDesktopBYOKPort = 45269
 	DefaultCDPPort         = 45270
@@ -119,12 +122,23 @@ func ResolveCorePort(preferred int, exclude map[int]bool) (int, error) {
 	return ResolveAvailablePort(preferred, nil, exclude)
 }
 
-// ResolveWorkbenchPort resolves the loopback HTTP front-door port (default 45259).
+// ResolveWorkbenchPort resolves the loopback HTTP front-door port (default 45259),
+// avoiding the LAN Remote Host ports (45263, 45265, 45267) on fallback.
 func ResolveWorkbenchPort(preferred int, exclude map[int]bool) (int, error) {
 	if preferred <= 0 {
 		preferred = DefaultWorkbenchPort
 	}
-	return ResolveAvailablePort(preferred, []int{45263, 45265}, exclude)
+	mergedExclude := map[int]bool{
+		DefaultRemoteHostPort: true,
+		DefaultRemoteHostAlt1: true,
+		DefaultRemoteHostAlt2: true,
+	}
+	for k, v := range exclude {
+		if v {
+			mergedExclude[k] = true
+		}
+	}
+	return ResolveAvailablePort(preferred, nil, mergedExclude)
 }
 
 // ResolveGatewayPort resolves the System & AI Gateway loopback port (default 45260),

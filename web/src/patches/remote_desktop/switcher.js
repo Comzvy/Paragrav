@@ -340,6 +340,7 @@ function initRemoteBootOverlay() {
     remoteBootTimer = setTimeout(function () {
       remoteBootTimer = null;
       if (!remoteBootResolved && !hasRemoteUiMounted()) {
+        stopRemoteRootMountWatch();
         renderRemoteStatusOverlay('error',
           'Desktop did not respond (it may be offline or disconnected).');
       }
@@ -357,6 +358,7 @@ window.__agRemoteOnTransportReady = function () {
 
 window.__agRemoteOnTransportError = function (msg) {
   if (!isRemoteWorkspace()) return;
+  stopRemoteRootMountWatch();
   if (remoteBootTimer) {
     clearTimeout(remoteBootTimer);
     remoteBootTimer = null;

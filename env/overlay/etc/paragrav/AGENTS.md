@@ -72,7 +72,7 @@ rish -c "getprop ro.build.version.release"
 ## 5. Development & Server Guidelines
 
 - **Loopback Binding:** Local dev servers (Vite, Next.js, Express, FastAPI) MUST bind to `127.0.0.1` or `localhost`.
-- **Reserved Ports:** Do not bind user dev servers to Paragrav's reserved loopback range `45257..45272` (`45257`/`45258` Core, `45259` Desktop Workbench, `45260`/`45261` Gateway, `45262`/`45263` Remote, `45269` BYOK Proxy, `45270`/`45271` CDP, `45272` Local AI).
+- **Reserved Ports:** Do not bind user dev servers to Paragrav's reserved loopback range `45257..45274` (`45257`/`45258` Core, `45259` Desktop Workbench, `45260`/`45261` Gateway, `45262`/`45263` Remote, `45269` BYOK Proxy, `45270`/`45271` CDP, `45272` Local AI, `45273`/`45274` OpenCode).
 - **Safe Dev Ports:** `3000`, `5173`, `8000`, `8080`.
 - **Android Native Compilation:** Target baseline ARMv8.0-A (`-march=armv8-a`, `-C target-feature=-lse`, `GOARM64=v8.0`) with 16 KiB `PT_LOAD` alignment.
 

@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,9 +29,19 @@ func readPIDFile(p Paths) (int, bool) {
 func isAgyDaemonPID(pid int) bool {
 	cmdline, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
 	if err != nil {
-		return true
+		return false
 	}
-	return strings.Contains(string(cmdline), "agy-daemon")
+	if len(cmdline) == 0 {
+		return false
+	}
+	argv0 := cmdline
+	if idx := strings.IndexByte(string(cmdline), 0); idx >= 0 {
+		argv0 = cmdline[:idx]
+	}
+	if len(argv0) == 0 {
+		return false
+	}
+	return filepath.Base(string(argv0)) == "agy-daemon"
 }
 
 func getRunningPID(p Paths) (int, bool) {
@@ -351,7 +362,7 @@ func cmdTaskAdd(p Paths, args []string, stdout, stderr io.Writer) int {
 	case webhookPort != "":
 		port, err := strconv.Atoi(webhookPort)
 		if err != nil || port <= 0 || port > 65535 {
-			port = 45199
+			return failAdd("invalid --webhook-port value: " + webhookPort)
 		}
 		tok := webhookToken
 		if tok == "" {

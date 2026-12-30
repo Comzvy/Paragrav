@@ -212,6 +212,7 @@
     var isAndroid = platform === "android";
     if (previewStage) {
       previewStage.classList.toggle("is-android", isAndroid);
+      previewStage.setAttribute("aria-labelledby", isAndroid ? "preview-platform-android" : "preview-platform-desktop");
     }
     platformButtons.forEach(function (btn) {
       var active = btn.getAttribute("data-preview-platform") === platform;
@@ -225,6 +226,7 @@
     modeButtons.forEach(function (btn) {
       var active = btn.getAttribute("data-preview-mode") === mode;
       btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-selected", active ? "true" : "false");
     });
     sideItems.forEach(function (item) {
       item.classList.toggle(
@@ -355,6 +357,32 @@
     }, 1800);
   }
 
+  function bindTablistArrowNav(tablist) {
+    if (!tablist) return;
+    tablist.addEventListener("keydown", function (ev) {
+      if (!ev || (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight" && ev.key !== "Home" && ev.key !== "End")) return;
+      var tabs = Array.prototype.slice.call(tablist.querySelectorAll('[role="tab"]'));
+      if (tabs.length === 0) return;
+      var idx = tabs.indexOf(document.activeElement);
+      if (idx === -1) return;
+      ev.preventDefault();
+      var nextIdx = idx;
+      if (ev.key === "ArrowRight") nextIdx = (idx + 1) % tabs.length;
+      else if (ev.key === "ArrowLeft") nextIdx = (idx - 1 + tabs.length) % tabs.length;
+      else if (ev.key === "Home") nextIdx = 0;
+      else if (ev.key === "End") nextIdx = tabs.length - 1;
+      var nextTab = tabs[nextIdx];
+      if (nextTab) {
+        nextTab.focus();
+        nextTab.click();
+      }
+    });
+  }
+
+  Array.prototype.slice
+    .call(document.querySelectorAll('[role="tablist"]'))
+    .forEach(bindTablistArrowNav);
+
   var copyCodeBtn = document.getElementById("copy-code-tab");
   if (copyCodeBtn) {
     copyCodeBtn.addEventListener("click", function () {
@@ -362,7 +390,7 @@
       if (!activePanel) return;
       writeClipboard(activePanel.textContent.trim()).then(function () {
         flashCopied(copyCodeBtn, "Copy");
-      });
+      }).catch(function () {});
     });
   }
 
@@ -378,7 +406,7 @@
         if (!target) return;
         writeClipboard(target.textContent.trim()).then(function () {
           flashCopied(btn, orig);
-        });
+        }).catch(function () {});
       });
     });
 

@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"paragrav-desktop/internal/updater"
 )
 
 const (
@@ -104,7 +106,15 @@ func NewDownloader(opts DownloaderOptions) *Downloader {
 	if opts.StallTimeout <= 0 {
 		opts.StallTimeout = defaultStallTimeout
 	}
-	return &Downloader{opts: opts}
+	d := &Downloader{opts: opts}
+	if opts.InstallDir != "" {
+		if raw, err := os.ReadFile(filepath.Join(opts.InstallDir, ".opencode-version")); err == nil {
+			if v := strings.TrimPrefix(strings.TrimSpace(string(raw)), "v"); v != "" {
+				d.status.Version = v
+			}
+		}
+	}
+	return d
 }
 
 // IsAllowedURL enforces HTTPS + strict GitHub host allowlist (or http loopback in tests).
@@ -253,50 +263,7 @@ func isNewerVersion(latest, current string) bool {
 	if c == "" {
 		return true
 	}
-	lp := strings.Split(l, ".")
-	cp := strings.Split(c, ".")
-	lParts := make([]int, len(lp))
-	cParts := make([]int, len(cp))
-	allInts := true
-	for i, s := range lp {
-		var v int
-		if _, err := fmt.Sscanf(s, "%d", &v); err != nil {
-			allInts = false
-			break
-		}
-		lParts[i] = v
-	}
-	if allInts {
-		for i, s := range cp {
-			var v int
-			if _, err := fmt.Sscanf(s, "%d", &v); err != nil {
-				allInts = false
-				break
-			}
-			cParts[i] = v
-		}
-	}
-	if allInts && len(lp) >= 2 && len(cp) >= 2 {
-		n := len(lParts)
-		if len(cParts) > n {
-			n = len(cParts)
-		}
-		for i := 0; i < n; i++ {
-			lv := 0
-			if i < len(lParts) {
-				lv = lParts[i]
-			}
-			cv := 0
-			if i < len(cParts) {
-				cv = cParts[i]
-			}
-			if lv != cv {
-				return lv > cv
-			}
-		}
-		return false
-	}
-	return l != c
+	return updater.IsNewerVersion(l, c)
 }
 
 // CheckUpdateAsync queries GitHub Releases without downloading to check whether an update is available.
@@ -390,6 +357,9 @@ func (d *Downloader) Uninstall() error {
 	if err := os.Remove(binClean); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("Failed to delete %s: %v", filepath.Base(binClean), err)
 	}
+	ptyClean := filepath.Join(filepath.Dir(binClean), "opencode-pty.exe")
+	_ = os.Remove(ptyClean)
+	_ = os.Remove(filepath.Join(dirClean, ".opencode-version"))
 	d.update(func(st *DownloadStatus) {
 		st.State = "idle"
 		st.Percent = 0
@@ -459,6 +429,9 @@ func (d *Downloader) run(ctx context.Context, customURL, expectedSHA string) {
 	if err := d.downloadExtract(ctx, archiveURL, targetDir, version, sha); err != nil {
 		d.fail(err.Error())
 		return
+	}
+	if strings.TrimSpace(version) != "" {
+		_ = os.WriteFile(filepath.Join(targetDir, ".opencode-version"), []byte(strings.TrimPrefix(strings.TrimSpace(version), "v")+"\n"), 0o600)
 	}
 	d.update(func(st *DownloadStatus) {
 		st.State = "installed"
@@ -547,12 +520,12 @@ func (d *Downloader) downloadExtract(ctx context.Context, archiveURL, targetDir,
 	if resp.ContentLength > maxDownloadBytes {
 		return errors.New("archive exceeds 400 MiB limit")
 	}
-	tmpZip := filepath.Join(os.TempDir(), fmt.Sprintf("paragrav-opencode-%d.zip", time.Now().UnixNano()))
-	defer os.Remove(tmpZip)
-	f, err := os.Create(tmpZip)
+	f, err := os.CreateTemp("", "paragrav-opencode-*.zip")
 	if err != nil {
 		return err
 	}
+	tmpZip := f.Name()
+	defer os.Remove(tmpZip)
 	h := sha256.New()
 	var readBytes int64
 	buf := make([]byte, 32*1024)
@@ -752,16 +725,44 @@ func (d *Downloader) ImportLocal(srcPath string) (string, error) {
 	if filepath.Clean(srcPath) == filepath.Clean(dst) {
 		return dst, nil
 	}
-	raw, err := os.ReadFile(srcPath)
+	src, err := os.Open(srcPath)
 	if err != nil {
 		return "", err
 	}
-	if len(raw) < 64 || raw[0] != 'M' || raw[1] != 'Z' {
+	defer src.Close()
+	var hdr [64]byte
+	if _, err := io.ReadFull(src, hdr[:]); err != nil {
 		return "", errors.New("file is not a valid Windows PE executable (missing MZ header)")
 	}
-	if err := os.WriteFile(dst, raw, 0o700); err != nil {
+	if hdr[0] != 'M' || hdr[1] != 'Z' {
+		return "", errors.New("file is not a valid Windows PE executable (missing MZ header)")
+	}
+	if _, err := src.Seek(0, io.SeekStart); err != nil {
 		return "", err
 	}
+	tmpFile, err := os.CreateTemp(targetDir, ".opencode-import-*.tmp")
+	if err != nil {
+		return "", err
+	}
+	tmpPath := tmpFile.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := io.Copy(tmpFile, io.LimitReader(src, maxUncompressedBytes+1)); err != nil {
+		_ = tmpFile.Close()
+		return "", err
+	}
+	if err := tmpFile.Close(); err != nil {
+		return "", err
+	}
+	_ = os.Chmod(tmpPath, 0o700)
+	if err := os.Rename(tmpPath, dst); err != nil {
+		return "", err
+	}
+	cleanup = false
 	d.update(func(s *DownloadStatus) {
 		s.OK = true
 		s.State = "installed"

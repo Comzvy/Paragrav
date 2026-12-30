@@ -337,11 +337,13 @@ type CommandCodeWindowLimit = ib.CommandCodeWindowLimit
 type CommandCodeQuota = ib.CommandCodeQuota
 
 const (
-	CommandCodeAPIBaseURL         = ib.CommandCodeAPIBaseURL
-	CommandCodeStudioURL          = ib.CommandCodeStudioURL
-	CommandCodeCreditsPath        = ib.CommandCodeCreditsPath
-	CommandCodeSubscriptionsPath  = ib.CommandCodeSubscriptionsPath
-	CommandCodeUsageSummaryPath   = ib.CommandCodeUsageSummaryPath
+	CommandCodeAPIBaseURL        = ib.CommandCodeAPIBaseURL
+	CommandCodeStudioURL         = ib.CommandCodeStudioURL
+	CommandCodeCreditsPath       = ib.CommandCodeCreditsPath
+	CommandCodeSubscriptionsPath = ib.CommandCodeSubscriptionsPath
+	CommandCodeUsageSummaryPath  = ib.CommandCodeUsageSummaryPath
+	CommandCodeCLIVersion        = ib.CommandCodeCLIVersion
+	CommandCodeSurfaceVersion    = ib.CommandCodeSurfaceVersion
 )
 
 func ResolveCommandCodeAuthFilePath(homeDir string) string {
@@ -545,6 +547,12 @@ func EnforceWindowsUserOnlyACL(targetPath string, directory bool) bool {
 
 func NewHybridProxyServer(opts ServerOptions) (*HybridProxyServer, error) {
 	return ib.NewHybridProxyServer(opts)
+}
+func NewSSRFGuardedTransport(selfPortFn func() int, disableCompression bool, responseHeaderTimeout time.Duration) *http.Transport {
+	return ib.NewSSRFGuardedTransport(selfPortFn, disableCompression, responseHeaderTimeout)
+}
+func CheckSSRFRedirect(req *http.Request, via []*http.Request, maxRedirects int, selfPort int) error {
+	return ib.CheckSSRFRedirect(req, via, maxRedirects, selfPort)
 }
 func NormalizeLoopbackHost(host string) (string, error) { return ib.NormalizeLoopbackHost(host) }
 func SanitizeURLForDisplay(rawURL string) string        { return ib.SanitizeURLForDisplay(rawURL) }

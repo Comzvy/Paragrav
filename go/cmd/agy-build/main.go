@@ -41,6 +41,8 @@ func run(args []string) int {
 		return cmdSign(args[1:])
 	case "verify":
 		return cmdVerify(args[1:])
+	case "verify-elf":
+		return cmdVerifyELF(args[1:])
 	case "env":
 		return cmdEnv(args[1:])
 	case "web":
@@ -81,6 +83,8 @@ Subcommands:
   verify          Verify APK signature scheme (v1=false, v2=true, v3=true in release mode)
                   Flags: --release|-r, --dev|-d, --min-sdk <n>
                   Args:  <apk_path>
+  verify-elf      Verify ARMv8.0-A / 16 KiB PT_LOAD / RELRO / BIND_NOW / NEEDED ELF hygiene
+                  Flags: --rust <file>, --go <file>, --glibc <file>, --lse-compat <file>, --objdump <bin>
   env             Pack bootstrap/assets/manifest: env [bootstrap|assets|all|manifest]
                   Flags: --no-trim, --check, --zip <p>, --out <p>, --extra-deb <p>,
                          --env-dir <dir>, --assets-dir <dir>, --project-root <dir>
@@ -168,6 +172,60 @@ func cmdAPK(args []string) int {
 		fmt.Fprintf(os.Stderr, "[ERROR] %v\n", err)
 		return 1
 	}
+	return 0
+}
+
+func cmdVerifyELF(args []string) int {
+	type target struct {
+		path string
+		cls  builder.ELFClass
+	}
+	var targets []target
+	objdumpBin := ""
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch arg {
+		case "-h", "--help":
+			fmt.Println("Usage: agy-build verify-elf [--rust <file>]... [--go <file>]... [--glibc <file>]... [--lse-compat <file>]... [--objdump <bin>]")
+			return 0
+		case "--rust", "--go", "--glibc", "--lse-compat", "--objdump":
+			if i+1 >= len(args) || args[i+1] == "" {
+				fmt.Fprintf(os.Stderr, "[ERROR] %s requires a path\n", arg)
+				return 2
+			}
+			i++
+			switch arg {
+			case "--rust":
+				targets = append(targets, target{path: args[i], cls: builder.ELFClassRust})
+			case "--go":
+				targets = append(targets, target{path: args[i], cls: builder.ELFClassGo})
+			case "--glibc":
+				targets = append(targets, target{path: args[i], cls: builder.ELFClassGlibc})
+			case "--lse-compat":
+				targets = append(targets, target{path: args[i], cls: builder.ELFClassLseCompat})
+			case "--objdump":
+				objdumpBin = args[i]
+			}
+		default:
+			fmt.Fprintf(os.Stderr, "[ERROR] Unknown argument: %s\n", arg)
+			return 2
+		}
+	}
+	if len(targets) == 0 {
+		fmt.Fprintln(os.Stderr, "[ERROR] verify-elf requires at least one artifact flag (--rust, --go, --glibc, --lse-compat)")
+		return 2
+	}
+	var allViolations []string
+	for _, t := range targets {
+		allViolations = append(allViolations, builder.VerifyELFArtifact(t.path, t.cls, objdumpBin)...)
+	}
+	if len(allViolations) > 0 {
+		for _, v := range allViolations {
+			fmt.Fprintf(os.Stderr, "[ERROR] %s\n", v)
+		}
+		return 1
+	}
+	fmt.Printf("[OK] Verified ELF hygiene on %d artifact(s).\n", len(targets))
 	return 0
 }
 

@@ -170,7 +170,8 @@ object NativeSheetTheme {
             }
             else -> false
         }
-        return resolve(isDark = dark, ambient = ambient)
+        val customAccent = if (!ambient.enabled) ThemePrefs.loadAccent(context) else null
+        return resolve(isDark = dark, ambient = ambient, customAccentHex = customAccent)
     }
 
     /**
@@ -178,9 +179,41 @@ object NativeSheetTheme {
      * [AmbientThemeConfig].
      */
     @JvmStatic
-    fun resolve(isDark: Boolean, ambient: AmbientThemeConfig?): NativeSheetPalette {
+    fun resolve(isDark: Boolean, ambient: AmbientThemeConfig?): NativeSheetPalette =
+        resolve(isDark = isDark, ambient = ambient, customAccentHex = null)
+
+    /**
+     * Pure-JVM deterministic palette resolver honoring an optional custom accent
+     * hex (`#RRGGBB`) when Ambient Glass is disabled.
+     */
+    @JvmStatic
+    fun resolve(
+        isDark: Boolean,
+        ambient: AmbientThemeConfig?,
+        customAccentHex: String?,
+    ): NativeSheetPalette {
         if (ambient == null || !ambient.enabled) {
-            return if (isDark) DARK_PALETTE else LIGHT_PALETTE
+            val base = if (isDark) DARK_PALETTE else LIGHT_PALETTE
+            val normalizedHex = AmbientThemePrefs.normalizeHexOrNull(customAccentHex)
+                ?: return base
+            val rawAccent = parseHexRgb(normalizedHex, base.accent)
+            val accent = if (isDark && relativeLuminance(rawAccent) < 0.22) {
+                blendArgb(rawAccent, COLOR_WHITE, 0.38f)
+            } else if (!isDark && relativeLuminance(rawAccent) > 0.48) {
+                blendArgb(rawAccent, COLOR_SLATE_INK, 0.35f)
+            } else {
+                rawAccent
+            }
+            val onAccent = contrastingOnColor(accent)
+            return base.copy(
+                accent = accent,
+                onAccent = onAccent,
+                accentSubtleBg = withAlpha(accent, if (isDark) 0x26 else 0x1A),
+                accentBorder = withAlpha(accent, if (isDark) 0x66 else 0x55),
+                chipActiveBg = accent,
+                chipActiveText = onAccent,
+                progressFill = accent,
+            )
         }
         val normalized = AmbientThemePrefs.normalize(ambient)
         val rawAccent = parseHexRgb(normalized.color, DEFAULT_AMBIENT_ACCENT)
@@ -297,38 +330,8 @@ object NativeSheetTheme {
      */
     @JvmStatic
     @JvmOverloads
-    fun parseHexRgb(hex: String?, fallbackArgb: Int = DEFAULT_AMBIENT_ACCENT): Int {
-        val trimmed = hex?.trim().orEmpty()
-        if (trimmed.isEmpty()) return fallbackArgb
-        val s = if (trimmed.startsWith("#")) trimmed.substring(1) else trimmed
-        val rgb = when (s.length) {
-            3 -> {
-                val r = hexNibble(s[0])
-                val g = hexNibble(s[1])
-                val b = hexNibble(s[2])
-                if (r < 0 || g < 0 || b < 0) return fallbackArgb
-                ((r shl 4) or r) shl 16 or (((g shl 4) or g) shl 8) or ((b shl 4) or b)
-            }
-            6 -> {
-                var acc = 0
-                for (i in 0 until 6) {
-                    val n = hexNibble(s[i])
-                    if (n < 0) return fallbackArgb
-                    acc = (acc shl 4) or n
-                }
-                acc
-            }
-            else -> return fallbackArgb
-        }
-        return (0xFF shl 24) or rgb
-    }
-
-    private fun hexNibble(c: Char): Int = when (c) {
-        in '0'..'9' -> c - '0'
-        in 'a'..'f' -> c - 'a' + 10
-        in 'A'..'F' -> c - 'A' + 10
-        else -> -1
-    }
+    fun parseHexRgb(hex: String?, fallbackArgb: Int = DEFAULT_AMBIENT_ACCENT): Int =
+        AmbientThemePrefs.parseHexRgb(hex, fallbackArgb)
 
     /** Replaces the alpha channel of [argb] with [alpha] clamped to `0..255`. */
     @JvmStatic

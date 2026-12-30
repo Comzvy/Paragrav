@@ -15,6 +15,8 @@ var AGY_HM_PANEL_SEL = '[data-testid="model-selector-panel"]';
 var AGY_HM_ORCH_SEL = '[data-testid="model-selector-panel"] [data-testid="model-selector-orchestrator"]';
 var AGY_HM_RECENT_KEY = 'agy_model_recent_v1';
 var AGY_HM_MODES_KEY = 'agy_model_mode_presets_v1';
+var AGY_HM_HYBRID_KEY = 'agy_hybrid_orchestrator_v1';
+var AGY_HM_PERSIST_KEYS = [AGY_HM_MODES_KEY, AGY_HM_RECENT_KEY, AGY_HM_HYBRID_KEY];
 var AGY_HM_MAX_RECENT = 4;
 
 var AGY_HM_MODES = [
@@ -49,6 +51,7 @@ var agyHmState = {
   effortMenuOpen: false,
   draft: {
     initialized: false,
+    dirty: false,
     plannerValue: 0,
     executorValue: 0
   },
@@ -856,11 +859,96 @@ function getHmBridgeState() {
   }
 }
 
-function readHmJsonStorage(key, fallback) {
+function getHmNativeStorageBridge() {
   try {
-    if (typeof localStorage === 'undefined') return fallback;
-    var raw = localStorage.getItem(key);
-    if (!raw) return fallback;
+    if (typeof window === 'undefined' || !window.Android) return null;
+    if (typeof window.Android.getClientStorageItems !== 'function' ||
+        typeof window.Android.updateClientStorageItems !== 'function') {
+      return null;
+    }
+    var token = window.__AG_NATIVE_BRIDGE_TOKEN__ ? String(window.__AG_NATIVE_BRIDGE_TOKEN__) : '';
+    if (!token) return null;
+    return { api: window.Android, token: token };
+  } catch (_) {
+    return null;
+  }
+}
+
+function readHmNativeStorageMap() {
+  var ns = getHmNativeStorageBridge();
+  if (!ns) return null;
+  try {
+    var raw = ns.api.getClientStorageItems(ns.token);
+    if (!raw) return {};
+    var parsed = JSON.parse(raw);
+    return (parsed && typeof parsed === 'object') ? parsed : {};
+  } catch (_) {
+    return null;
+  }
+}
+
+function writeHmNativeStorageItems(delta) {
+  var ns = getHmNativeStorageBridge();
+  if (!ns || !delta || typeof delta !== 'object') return false;
+  try {
+    return Boolean(ns.api.updateClientStorageItems(ns.token, JSON.stringify(delta)));
+  } catch (_) {
+    return false;
+  }
+}
+
+function hydrateHmPersistentStorage() {
+  var nativeMap = readHmNativeStorageMap();
+  if (!nativeMap) return false;
+  var backfill = {};
+  var hasBackfill = false;
+  var restoredHybrid = false;
+  for (var i = 0; i < AGY_HM_PERSIST_KEYS.length; i++) {
+    var key = AGY_HM_PERSIST_KEYS[i];
+    var lsRaw = null;
+    try {
+      if (typeof localStorage !== 'undefined') lsRaw = localStorage.getItem(key);
+    } catch (_) {}
+    var natRaw = (Object.prototype.hasOwnProperty.call(nativeMap, key) && typeof nativeMap[key] === 'string')
+      ? nativeMap[key]
+      : null;
+    if (lsRaw === null && natRaw !== null) {
+      try {
+        if (typeof localStorage !== 'undefined') localStorage.setItem(key, natRaw);
+      } catch (_) {}
+      if (key === AGY_HM_HYBRID_KEY) restoredHybrid = true;
+    } else if (lsRaw !== null && natRaw === null) {
+      backfill[key] = lsRaw;
+      hasBackfill = true;
+    }
+  }
+  if (hasBackfill) {
+    writeHmNativeStorageItems(backfill);
+  }
+  if (restoredHybrid && typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+    try { window.dispatchEvent(new CustomEvent('agy:hybrid-orch-changed')); } catch (_) {}
+  }
+  return restoredHybrid;
+}
+
+function readHmJsonStorage(key, fallback) {
+  var raw = null;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      raw = localStorage.getItem(key);
+    }
+  } catch (_) {}
+  if (raw === null) {
+    var nativeMap = readHmNativeStorageMap();
+    if (nativeMap && Object.prototype.hasOwnProperty.call(nativeMap, key) && typeof nativeMap[key] === 'string') {
+      raw = nativeMap[key];
+      try {
+        if (typeof localStorage !== 'undefined') localStorage.setItem(key, raw);
+      } catch (_) {}
+    }
+  }
+  if (!raw) return fallback;
+  try {
     var parsed = JSON.parse(raw);
     return parsed !== null && parsed !== undefined ? parsed : fallback;
   } catch (_) {
@@ -869,10 +957,20 @@ function readHmJsonStorage(key, fallback) {
 }
 
 function writeHmJsonStorage(key, val) {
+  var raw;
   try {
-    if (typeof localStorage === 'undefined') return;
-    localStorage.setItem(key, JSON.stringify(val));
+    raw = JSON.stringify(val);
+  } catch (_) {
+    return;
+  }
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(key, raw);
+    }
   } catch (_) {}
+  var delta = {};
+  delta[key] = raw;
+  writeHmNativeStorageItems(delta);
 }
 
 function getHmAllModels(oState) {
@@ -1411,13 +1509,18 @@ function syncHmDraftFromState(oState) {
     agyHmState.draft.plannerValue = isHmValidVal(rawP, oState.planners) ? rawP : 0;
     agyHmState.draft.executorValue = isHmValidVal(rawE, oState.executors) ? rawE : 0;
     agyHmState.draft.initialized = true;
+    agyHmState.draft.dirty = false;
     return;
   }
 
-  if (!isHmValidVal(agyHmState.draft.plannerValue, oState.planners)) {
+  if (!agyHmState.draft.dirty && agyHmState.draft.plannerValue === 0 && rawP && isHmValidVal(rawP, oState.planners)) {
+    agyHmState.draft.plannerValue = rawP;
+  } else if (!isHmValidVal(agyHmState.draft.plannerValue, oState.planners)) {
     agyHmState.draft.plannerValue = isHmValidVal(rawP, oState.planners) ? rawP : 0;
   }
-  if (!isHmValidVal(agyHmState.draft.executorValue, oState.executors)) {
+  if (!agyHmState.draft.dirty && agyHmState.draft.executorValue === 0 && rawE && isHmValidVal(rawE, oState.executors)) {
+    agyHmState.draft.executorValue = rawE;
+  } else if (!isHmValidVal(agyHmState.draft.executorValue, oState.executors)) {
     agyHmState.draft.executorValue = isHmValidVal(rawE, oState.executors) ? rawE : 0;
   }
 }
@@ -2295,6 +2398,7 @@ function buildHmSlotCard(doc, roleLabel, roleKey, opt, families) {
       ev.stopPropagation();
       var idx = matchedFam.options.findIndex(function (x) { return x.value === opt.value; });
       var nextOpt = matchedFam.options[(idx + 1) % matchedFam.options.length];
+      agyHmState.draft.dirty = true;
       if (roleKey === 'planner') agyHmState.draft.plannerValue = nextOpt.value;
       else agyHmState.draft.executorValue = nextOpt.value;
       callHmSetModels(agyHmState.draft.plannerValue, agyHmState.draft.executorValue);
@@ -2387,6 +2491,7 @@ function buildHybridShell(doc, panel, families, oState) {
     var prevE = Number(agyHmState.draft.executorValue || 0);
     var nextP = (prevE === 0 || isHmValidVal(prevE, oState.planners)) ? prevE : prevP;
     var nextE = (prevP === 0 || isHmValidVal(prevP, oState.executors)) ? prevP : prevE;
+    agyHmState.draft.dirty = true;
     agyHmState.draft.plannerValue = nextP;
     agyHmState.draft.executorValue = nextE;
     agyHmState.statusMsg = '';
@@ -2426,6 +2531,7 @@ function buildHybridShell(doc, panel, families, oState) {
         syncHmPanel(doc);
         return;
       }
+      agyHmState.draft.dirty = true;
       agyHmState.draft.plannerValue = resolved.pv;
       agyHmState.draft.executorValue = resolved.ev;
       agyHmState.statusMsg = '';
@@ -2578,9 +2684,11 @@ function renderHmPickListContent(doc, container, role, oState, query) {
           if (isModePick) {
             setHmModeOverride(modeId, nextOpt);
           } else if (isPlanner) {
+            agyHmState.draft.dirty = true;
             agyHmState.draft.plannerValue = nextOpt.value;
             callHmSetModels(agyHmState.draft.plannerValue, agyHmState.draft.executorValue);
           } else {
+            agyHmState.draft.dirty = true;
             agyHmState.draft.executorValue = nextOpt.value;
             callHmSetModels(agyHmState.draft.plannerValue, agyHmState.draft.executorValue);
           }
@@ -2610,6 +2718,7 @@ function renderHmPickListContent(doc, container, role, oState, query) {
           setHmModeOverride(modeId, chosen);
           agyHmState.view = 'modes';
         } else {
+          agyHmState.draft.dirty = true;
           if (isPlanner) agyHmState.draft.plannerValue = chosen.value;
           else agyHmState.draft.executorValue = chosen.value;
           callHmSetModels(agyHmState.draft.plannerValue, agyHmState.draft.executorValue);
@@ -2779,6 +2888,7 @@ function syncHmPanel(doc) {
     agyHmState.effortMenuOpen = false;
     agyHmState.statusMsg = '';
     agyHmState.draft.initialized = false;
+    agyHmState.draft.dirty = false;
     resetShellRefs();
   }
 
@@ -2855,6 +2965,7 @@ function installHybridModeSheet(doc) {
   agyHmState.doc = targetDoc;
   targetDoc.documentElement.dataset.agyHmInstalled = '1';
 
+  hydrateHmPersistentStorage();
   ensureAgyHmStyle(targetDoc);
 
   targetDoc.addEventListener('click', function (ev) {

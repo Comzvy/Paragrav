@@ -425,6 +425,8 @@ func TestAll86MethodsRegisteredAndUnauthorizedShapes(t *testing.T) {
 		"cancelAgentNotificationsForConversation": {"void", nil},
 		"isAppInForeground":                       {"bool", false},
 		"saveBlob":                                {"void", nil},
+		"getClientStorageItems":                   {"json", UnauthorizedConfigJSON},
+		"updateClientStorageItems":                {"bool", false},
 		// Windows Desktop Chrome, Zoom, Fullscreen, UI Prefs, Notifications & Remote Host (15 token-gated)
 		"desktopStartDrag":             {"void", nil},
 		"desktopMinimize":              {"void", nil},
@@ -444,10 +446,10 @@ func TestAll86MethodsRegisteredAndUnauthorizedShapes(t *testing.T) {
 	}
 
 	registered := d.RegisteredMethods()
-	if len(registered) != 130 {
-		t.Fatalf("expected exactly 130 registered methods (94 Android + 15 Desktop + 12 OpenCode + 9 xAI/CommandCode), got %d", len(registered))
+	if len(registered) != 132 {
+		t.Fatalf("expected exactly 132 registered methods (96 Android + 15 Desktop + 12 OpenCode + 9 xAI/CommandCode), got %d", len(registered))
 	}
-	if len(expectedNoToken)+len(expectedTokenGated) != 130 {
+	if len(expectedNoToken)+len(expectedTokenGated) != 132 {
 		t.Fatalf("test table mismatch: %d", len(expectedNoToken)+len(expectedTokenGated))
 	}
 

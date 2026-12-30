@@ -335,7 +335,7 @@ fn main() {
     }
 
     eprintln!("[agy-notify] failed to post notification: {} - {}", title, message);
-    process::exit(1);
+    std::process::exit(1);
 }
 
 #[cfg(test)]

@@ -331,6 +331,7 @@ func TestLiveDefaultMirrorsVerify(t *testing.T) {
 		"https://mirrors.tuna.tsinghua.edu.cn/termux/apt/termux-main",
 		"https://packages.termux.dev/apt/termux-main",
 	}
+	verified := 0
 	for _, mirror := range mirrors {
 		t.Run(mirror, func(t *testing.T) {
 			prefix := filepath.Join(t.TempDir(), "usr")
@@ -364,9 +365,45 @@ func TestLiveDefaultMirrorsVerify(t *testing.T) {
 			}
 			var stdout, stderr bytes.Buffer
 			if err := cmdUpdate(cfg, &stdout, &stderr); err != nil {
-				t.Fatalf("live mirror %s failed verification: %v\nstderr=%s", mirror, err, stderr.String())
+				errOut := strings.TrimSpace(stderr.String())
+				if isMirrorUnreachableOnly(errOut, mirror) {
+					t.Skipf("live mirror %s unreachable from this runner: %s", mirror, errOut)
+				}
+				t.Fatalf("live mirror %s failed verification: %v\nstderr=%s", mirror, err, errOut)
 			}
+			verified++
 		})
+	}
+	if verified == 0 {
+		t.Fatalf("no live default mirror could be verified (0/%d reachable)", len(mirrors))
+	}
+}
+
+func isMirrorUnreachableOnly(stderr, mirror string) bool {
+	trimmed := strings.TrimSpace(stderr)
+	return trimmed == "pkg: warn: unreachable signed InRelease/Release: "+mirror ||
+		trimmed == "pkg: warn: unreachable: "+mirror
+}
+
+func TestIsMirrorUnreachableOnly(t *testing.T) {
+	const mirror = "https://mirrors.tuna.tsinghua.edu.cn/termux/apt/termux-main"
+	if !isMirrorUnreachableOnly("pkg: warn: unreachable signed InRelease/Release: "+mirror+"\n", mirror) {
+		t.Fatal("expected unreachable InRelease/Release warning to match")
+	}
+	if !isMirrorUnreachableOnly("pkg: warn: unreachable: "+mirror+"\n", mirror) {
+		t.Fatal("expected unreachable Packages.gz warning to match")
+	}
+	for _, bad := range []string{
+		"",
+		"pkg: warn: " + mirror + ": unsigned repository index rejected",
+		"pkg: warn: " + mirror + ": invalid signature",
+		"pkg: warn: " + mirror + ": rollback rejected",
+		"pkg: warn: unreachable signed InRelease/Release: https://other.example/apt",
+		"pkg: warn: unreachable signed InRelease/Release: " + mirror + "\npkg: warn: invalid signature",
+	} {
+		if isMirrorUnreachableOnly(bad, mirror) {
+			t.Fatalf("unexpected match for %q", bad)
+		}
 	}
 }
 

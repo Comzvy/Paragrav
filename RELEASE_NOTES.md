@@ -4,6 +4,21 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.6-rc.21
+
+Paragrav `v1.1.6-rc.21` (`versionCode 71`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.6-rc.20`, `v1.1.6-rc.19`, `v1.1.5`, and earlier `v1.x` releases.
+
+- **AI Telemetry End-to-End Latency & Truncation Fixes (`b99b5fc`):**
+  - Updated `CloudCodeHybridProxy.kt` and `AiTelemetryStore.kt` to measure end-to-end Google request latency accurately.
+  - Wrapped `Total Tokens` metadata (`In` / `Out` / `Cache`) with color-coded dot chips in `web/src/patches/gemini_ui/telemetry.js` (`.agy-tel-tok-meta`) to prevent text truncation on narrow screens.
+- **Multi-Provider Telemetry Coverage in Observatory (`46c23d1`):**
+  - Extended `AiModelManager.kt`, `AiTelemetryStore.kt`, `GoByokSidecar.kt`, `go/internal/byok/server.go`, and `go/internal/byok/telemetry.go` so BYOK, xAI, CommandCode, OpenCode, and future providers are captured and displayed in the Observatory dashboard.
+  - Added unit tests in `AiTelemetryStoreTest.kt` and `go/internal/byok/telemetry_test.go`.
+- **Remote Workspace Card Corner Radius Fix (`a194659`):**
+  - Excluded `.agy-remote-ws-card` and `.agy-remote-pair-trigger` from the Settings pill-rounding rule in `web/src/patches/gemini_ui/surfaces.js` so remote workspace cards keep their `20px` radius and checkmarks are no longer clipped.
+
+---
+
 ## v1.1.6-rc.20
 
 Paragrav `v1.1.6-rc.20` (`versionCode 70`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.6-rc.19`, `v1.1.6-rc.18`, `v1.1.5`, and earlier `v1.x` releases.

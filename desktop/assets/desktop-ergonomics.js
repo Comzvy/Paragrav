@@ -5521,7 +5521,7 @@
           return global.__agEngineSwitcher.openModal();
         }
       } catch (_) {}
-      global.location.href = '/__paragrav_opencode/';
+      global.location.href = '/';
       return true;
     }
   };

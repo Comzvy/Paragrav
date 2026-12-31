@@ -48,6 +48,355 @@ func (s *Server) openCodeSessionToken() string {
 	return s.ocTokenVal
 }
 
+func (s *Server) isOpenCodeEngineActive() bool {
+	return s.opts.OpenCodeSwitcher != nil && s.opts.OpenCodeSwitcher.ActiveEngine() == "opencode"
+}
+
+var openCodeStaticAssetExts = map[string]bool{
+	"js": true, "mjs": true, "css": true, "png": true, "jpg": true,
+	"jpeg": true, "gif": true, "webp": true, "svg": true, "ico": true,
+	"woff": true, "woff2": true, "ttf": true, "otf": true, "wasm": true,
+	"map": true, "txt": true,
+}
+
+func isOpenCodeStaticAssetPath(pathOnly string) bool {
+	if strings.HasPrefix(pathOnly, "/api/") || pathOnly == "/api" ||
+		strings.HasPrefix(pathOnly, "/__oc_api/") || pathOnly == "/__oc_api" ||
+		strings.HasPrefix(pathOnly, "/__file_raw") ||
+		strings.HasPrefix(pathOnly, "/__paragrav_engine/") {
+		return false
+	}
+	if strings.Contains(pathOnly, "..") || strings.ContainsRune(pathOnly, '\\') {
+		return false
+	}
+	low := strings.ToLower(pathOnly)
+	dot := strings.LastIndexByte(low, '.')
+	slash := strings.LastIndexByte(low, '/')
+	if dot <= slash || dot < 0 {
+		return false
+	}
+	return openCodeStaticAssetExts[low[dot+1:]]
+}
+
+func (s *Server) buildOpenCodeBootMap() map[string]any {
+	defaultWs := s.defaultOpenCodeWorkspace()
+	activeWs := s.activeOpenCodeWorkspace()
+	bridgeTok := s.bridgeToken()
+	hostTheme := s.hostThemeMode()
+	sysTheme := s.systemTheme()
+	resolvedTheme := s.resolvedTheme()
+	return map[string]any{
+		"platform":         "windows",
+		"activeEngine":     "opencode",
+		"useHttpEngineApi": true,
+		"appVersion":       config.AppVersionName,
+		"nativeTitlebar":   s.opts.NativeTitlebar,
+		"bridgeToken":      bridgeTok,
+		"workspaceRoot":    activeWs,
+		"defaultWorkspace": defaultWs,
+		"activeWorkspace":  activeWs,
+		"recentWorkspaces": s.recentOpenCodeWorkspaces(),
+		"hostTheme":        hostTheme,
+		"systemTheme":      sysTheme,
+		"resolvedTheme":    resolvedTheme,
+		"hostLocale":       "en",
+		"capabilities": map[string]any{
+			"mcpSync":      true,
+			"handoff":      true,
+			"skills":       true,
+			"plugins":      true,
+			"nativeSpa":    true,
+			"aiModelsSync": true,
+		},
+		"ambientTheme": s.resolveOpenCodeAmbientTheme(),
+	}
+}
+
+func injectOpenCodeBootIntoHTML(html string, bootJSON []byte, bridgeTok string) string {
+	bridgeTokJSON, _ := json.Marshal(bridgeTok)
+	snippet := "<script>window.__PARAGRAV_OC_BOOT__=" + escapeJSONForInlineScript(string(bootJSON)) +
+		";window.__AG_NATIVE_BRIDGE_TOKEN__=" + escapeJSONForInlineScript(string(bridgeTokJSON)) + ";" +
+		"window.__AG_DESKTOP_PLATFORM__=\"windows\";</script>" +
+		"<script src=\"/__oc_android_boot.js\"></script>"
+	low := strings.ToLower(html)
+	if idx := strings.Index(low, "</head>"); idx >= 0 {
+		return html[:idx] + snippet + html[idx:]
+	}
+	if re := regexp.MustCompile(`(?i)<head\b[^>]*>`); re.MatchString(html) {
+		loc := re.FindStringIndex(html)
+		return html[:loc[1]] + snippet + html[loc[1]:]
+	}
+	return snippet + html
+}
+
+// handleOpenCodeBootScript serves web/opencode/__oc_android_boot.js directly so
+// OpenCode's official built-in v2 web SPA receives identical Paragrav integration
+// on Windows Desktop as on Android.
+func (s *Server) handleOpenCodeBootScript(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if s.webDirCanon == "" {
+		http.Error(w, "Web directory unavailable", http.StatusNotFound)
+		return
+	}
+	base := filepath.Join(s.webDirCanon, "opencode")
+	target := filepath.Clean(filepath.Join(base, "__oc_android_boot.js"))
+	if target != base && !strings.HasPrefix(target, base+string(filepath.Separator)) {
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
+	}
+	raw, err := os.ReadFile(target)
+	if err != nil {
+		http.Error(w, "Not Found", http.StatusNotFound)
+		return
+	}
+	w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if r.Method == http.MethodHead {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	_, _ = w.Write(raw)
+}
+
+func (s *Server) setOpenCodeSessionCookie(w http.ResponseWriter) {
+	tok := s.openCodeSessionToken()
+	if tok == "" {
+		return
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     "paragrav_oc_token",
+		Value:    tok,
+		Path:     "/",
+		HttpOnly: true,
+		SameSite: http.SameSiteStrictMode,
+	})
+}
+
+func (s *Server) stripBootParam(rawQuery string) string {
+	if rawQuery == "" {
+		return ""
+	}
+	q, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return rawQuery
+	}
+	q.Del(uiBootQueryKey)
+	q.Del("oc_token")
+	return q.Encode()
+}
+
+// handleOpenCodeNativeSPA reverse-proxies OpenCode's official built-in v2 web SPA
+// (`opencode.exe serve`) on the same loopback workbench origin — matching Android's
+// OpenCodeEngineProxy.kt 1:1 (HTML boot injection, Basic Auth injection server-side,
+// SSE flushing, static asset passthrough, and WebSocket PTY tunneling).
+func (s *Server) handleOpenCodeNativeSPA(w http.ResponseWriter, r *http.Request) {
+	pathOnly := r.URL.Path
+	isUpgrade := isWebSocketUpgrade(r)
+	isApiOrProtected := strings.HasPrefix(pathOnly, "/api/") ||
+		pathOnly == "/api" ||
+		strings.HasPrefix(pathOnly, "/__oc_api/") ||
+		pathOnly == "/__oc_api" ||
+		strings.HasPrefix(pathOnly, "/__file_raw")
+	isStatic := !isUpgrade && !isApiOrProtected &&
+		(r.Method == http.MethodGet || r.Method == http.MethodHead) &&
+		isOpenCodeStaticAssetPath(pathOnly)
+
+	mintCookies := false
+	if isUpgrade || isApiOrProtected || !isStatic {
+		hasBoot := false
+		if boot := strings.TrimSpace(r.URL.Query().Get(uiBootQueryKey)); boot != "" &&
+			s.uiSecret != "" && config.ConstantTimeEqual(s.uiSecret, boot) {
+			hasBoot = true
+			mintCookies = true
+		}
+		if !hasBoot && !s.hasUISession(r) && !s.isOpenCodeAuthValid(r) {
+			if isApiOrProtected || isUpgrade {
+				writeJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "Unauthorized"})
+			} else {
+				writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "Workbench session required"})
+			}
+			return
+		}
+		if !s.isOpenCodeOriginAllowed(r) {
+			writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "Forbidden origin"})
+			return
+		}
+		if hasBoot {
+			s.setUISessionCookie(w)
+		}
+	}
+
+	oc := s.liveOpenCode()
+	if oc == nil || oc.Port() <= 0 {
+		if isApiOrProtected || isUpgrade {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "OpenCode engine not ready"})
+			return
+		}
+		// Render a lightweight auto-retrying page while opencode.exe finishes starting.
+		s.setOpenCodeSessionCookie(w)
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		s.writeFrameProtection(w)
+		dark := s.resolvedTheme() == "dark"
+		bg := "#fafafa"
+		fg := "#18181b"
+		if dark {
+			bg = "#080808"
+			fg = "#f4f4f5"
+		}
+		_, _ = fmt.Fprintf(w, `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="refresh" content="2"><title>Paragrav — OpenCode</title><style>html,body{margin:0;height:100%%;display:flex;align-items:center;justify-content:center;background:%s;color:%s;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:14px;}</style></head><body><div>Starting OpenCode engine…</div></body></html>`, bg, fg)
+		return
+	}
+
+	if r.ContentLength > maxOpenCodeProxyBodyBytes {
+		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"ok": false, "error": "Payload too large"})
+		return
+	}
+	if r.Body != nil {
+		r.Body = http.MaxBytesReader(w, r.Body, maxOpenCodeProxyBodyBytes)
+	}
+
+	cleanQuery := s.stripBootParam(r.URL.RawQuery)
+	upstreamPath := pathOnly
+	switch {
+	case strings.HasPrefix(pathOnly, "/__oc_api/"):
+		upstreamPath = strings.TrimPrefix(pathOnly, "/__oc_api")
+	case pathOnly == "/__oc_api":
+		upstreamPath = "/"
+	case strings.HasPrefix(pathOnly, "/__file_raw"):
+		upstreamPath = "/file/content"
+	}
+	if upstreamPath == "" {
+		upstreamPath = "/"
+	}
+	if cleanQuery != "" {
+		upstreamPath += "?" + cleanQuery
+	}
+
+	if isUpgrade {
+		s.proxyOpenCodeWebSocket(w, r, upstreamPath)
+		return
+	}
+
+	targetBase := strings.TrimRight(oc.BaseURL(), "/")
+	if targetBase == "" {
+		targetBase = fmt.Sprintf("http://127.0.0.1:%d", oc.Port())
+	}
+	req, err := http.NewRequestWithContext(r.Context(), r.Method, targetBase+upstreamPath, r.Body)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	req.Header.Set("Authorization", oc.AuthHeader())
+	wantHTMLCheck := !isApiOrProtected && !isStatic && (r.Method == http.MethodGet || r.Method == http.MethodHead)
+	for k, vals := range r.Header {
+		lk := strings.ToLower(k)
+		if lk == "host" || lk == "authorization" || lk == "cookie" || lk == "origin" ||
+			lk == "referer" || lk == "x-paragrav-oc-token" || (wantHTMLCheck && lk == "accept-encoding") {
+			continue
+		}
+		for _, v := range vals {
+			req.Header.Add(k, v)
+		}
+	}
+
+	transport := s.ocTransport
+	if transport == nil {
+		transport = &http.Transport{
+			Proxy:                 nil,
+			DisableCompression:    true,
+			ForceAttemptHTTP2:     false,
+			ResponseHeaderTimeout: 0,
+		}
+	}
+	client := &http.Client{Transport: transport}
+	resp, err := client.Do(req)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": "OpenCode upstream unreachable"})
+		return
+	}
+	defer resp.Body.Close()
+
+	ct := strings.ToLower(resp.Header.Get("Content-Type"))
+	isHTML := wantHTMLCheck && strings.Contains(ct, "text/html")
+	isEventStream := strings.Contains(ct, "text/event-stream")
+
+	if isHTML && r.Method == http.MethodGet {
+		const maxHTMLBytes = 16 * 1024 * 1024
+		rawBytes, readErr := io.ReadAll(io.LimitReader(resp.Body, maxHTMLBytes+1))
+		if readErr != nil || len(rawBytes) > maxHTMLBytes {
+			writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": "Failed to read OpenCode HTML"})
+			return
+		}
+		bootJSON, _ := json.Marshal(s.buildOpenCodeBootMap())
+		injected := []byte(injectOpenCodeBootIntoHTML(string(rawBytes), bootJSON, s.bridgeToken()))
+		for k, vals := range resp.Header {
+			lk := strings.ToLower(k)
+			if lk == "connection" || lk == "transfer-encoding" || lk == "content-length" ||
+				lk == "content-encoding" || lk == "content-security-policy" ||
+				lk == "set-cookie" || lk == "cache-control" {
+				continue
+			}
+			for _, v := range vals {
+				w.Header().Add(k, v)
+			}
+		}
+		s.setOpenCodeSessionCookie(w)
+		if mintCookies {
+			s.setUISessionCookie(w)
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		s.writeFrameProtection(w)
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", len(injected)))
+		w.WriteHeader(resp.StatusCode)
+		_, _ = w.Write(injected)
+		return
+	}
+
+	for k, vals := range resp.Header {
+		lk := strings.ToLower(k)
+		if lk == "connection" || lk == "transfer-encoding" || lk == "content-length" {
+			continue
+		}
+		if isEventStream && (lk == "cache-control" || lk == "x-accel-buffering") {
+			continue
+		}
+		for _, v := range vals {
+			w.Header().Add(k, v)
+		}
+	}
+	if isEventStream {
+		w.Header().Set("Cache-Control", "no-cache, no-transform")
+		w.Header().Set("X-Accel-Buffering", "no")
+	} else {
+		w.Header().Set("Cache-Control", "no-store")
+	}
+	w.WriteHeader(resp.StatusCode)
+	if flusher, ok := w.(http.Flusher); ok {
+		flusher.Flush()
+	}
+	buf := make([]byte, 8192)
+	for {
+		n, rerr := resp.Body.Read(buf)
+		if n > 0 {
+			_, _ = w.Write(buf[:n])
+			if flusher, ok := w.(http.Flusher); ok {
+				flusher.Flush()
+			}
+		}
+		if rerr != nil {
+			return
+		}
+	}
+}
+
 func (s *Server) handleOpenCodeStatic(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
@@ -73,9 +422,9 @@ func (s *Server) handleOpenCodeStatic(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Web directory unavailable", http.StatusNotFound)
 		return
 	}
-	if rel == "ai_models_menu.js" {
+	if rel == "ai_models_menu.js" || rel == "engine_switcher.js" {
 		patchesBase := filepath.Join(s.webDirCanon, "generated", "patches")
-		patchedTarget := filepath.Clean(filepath.Join(patchesBase, "ai_models_menu.js"))
+		patchedTarget := filepath.Clean(filepath.Join(patchesBase, rel))
 		if patchedTarget != patchesBase && !strings.HasPrefix(patchedTarget, patchesBase+string(filepath.Separator)) {
 			http.Error(w, "Forbidden", http.StatusForbidden)
 			return
@@ -766,6 +1115,36 @@ func (s *Server) handleOpenCodeEngine(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "activeEngine": s.opts.OpenCodeSwitcher.ActiveEngine()})
+	case "ready":
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	case "theme":
+		var req struct {
+			Mode   string `json:"mode"`
+			Visual string `json:"visual"`
+		}
+		_ = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req)
+		mode := strings.ToLower(strings.TrimSpace(req.Mode))
+		visual := strings.ToLower(strings.TrimSpace(req.Visual))
+		if s.opts.Bridge != nil {
+			tokArg, _ := json.Marshal(s.bridgeToken())
+			if mode == "dark" || mode == "light" || mode == "system" {
+				modeArg, _ := json.Marshal(mode)
+				_ = s.opts.Bridge.Dispatch(r.Context(), "setTheme", []json.RawMessage{tokArg, modeArg}, s.bridgeToken())
+			} else if visual == "dark" || visual == "light" {
+				visArg, _ := json.Marshal(visual)
+				_ = s.opts.Bridge.Dispatch(r.Context(), "onVisualThemeChanged", []json.RawMessage{tokArg, visArg}, s.bridgeToken())
+			}
+		} else if s.opts.Prefs != nil && (mode == "dark" || mode == "light" || mode == "system") {
+			norm := config.NormalizeThemeMode(mode)
+			_, _ = s.opts.Prefs.Update(func(p *config.DesktopPrefs) {
+				p.Theme = norm
+			})
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	case "openEngineSheet":
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "desktopAction": "openEngineSheet"})
+	case "openAiModelsSheet":
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "desktopAction": "openAiModelsSheet"})
 	case "install":
 		var req struct {
 			URL    string `json:"url"`

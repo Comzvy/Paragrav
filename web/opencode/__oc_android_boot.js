@@ -6,6 +6,7 @@
   var boot = (window.__PARAGRAV_OC_BOOT__ && typeof window.__PARAGRAV_OC_BOOT__ === "object")
     ? window.__PARAGRAV_OC_BOOT__
     : {};
+  var isDesktopHost = boot.platform === "windows";
 
   // Seed host system/resolved theme from buildBootJson() and shim matchMedia('(prefers-color-scheme: ...)')
   // so Android WebView on targetSdk 28 follows real OS night mode.
@@ -97,11 +98,15 @@
   };
 
   function enginePost(action, payload) {
+    var headers = { "Content-Type": "application/json" };
+    if (boot.bridgeToken) {
+      headers["X-Paragrav-Bridge-Token"] = String(boot.bridgeToken);
+    }
     return fetch("/__paragrav_engine/" + action, {
       method: "POST",
       credentials: "include",
       cache: "no-store",
-      headers: { "Content-Type": "application/json" },
+      headers: headers,
       body: JSON.stringify(payload || {})
     }).then(function (r) {
       return r.json().catch(function () {
@@ -114,6 +119,68 @@
       });
     }).catch(function (err) {
       return { ok: false, error: (err && err.message) ? String(err.message) : "network_error" };
+    });
+  }
+
+  function loadScriptOnce(src, attrName) {
+    return new Promise(function (resolve, reject) {
+      var existing = document.querySelector("script[" + attrName + '="1"]');
+      if (existing) {
+        if (existing.getAttribute("data-loaded") === "1") {
+          resolve();
+          return;
+        }
+        existing.addEventListener("load", function () { resolve(); }, { once: true });
+        existing.addEventListener("error", function () { reject(new Error("Failed to load " + src)); }, { once: true });
+        return;
+      }
+      var s = document.createElement("script");
+      s.src = src;
+      s.setAttribute(attrName, "1");
+      s.addEventListener("load", function () {
+        s.setAttribute("data-loaded", "1");
+        resolve();
+      }, { once: true });
+      s.addEventListener("error", function () {
+        reject(new Error("Failed to load " + src));
+      }, { once: true });
+      (document.head || document.documentElement).appendChild(s);
+    });
+  }
+
+  function ensureDesktopParagravScripts(kind) {
+    var bridgeReady = (window.Android && typeof window.Android.desktopMinimize === "function")
+      ? Promise.resolve()
+      : loadScriptOnce("/__paragrav_assets/desktop-bridge.js", "data-oc-desktop-bridge");
+    return bridgeReady.then(function () {
+      if (kind === "aiModels") {
+        if (typeof window.__agOpenAiModelsModal === "function") return;
+        return loadScriptOnce("/__paragrav_opencode/ai_models_menu.js", "data-oc-ai-models-script");
+      }
+      if (kind === "engine") {
+        if (window.__agEngineSwitcher && typeof window.__agEngineSwitcher.openModal === "function") return;
+        return loadScriptOnce("/__paragrav_opencode/engine_switcher.js", "data-oc-engine-switcher-script");
+      }
+    });
+  }
+
+  function openDesktopParagravModal(kind) {
+    return ensureDesktopParagravScripts(kind).then(function () {
+      if (kind === "engine") {
+        if (window.__agEngineSwitcher && typeof window.__agEngineSwitcher.openModal === "function") {
+          window.__agEngineSwitcher.openModal();
+          return true;
+        }
+      } else if (kind === "aiModels") {
+        if (typeof window.__agOpenAiModelsModal === "function") {
+          window.__agOpenAiModelsModal();
+          return true;
+        }
+      }
+      return false;
+    }).catch(function (err) {
+      showOcToast(tr("Failed to open panel", "Gagal membuka panel") + (err && err.message ? " (" + err.message + ")" : ""));
+      return false;
     });
   }
 
@@ -273,6 +340,41 @@
         "  text-align: center;",
         "  pointer-events: none;",
         "  box-shadow: 0 6px 20px rgba(0,0,0,0.3);",
+        "}",
+        "#agy-oc-win-controls {",
+        "  position: fixed;",
+        "  top: 0;",
+        "  right: 0;",
+        "  height: 36px;",
+        "  display: flex;",
+        "  align-items: stretch;",
+        "  z-index: 2147483000;",
+        "  -webkit-app-region: no-drag;",
+        "}",
+        "#agy-oc-win-controls .agy-oc-win-btn {",
+        "  width: 44px;",
+        "  border: 0;",
+        "  background: transparent;",
+        "  color: rgba(244,244,245,0.88);",
+        "  display: inline-flex;",
+        "  align-items: center;",
+        "  justify-content: center;",
+        "  cursor: pointer;",
+        "  padding: 0;",
+        "}",
+        "#agy-oc-win-controls .agy-oc-win-btn:hover { background: rgba(255,255,255,0.1); }",
+        "#agy-oc-win-controls .agy-oc-win-btn-close:hover { background: #e81123; color: #ffffff; }",
+        "html[data-color-scheme='light'] #agy-oc-win-controls .agy-oc-win-btn { color: rgba(24,24,27,0.88); }",
+        "html[data-color-scheme='light'] #agy-oc-win-controls .agy-oc-win-btn:hover { background: rgba(0,0,0,0.08); }",
+        "html[data-color-scheme='light'] #agy-oc-win-controls .agy-oc-win-btn-close:hover { background: #e81123; color: #ffffff; }",
+        "#agy-oc-win-drag-strip {",
+        "  position: fixed;",
+        "  top: 0;",
+        "  left: 0;",
+        "  right: 132px;",
+        "  height: 8px;",
+        "  z-index: 2147482999;",
+        "  cursor: default;",
         "}"
       ].join("\n");
       (document.head || document.documentElement).appendChild(style);
@@ -431,7 +533,8 @@
     try {
       var workspaceDir = (typeof boot.activeWorkspace === "string" && boot.activeWorkspace.trim())
         || (typeof boot.defaultWorkspace === "string" && boot.defaultWorkspace.trim())
-        || "/storage/emulated/0/Documents/Paragrav";
+        || (isDesktopHost ? "" : "/storage/emulated/0/Documents/Paragrav");
+      if (!workspaceDir) return;
       var fallbackFrom = (typeof boot.fallbackFromWorkspace === "string" && boot.fallbackFromWorkspace.trim())
         ? boot.fallbackFromWorkspace.trim()
         : "";
@@ -684,14 +787,21 @@
 
   window.__agRefreshOpenCodeAiCard = function () {
     refreshAiModelsCard();
-    try {
-      fetch("/api/location/reload", {
-        method: "POST",
-        credentials: "include",
-        headers: { "Content-Type": "application/json" },
-        body: "{}"
-      }).catch(function () {});
-    } catch (e) {}
+    var reload = function () {
+      try {
+        fetch("/api/location/reload", {
+          method: "POST",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: "{}"
+        }).catch(function () {});
+      } catch (e) {}
+    };
+    if (isDesktopHost) {
+      enginePost("syncConfig", {}).then(reload, reload);
+      return;
+    }
+    reload();
   };
 
   function onHostResume() {
@@ -795,6 +905,12 @@
     manageKeysBtn.addEventListener("click", function (ev) {
       ev.preventDefault();
       ev.stopPropagation();
+      if (isDesktopHost) {
+        openDesktopParagravModal("aiModels").then(function () {
+          refreshAiModelsCard();
+        });
+        return;
+      }
       enginePost("openAiModelsSheet", {}).then(function () {
         refreshAiModelsCard();
       });
@@ -855,7 +971,16 @@
       false,
       function () {
         switchBtn.disabled = true;
-        enginePost("switch", { engine: "antigravity" });
+        enginePost("switch", { engine: "antigravity" }).then(function (res) {
+          if (isDesktopHost) {
+            if (res && res.ok) {
+              window.location.href = "/";
+            } else {
+              switchBtn.disabled = false;
+              showOcToast((res && res.error) || tr("Switch failed", "Gagal berpindah engine"));
+            }
+          }
+        });
       }
     );
     row.appendChild(switchBtn);
@@ -884,6 +1009,10 @@
       "small",
       false,
       function () {
+        if (isDesktopHost) {
+          openDesktopParagravModal("engine");
+          return;
+        }
         enginePost("openEngineSheet", {});
       }
     );
@@ -905,7 +1034,12 @@
     var inp = picker.querySelector("input.directory-picker-input") || picker.querySelector('input[role="combobox"]');
     if (!inp) return false;
     try {
-      var normalized = targetPath === "/" ? "/" : targetPath.replace(/\/+$/, "") + "/";
+      var normalized = targetPath;
+      if (isDesktopHost && /^[a-zA-Z]:[\\/]/.test(targetPath)) {
+        normalized = targetPath.replace(/[\\/]+$/, "") + "\\";
+      } else {
+        normalized = targetPath === "/" ? "/" : targetPath.replace(/\/+$/, "") + "/";
+      }
       var setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value");
       if (setter && setter.set) setter.set.call(inp, normalized);
       else inp.value = normalized;
@@ -935,9 +1069,12 @@
       (submitBtn && submitBtn.parentElement);
     if (!actions || actions.querySelector('[data-oc-android-dir-btn="1"]')) return;
 
-    var extPath = "/storage/emulated/0";
+    var extPath = isDesktopHost
+      ? ((typeof boot.activeWorkspace === "string" && boot.activeWorkspace.trim()) || (typeof boot.defaultWorkspace === "string" && boot.defaultWorkspace.trim()) || "")
+      : "/storage/emulated/0";
+    if (!extPath) return;
     var storageBtn = createNativeButton(
-      tr("Storage", "Penyimpanan"),
+      isDesktopHost ? tr("Workspace", "Workspace") : tr("Storage", "Penyimpanan"),
       "ghost",
       "normal",
       false,
@@ -949,7 +1086,7 @@
     storageBtn.setAttribute("data-oc-android-dir-btn", "1");
     actions.insertBefore(storageBtn, actions.firstChild);
 
-    if (!picker.hasAttribute("data-oc-storage-defaulted")) {
+    if (!isDesktopHost && !picker.hasAttribute("data-oc-storage-defaulted")) {
       picker.setAttribute("data-oc-storage-defaulted", "1");
       setTimeout(function () {
         var curPicker = document.querySelector(".directory-picker");
@@ -1012,6 +1149,14 @@
     if (btn && btn.isConnected) {
       btn.style.opacity = "";
       btn.textContent = tr("Opening…", "Membuka…");
+    }
+
+    if (isDesktopHost) {
+      dismissOpenCodeNativeDialog();
+      openDesktopParagravModal("engine").then(function () {
+        if (btn && btn.isConnected) btn.textContent = baseLabel;
+      });
+      return;
     }
 
     enginePost("openEngineSheet", {}).then(function (res) {
@@ -1293,8 +1438,72 @@
     return false;
   }
 
+  function mountDesktopWindowControls() {
+    if (!isDesktopHost || boot.nativeTitlebar) return;
+    if (window.top !== window.self) return;
+    if (!document.body || document.getElementById("agy-oc-win-controls")) return;
+
+    ensureDesktopParagravScripts().catch(function () {});
+
+    var dragStrip = document.createElement("div");
+    dragStrip.id = "agy-oc-win-drag-strip";
+    dragStrip.setAttribute("aria-hidden", "true");
+    dragStrip.addEventListener("mousedown", function (ev) {
+      if (ev.button !== 0) return;
+      if (ev.detail >= 2) {
+        if (window.Android && typeof window.Android.desktopToggleMaximize === "function") {
+          window.Android.desktopToggleMaximize(String(boot.bridgeToken || ""));
+        }
+        return;
+      }
+      if (typeof window.__agDesktopStartDrag === "function") {
+        window.__agDesktopStartDrag();
+      } else if (window.Android && typeof window.Android.desktopStartDrag === "function") {
+        window.Android.desktopStartDrag(String(boot.bridgeToken || ""));
+      }
+    });
+    document.body.appendChild(dragStrip);
+
+    var bar = document.createElement("div");
+    bar.id = "agy-oc-win-controls";
+    bar.setAttribute("role", "group");
+    bar.setAttribute("aria-label", "Window controls");
+
+    function mkWinBtn(cls, label, svgInner, onClick) {
+      var b = document.createElement("button");
+      b.type = "button";
+      b.className = "agy-oc-win-btn " + cls;
+      b.title = label;
+      b.setAttribute("aria-label", label);
+      b.innerHTML = '<svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.1" aria-hidden="true">' + svgInner + "</svg>";
+      b.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        onClick();
+      });
+      return b;
+    }
+
+    bar.appendChild(mkWinBtn("agy-oc-win-btn-min", "Minimize", '<line x1="0" y1="5" x2="10" y2="5"/>', function () {
+      if (window.Android && typeof window.Android.desktopMinimize === "function") {
+        window.Android.desktopMinimize(String(boot.bridgeToken || ""));
+      }
+    }));
+    bar.appendChild(mkWinBtn("agy-oc-win-btn-max", "Maximize", '<rect x="0.6" y="0.6" width="8.8" height="8.8"/>', function () {
+      if (window.Android && typeof window.Android.desktopToggleMaximize === "function") {
+        window.Android.desktopToggleMaximize(String(boot.bridgeToken || ""));
+      }
+    }));
+    bar.appendChild(mkWinBtn("agy-oc-win-btn-close", "Close", '<line x1="1" y1="1" x2="9" y2="9"/><line x1="9" y1="1" x2="1" y2="9"/>', function () {
+      if (window.Android && typeof window.Android.desktopClose === "function") {
+        window.Android.desktopClose(String(boot.bridgeToken || ""));
+      }
+    }));
+    document.body.appendChild(bar);
+  }
+
   function initOnDomReady() {
     installBidiRtlStyles();
+    mountDesktopWindowControls();
     if (!checkRootReady()) {
       var readyObs = new MutationObserver(function () {
         if (checkRootReady()) readyObs.disconnect();

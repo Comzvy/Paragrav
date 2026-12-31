@@ -198,9 +198,7 @@ func (h *Host) dispatchTrayCommandUI(hwnd uintptr, cmd uintptr) {
 		h.notifyTrayAction(TrayActionToggleMode)
 	case trayCmdOpenDevTools:
 		h.showAndFocusUI(hwnd)
-		if h.chromiumReady.Load() && h.chromium != nil {
-			h.chromium.OpenDevToolsWindow()
-		}
+		h.safeOpenDevToolsUI()
 		h.notifyTrayAction(TrayActionOpenDevTools)
 	case trayCmdRestartCore:
 		h.notifyTrayAction(TrayActionRestartCore)

@@ -947,7 +947,11 @@ func openDesktopLogger(logPath string) (*os.File, *log.Logger) {
 	if len(writers) == 0 {
 		return f, log.New(io.Discard, "[paragrav] ", log.LstdFlags)
 	}
-	return f, log.New(io.MultiWriter(writers...), "[paragrav] ", log.LstdFlags)
+	mw := io.MultiWriter(writers...)
+	// Also route Go's stdlib log (used by win32/nav/webview2 diagnostics) into desktop.log.
+	log.SetOutput(mw)
+	log.SetPrefix("[paragrav] ")
+	return f, log.New(mw, "[paragrav] ", log.LstdFlags)
 }
 
 // hostProxy allows services started before or concurrently with win32.NewHost

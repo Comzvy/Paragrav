@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -65,6 +66,16 @@ func newOpenCodeTestServer(t *testing.T, upstream http.Handler) (*Server, *httpt
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(ocDir, "app.js"), []byte("console.log('oc');"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ocDir, "__oc_android_boot.js"), []byte("window.__OC_ANDROID_BOOTED__=true;"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	patchDir := filepath.Join(webDir, "generated", "patches")
+	if err := os.MkdirAll(patchDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(patchDir, "engine_switcher.js"), []byte("window.__agEngineSwitcher={};"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -636,5 +647,173 @@ func TestEngineDesktopParityEndpoints(t *testing.T) {
 	code, out = doReq(http.MethodGet, "diagnostics", "")
 	if code != http.StatusOK || !strings.Contains(fmt.Sprint(out["logTail"]), "line2-openCode-tail") {
 		t.Fatalf("expected diagnostics logTail, got %d %v", code, out)
+	}
+}
+
+func TestOpenCodeNativeSPAParity(t *testing.T) {
+	var sawPath, sawQuery, sawAuth string
+	srv, ts, _ := newOpenCodeTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sawPath = r.URL.Path
+		sawQuery = r.URL.RawQuery
+		sawAuth = r.Header.Get("Authorization")
+		switch r.URL.Path {
+		case "/", "/new-session":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Header().Set("Content-Security-Policy", "default-src 'self'")
+			_, _ = w.Write([]byte(`<!doctype html><html><head><title>OpenCode</title></head><body><div id="root"></div></body></html>`))
+		case "/assets/app.js":
+			w.Header().Set("Content-Type", "application/javascript")
+			_, _ = w.Write([]byte(`console.log("oc-v2");`))
+		case "/api/info":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"version":"2.7.0"}`))
+		case "/api/event":
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			fl, _ := w.(http.Flusher)
+			_, _ = w.Write([]byte("data: {\"ok\":true}\n\n"))
+			if fl != nil {
+				fl.Flush()
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+
+	// 1. StartURL points to root / (native OpenCode v2 SPA), not legacy /__paragrav_opencode/.
+	if got := srv.StartURL(); !strings.HasSuffix(got, "/") || strings.Contains(got, "__paragrav_opencode") {
+		t.Fatalf("expected StartURL to point to root /, got %q", got)
+	}
+
+	// 2. Unauthenticated root HTML request rejected with 403.
+	unauthResp, err := http.Get(ts.URL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	unauthResp.Body.Close()
+	if unauthResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for unauthenticated /, got %d", unauthResp.StatusCode)
+	}
+
+	// 3. Boot-authenticated root HTML injects Android-parity boot payload + __oc_android_boot.js and strips ?boot=.
+	resp, err := http.Get(srv.WithBootSecret(ts.URL + "/"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for boot /, got %d", resp.StatusCode)
+	}
+	if strings.Contains(sawQuery, "boot=") {
+		t.Fatalf("expected boot param stripped before upstream, got query=%q", sawQuery)
+	}
+	if sawAuth == "" {
+		t.Fatal("expected Basic Authorization header forwarded upstream")
+	}
+	html := string(bodyBytes)
+	for _, want := range []string{
+		"window.__PARAGRAV_OC_BOOT__=",
+		"window.__AG_NATIVE_BRIDGE_TOKEN__=",
+		`window.__AG_DESKTOP_PLATFORM__="windows"`,
+		`<script src="/__oc_android_boot.js"></script>`,
+		`"nativeSpa":true`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Fatalf("native SPA HTML missing %q:\n%s", want, html)
+		}
+	}
+	var ocCookie, uiCookie string
+	for _, c := range resp.Cookies() {
+		if c.Name == "paragrav_oc_token" && c.HttpOnly {
+			ocCookie = c.Value
+		}
+		if c.Name == "paragrav_ui" && c.HttpOnly {
+			uiCookie = c.Value
+		}
+	}
+	if ocCookie == "" || uiCookie == "" {
+		t.Fatalf("expected both paragrav_oc_token and paragrav_ui cookies, got %v", resp.Cookies())
+	}
+
+	// 4. Static assets and /__oc_android_boot.js load cleanly.
+	assetResp, err := http.Get(ts.URL + "/assets/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assetResp.Body.Close()
+	if assetResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for static /assets/app.js, got %d", assetResp.StatusCode)
+	}
+	bootResp, err := http.Get(ts.URL + "/__oc_android_boot.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bootBody, _ := io.ReadAll(bootResp.Body)
+	bootResp.Body.Close()
+	if bootResp.StatusCode != http.StatusOK || !strings.Contains(string(bootBody), "__OC_ANDROID_BOOTED__") {
+		t.Fatalf("expected /__oc_android_boot.js 200 with boot script, got %d", bootResp.StatusCode)
+	}
+	engResp, err := http.Get(ts.URL + "/__paragrav_opencode/engine_switcher.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	engResp.Body.Close()
+	if engResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected /__paragrav_opencode/engine_switcher.js 200, got %d", engResp.StatusCode)
+	}
+
+	// 5. /api/info and /api/event work with session cookie and reject unauthenticated requests.
+	noAuthAPI, _ := http.Get(ts.URL + "/api/info")
+	noAuthAPI.Body.Close()
+	if noAuthAPI.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for unauthenticated /api/info, got %d", noAuthAPI.StatusCode)
+	}
+	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/info", nil)
+	req.AddCookie(&http.Cookie{Name: "paragrav_oc_token", Value: ocCookie})
+	apiResp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	apiBody, _ := io.ReadAll(apiResp.Body)
+	apiResp.Body.Close()
+	if apiResp.StatusCode != http.StatusOK || sawPath != "/api/info" || !strings.Contains(string(apiBody), `"2.7.0"`) {
+		t.Fatalf("expected /api/info 200, got %d path=%q body=%s", apiResp.StatusCode, sawPath, string(apiBody))
+	}
+
+	sseReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/event", nil)
+	sseReq.AddCookie(&http.Cookie{Name: "paragrav_oc_token", Value: ocCookie})
+	sseResp, err := http.DefaultClient.Do(sseReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sseBody, _ := io.ReadAll(sseResp.Body)
+	sseResp.Body.Close()
+	if sseResp.StatusCode != http.StatusOK || !strings.Contains(string(sseBody), `data: {"ok":true}`) {
+		t.Fatalf("expected /api/event SSE 200, got %d body=%s", sseResp.StatusCode, string(sseBody))
+	}
+
+	// 6. Parity engine actions: ready, theme, openEngineSheet, openAiModelsSheet.
+	for _, tc := range []struct {
+		action string
+		body   string
+	}{
+		{"ready", `{}`},
+		{"theme", `{"mode":"dark","visual":"dark"}`},
+		{"openEngineSheet", `{}`},
+		{"openAiModelsSheet", `{}`},
+	} {
+		er, _ := http.NewRequest(http.MethodPost, ts.URL+"/__paragrav_engine/"+tc.action, strings.NewReader(tc.body))
+		er.Header.Set("X-Paragrav-Bridge-Token", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+		er.Header.Set("Content-Type", "application/json")
+		eresp, err := http.DefaultClient.Do(er)
+		if err != nil {
+			t.Fatal(err)
+		}
+		eb, _ := io.ReadAll(eresp.Body)
+		eresp.Body.Close()
+		if eresp.StatusCode != http.StatusOK || !strings.Contains(string(eb), `"ok":true`) {
+			t.Fatalf("expected %s ok, got %d %s", tc.action, eresp.StatusCode, string(eb))
+		}
 	}
 }

@@ -1049,11 +1049,7 @@ function performEngineSwitch(engineId) {
   callEngineDesktopApi('switch', 'POST', { engine: engineId }).then(function (res) {
     if (res && res.ok) {
       closeEngineSwitcherModal();
-      if (engineId === 'opencode') {
-        window.location.href = '/__paragrav_opencode/';
-      } else {
-        window.location.href = '/';
-      }
+      window.location.href = '/';
     } else {
       engineSwitcherState.lastError = (res && res.error) || 'Switch failed.';
       engineSwitcherState.statusTone = 'err';

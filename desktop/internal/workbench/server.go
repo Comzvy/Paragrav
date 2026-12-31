@@ -286,8 +286,8 @@ func (s *Server) BaseURL() string {
 // In real Core mode this is "/?hostTheme=<mode>"; in --no-core / Standalone
 // fallback mode this is "/__paragrav_standalone?hostTheme=<mode>&useWebSocket=false".
 func (s *Server) StartURL() string {
-	if s.opts.OpenCodeSwitcher != nil && s.opts.OpenCodeSwitcher.ActiveEngine() == "opencode" {
-		return s.BaseURL() + "/__paragrav_opencode/"
+	if s.isOpenCodeEngineActive() {
+		return s.BaseURL() + "/"
 	}
 	themeMode := s.hostThemeMode()
 	q := url.Values{}
@@ -503,11 +503,22 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(path, "/__paragrav_opencode"):
 		s.handleOpenCodeStatic(w, r)
 		return
+	case path == "/__oc_android_boot.js":
+		s.handleOpenCodeBootScript(w, r)
+		return
 	case strings.HasPrefix(path, "/__oc_api/"):
 		s.handleOpenCodeAPI(w, r)
 		return
 	case strings.HasPrefix(path, "/__paragrav_engine/"):
 		s.handleOpenCodeEngine(w, r)
+		return
+	}
+
+	// 1b. When OpenCode engine is active, serve OpenCode's official built-in v2
+	// web SPA (HTML, assets, /api/* REST/SSE, /__file_raw, and WebSockets) on the
+	// same loopback origin — matching Android's OpenCodeEngineProxy.kt 1:1.
+	if s.isOpenCodeEngineActive() {
+		s.handleOpenCodeNativeSPA(w, r)
 		return
 	}
 

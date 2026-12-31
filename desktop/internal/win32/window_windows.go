@@ -125,6 +125,7 @@ type Host struct {
 
 	chromium  *edge.Chromium
 	navGuards *navGuards
+	wvPadding edge.Rect
 
 	hIconBig   uintptr
 	hIconSmall uintptr
@@ -525,14 +526,14 @@ func (h *Host) Run() error {
 	}
 
 	h.updateTopResizePaddingUI(hwnd)
-	chromium.Resize()
+	h.safeResizeUI()
 
 	// Kick off initial content (StartURL or instant Android-parity splash HTML)
 	// right before making WebView2 visible so transition from Win32 brush is seamless.
 	if strings.TrimSpace(h.opts.StartURL) != "" {
-		chromium.Navigate(h.opts.StartURL)
+		h.safeNavigateUI(h.opts.StartURL)
 	} else if strings.TrimSpace(h.opts.InitialHTML) != "" {
-		chromium.NavigateToString(h.opts.InitialHTML)
+		h.safeNavigateToStringUI(h.opts.InitialHTML)
 	}
 
 	_ = chromium.Show()
@@ -547,7 +548,7 @@ func (h *Host) Run() error {
 
 	// Flush any scripts queued prior to WebView2 initialization.
 	for _, s := range queuedScripts {
-		chromium.Eval(s)
+		h.safeEvalUI(s)
 	}
 
 	// Start live Windows registry theme watcher.
@@ -615,7 +616,7 @@ func (h *Host) configureWebViewSettingsUI(chromium *edge.Chromium) {
 	}
 
 	if z := h.GetZoomFactor(); z != 1.0 {
-		chromium.PutZoomFactor(z)
+		h.safePutZoomFactorUI(z)
 	}
 }
 
@@ -666,7 +667,121 @@ func (h *Host) safeFocusChromiumUI(hwnd uintptr) {
 	if iconic != 0 || visible == 0 {
 		return
 	}
-	h.chromium.Focus()
+	ctrl := h.chromium.GetController()
+	if ctrl == nil {
+		return
+	}
+	if err := ctrl.MoveFocus(edge.COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC); err != nil {
+		log.Printf("[win32/webview2] MoveFocus warning (ignored): %v", err)
+	}
+}
+
+func (h *Host) withCoreWebView2UI(fn func(wv *edge.ICoreWebView2)) {
+	if !h.chromiumReady.Load() || h.chromium == nil || h.closing.Load() || h.closed.Load() {
+		return
+	}
+	ctrl := h.chromium.GetController()
+	if ctrl == nil {
+		return
+	}
+	wv, err := ctrl.GetCoreWebView2()
+	if err != nil || wv == nil {
+		if err != nil {
+			log.Printf("[win32/webview2] GetCoreWebView2 warning: %v", err)
+		}
+		return
+	}
+	defer wv.Release()
+	fn(wv)
+}
+
+func (h *Host) safeEvalUI(script string) {
+	if strings.TrimSpace(script) == "" {
+		return
+	}
+	h.withCoreWebView2UI(func(wv *edge.ICoreWebView2) {
+		if err := wv.ExecuteScript(script, nil); err != nil && !errors.Is(err, windows.ERROR_IO_PENDING) {
+			log.Printf("[win32/webview2] ExecuteScript warning (ignored): %v", err)
+		}
+	})
+}
+
+func (h *Host) safeNavigateUI(rawURL string) {
+	h.withCoreWebView2UI(func(wv *edge.ICoreWebView2) {
+		if err := wv.Navigate(rawURL); err != nil {
+			log.Printf("[win32/webview2] Navigate(%q) warning: %v", rawURL, err)
+		}
+	})
+}
+
+func (h *Host) safeNavigateToStringUI(html string) {
+	h.withCoreWebView2UI(func(wv *edge.ICoreWebView2) {
+		if err := wv.NavigateToString(html); err != nil {
+			log.Printf("[win32/webview2] NavigateToString warning: %v", err)
+		}
+	})
+}
+
+func (h *Host) safeOpenDevToolsUI() {
+	h.withCoreWebView2UI(func(wv *edge.ICoreWebView2) {
+		if err := wv.OpenDevToolsWindow(); err != nil {
+			log.Printf("[win32/webview2] OpenDevToolsWindow warning: %v", err)
+		}
+	})
+}
+
+func (h *Host) safePutZoomFactorUI(factor float64) {
+	if !h.chromiumReady.Load() || h.chromium == nil || h.closing.Load() || h.closed.Load() {
+		return
+	}
+	ctrl := h.chromium.GetController()
+	if ctrl == nil {
+		return
+	}
+	if err := ctrl.PutZoomFactor(factor); err != nil {
+		log.Printf("[win32/webview2] PutZoomFactor warning (ignored): %v", err)
+	}
+}
+
+func (h *Host) safeResizeUI() {
+	if !h.chromiumReady.Load() || h.chromium == nil || h.closing.Load() || h.closed.Load() {
+		return
+	}
+	hwnd := h.hwnd.Load()
+	if hwnd == 0 {
+		return
+	}
+	ctrl := h.chromium.GetController()
+	if ctrl == nil {
+		return
+	}
+	var rc winRect
+	if r, _, _ := procGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&rc))); r == 0 {
+		return
+	}
+	bounds := edge.Rect{
+		Left:   rc.Left + h.wvPadding.Left,
+		Top:    rc.Top + h.wvPadding.Top,
+		Right:  rc.Right - h.wvPadding.Right,
+		Bottom: rc.Bottom - h.wvPadding.Bottom,
+	}
+	if bounds.Right < bounds.Left {
+		bounds.Right = bounds.Left
+	}
+	if bounds.Bottom < bounds.Top {
+		bounds.Bottom = bounds.Top
+	}
+	if err := ctrl.PutBounds(bounds); err != nil {
+		log.Printf("[win32/webview2] PutBounds warning (ignored): %v", err)
+	}
+}
+
+func (h *Host) safeSetPaddingUI(pad edge.Rect) {
+	if h.wvPadding == pad {
+		return
+	}
+	h.wvPadding = pad
+	h.safeResizeUI()
 }
 
 // HWND returns the native window handle (0 before Run creates the window or after destroy).
@@ -766,9 +881,7 @@ func (h *Host) Navigate(rawURL string) error {
 		return ErrHostClosed
 	}
 	if !h.postUI(func() {
-		if h.chromiumReady.Load() && h.chromium != nil && !h.closing.Load() {
-			h.chromium.Navigate(rawURL)
-		}
+		h.safeNavigateUI(rawURL)
 	}) {
 		return ErrHostClosed
 	}
@@ -882,9 +995,7 @@ func (h *Host) SetZoomFactor(factor float64) float64 {
 	clamped := config.ClampZoomFactor(math.Round(factor*100) / 100)
 	h.zoomBits.Store(math.Float64bits(clamped))
 	_ = h.postUI(func() {
-		if h.chromiumReady.Load() && h.chromium != nil && !h.closing.Load() {
-			h.chromium.PutZoomFactor(clamped)
-		}
+		h.safePutZoomFactorUI(clamped)
 	})
 	h.emitZoomStateChangedDebounced()
 	return clamped
@@ -909,9 +1020,7 @@ func (h *Host) OpenDevTools() error {
 		return ErrHostClosed
 	}
 	if !h.postUI(func() {
-		if h.chromiumReady.Load() && h.chromium != nil && !h.closing.Load() {
-			h.chromium.OpenDevToolsWindow()
-		}
+		h.safeOpenDevToolsUI()
 	}) {
 		return ErrHostClosed
 	}
@@ -1123,7 +1232,11 @@ func (h *Host) setForegroundUI(active bool) {
 	if prev == active {
 		return
 	}
-	h.syncHostForegroundJSUI(active)
+	// Defer ExecuteScript outside synchronous WM_ACTIVATE/WM_SIZE WndProc dispatch
+	// so modal file-dialog transitions never hit RPC_E_CANTCALLOUT_ININPUTSYNCCALL.
+	_ = h.postUI(func() {
+		h.syncHostForegroundJSUI(h.foreground.Load())
+	})
 }
 
 func (h *Host) syncHostForegroundJSUI(active bool) {
@@ -1134,7 +1247,7 @@ func (h *Host) syncHostForegroundJSUI(active bool) {
 	if active {
 		state = "true"
 	}
-	h.chromium.Eval(
+	h.safeEvalUI(
 		"(function(){try{window.__AG_HOST_FOREGROUND__=" + state + ";" +
 			"if(window.__agAgentNotifications&&typeof window.__agAgentNotifications.setHostForeground==='function'){" +
 			"window.__agAgentNotifications.setHostForeground(" + state + ");}}catch(e){}})();",
@@ -1161,9 +1274,7 @@ func (h *Host) EvalJS(script string) error {
 	}
 	h.uiMu.Unlock()
 	if !h.postUI(func() {
-		if h.chromiumReady.Load() && h.chromium != nil && !h.closing.Load() {
-			h.chromium.Eval(script)
-		}
+		h.safeEvalUI(script)
 	}) {
 		return ErrHostClosed
 	}
@@ -1230,7 +1341,7 @@ func (h *Host) handleAcceleratorKeyUI(vk uint, repeat bool) bool {
 	// F12 or Ctrl+Shift+I -> Open WebView2 DevTools.
 	if (vk == vkF12 && !ctrl && !alt) || (ctrl && shift && !alt && vk == vkI) {
 		if !repeat && h.chromium != nil {
-			h.chromium.OpenDevToolsWindow()
+			h.safeOpenDevToolsUI()
 		}
 		return true
 	}
@@ -1388,9 +1499,7 @@ func (h *Host) setFullscreenUI(enable bool) {
 		h.updateTopResizePaddingUI(hwnd)
 	}
 
-	if h.chromiumReady.Load() && h.chromium != nil && !h.closing.Load() {
-		h.chromium.Resize()
-	}
+	h.safeResizeUI()
 	h.emitWindowStateChanged()
 }
 
@@ -1399,12 +1508,12 @@ func (h *Host) updateTopResizePaddingUI(hwnd uintptr) {
 		return
 	}
 	if h.opts.NativeTitlebar || h.fullscreen.Load() || h.IsMaximized() {
-		h.chromium.SetPadding(edge.Rect{})
+		h.safeSetPaddingUI(edge.Rect{})
 		return
 	}
 	dpi := getWindowDPI(hwnd)
 	padTop := int32(scaleForDPI(topResizeStripDIP, dpi))
-	h.chromium.SetPadding(edge.Rect{Top: padTop})
+	h.safeSetPaddingUI(edge.Rect{Top: padTop})
 }
 
 func (h *Host) showAndFocusUI(hwnd uintptr) {
@@ -1427,11 +1536,26 @@ func (h *Host) showAndFocusUI(hwnd uintptr) {
 }
 
 func (h *Host) applyWebViewBackground(dark bool) {
-	if !h.chromiumReady.Load() || h.chromium == nil || h.chromium.GetController() == nil {
+	if !h.chromiumReady.Load() || h.chromium == nil || h.closing.Load() || h.closed.Load() {
 		return
 	}
+	ctrl := h.chromium.GetController()
+	if ctrl == nil {
+		return
+	}
+	ctrl2 := ctrl.GetICoreWebView2Controller2()
+	if ctrl2 == nil {
+		return
+	}
+	defer func() {
+		if obj := (*comObject)(unsafe.Pointer(ctrl2)); obj != nil && obj.vtbl != nil {
+			_, _, _ = obj.vtbl[2].Call(uintptr(unsafe.Pointer(ctrl2)))
+		}
+	}()
 	r, g, b := themeBackgroundRGB(dark)
-	h.chromium.SetBackgroundColour(r, g, b, 255)
+	if err := ctrl2.PutDefaultBackgroundColor(edge.COREWEBVIEW2_COLOR{A: 255, R: r, G: g, B: b}); err != nil {
+		log.Printf("[win32/webview2] PutDefaultBackgroundColor warning (ignored): %v", err)
+	}
 }
 
 func (h *Host) postUI(fn func()) bool {
@@ -1816,9 +1940,7 @@ func (h *Host) handleWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) u
 				h.emitWindowStateChanged()
 			}
 		}
-		if h.chromiumReady.Load() && h.chromium != nil && !h.closing.Load() {
-			h.chromium.Resize()
-		}
+		h.safeResizeUI()
 		return 0
 
 	case wmMove, wmMoving:
@@ -1845,9 +1967,7 @@ func (h *Host) handleWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) u
 			)
 		}
 		h.updateTopResizePaddingUI(hwnd)
-		if h.chromiumReady.Load() && h.chromium != nil && !h.closing.Load() {
-			h.chromium.Resize()
-		}
+		h.safeResizeUI()
 		return 0
 
 	case wmGetMinMaxInfo:
@@ -1874,7 +1994,13 @@ func (h *Host) handleWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) u
 		h.setForegroundUI(active)
 
 	case wmSetFocus:
-		h.safeFocusChromiumUI(hwnd)
+		// Defer MoveFocus outside synchronous WM_SETFOCUS delivery so closing a
+		// modal Windows Open/Save file dialog never fails with RPC_E_CANTCALLOUT_ININPUTSYNCCALL.
+		_ = h.postUI(func() {
+			if !h.dialogActive.Load() {
+				h.safeFocusChromiumUI(hwnd)
+			}
+		})
 
 	case wmClose:
 		// If MinimizeToTray is enabled and this isn't an explicit Quit/Shutdown, hide to tray cleanly.

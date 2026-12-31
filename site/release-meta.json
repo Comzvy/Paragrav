@@ -1,14 +1,16 @@
 {
-  "version": "v1.1.6-rc.17",
-  "version_code": 67,
+  "version": "v1.1.6-rc.18",
+  "version_code": 68,
   "core_version": "v2.43.1",
   "build_id": "2.43.1-4643048328658944",
   "android_bridge_methods": 130,
   "remote_bridge_methods": 19,
   "splash_bridge_methods": 3,
   "highlights": [
-    "Automatic HTTPS Tunnel (Cloudflare Quick Tunnel & Tailscale Serve) on Desktop (a1a1947): Added built-in desktop/internal/tunnel manager with opt-in 1-click Cloudflare Quick Tunnel (auto-downloads official cloudflared on first run, hidden window + kill-on-close job object, zero account required) and read-only Tailscale Serve auto-detection via /__paragrav_remote_tunnel/{status,detect,start,stop}.",
-    "Drawer Header Remote Switcher Icon (f2258e4): Moved the remote switcher pill into the drawer header as a compact icon button (web/src/patches/gemini_ui/dom-hooks.js, drawer.js).",
-    "Desktop File-Picker Crash Fix & OpenCode SPA Parity (9735ac2): Fixed a Windows file-picker crash and aligned the Desktop OpenCode SPA proxy/boot flow with Android."
+    "Windows Desktop Elevated Auto-Update & Restart Flow (04ecfad): Added UAC-elevated atomic swap helper (desktop/internal/updater/apply_windows.go) so installing updates into C:\\Program Files\\Paragrav\\ elevates cleanly, swaps the binary and web/ assets with retry, updates HKLM version keys, and relaunches non-elevated via explorer.exe.",
+    "OpenCode Switch-Back-to-Antigravity Controls (04ecfad): Added an always-visible top-right Antigravity switch pill (#agy-oc-switch-bar) in OpenCode UI next to the window controls and a fallback footer inside the OpenCode Select model dialog when \"Paragrav BYOK\" is absent (web/opencode/__oc_android_boot.js).",
+    "Desktop Installer Cleanup & Authenticode Hook (04ecfad): Updated desktop/installer/paragrav.nsi publisher/PE metadata (Comzvy / Paragrav) and added automatic cleanup for legacy %LOCALAPPDATA%\\Programs\\Paragrav installs and stale HKCU shortcuts without touching user data in %LOCALAPPDATA%\\Paragrav.",
+    "Desktop Corner Radii Parity (04ecfad): Overrode leaked mobile Gemini corner-radius tokens under Windows Desktop mode in desktop/assets/desktop-ergonomics.css to crisp Fluent desktop radii (8px–14px, popovers 10px).",
+    "Remote UI Polish (61c4737): Added loading overlay, fixed card overflow, and removed the redundant top-right pill in remote views."
   ]
 }

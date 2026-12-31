@@ -1,13 +1,13 @@
 {
-  "version": "v1.1.6-rc.19",
-  "version_code": 69,
+  "version": "v1.1.6-rc.20",
+  "version_code": 70,
   "core_version": "v2.43.1",
   "build_id": "2.43.1-4643048328658944",
   "android_bridge_methods": 132,
   "remote_bridge_methods": 19,
   "splash_bridge_methods": 3,
   "highlights": [
-    "Real-Time AI Telemetry & Observatory Dashboard (e3c72bb, 9253952): Added an AI Telemetry pulse button immediately left of the quota gauge icon in the Model bottom sheet header (web/src/patches/gemini_ui/hybrid_mode.js) with a minimal colored status dot (green = operational, blue pulsing = live streaming, amber = degraded/rate-limited, red = error).",
-    "Unified Bento Account Layout & Model Usage Tracker (a20d486): Unified the account management Bento layout and integrated model usage tracker hooks ahead of the telemetry entry point."
+    "AI Telemetry Throughput & TTFT Accuracy Fixes: Fixed TTFT stamping in AiTelemetryStore.kt and go/internal/byok/telemetry.go so timing starts on the first actual SSE data: content/token chunk (candidates[].content.parts, finishReason, choices[].delta.*, or candidatesTokenCount > 0) instead of HTTP response headers.",
+    "AI Telemetry Scroll, Refresh & Fullscreen Filter Fixes: Replaced full-DOM innerHTML = '' wipes every 2.5s in web/src/patches/gemini_ui/telemetry.js with persistent in-place shells, snapshot change signatures, and touch/scroll interaction guards so vertical scrollTop and horizontal filter scrollLeft are preserved without flicker."
   ]
 }

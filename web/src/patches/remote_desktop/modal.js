@@ -783,6 +783,7 @@ function mountRemoteUi(autoStartScanner, opts) {
     deskBtn.type = 'button';
     deskBtn.className = 'agy-remote-btn agy-remote-btn-primary';
     deskBtn.setAttribute('data-testid', 'agy-remote-desktop-byok-open-btn');
+    deskBtn.style.marginLeft = 'auto';
     deskBtn.textContent = 'Manage Desktop Keys';
     deskBtn.addEventListener('click', function () {
       if (typeof window.__agOpenAiModelsModal === 'function') {
@@ -1208,7 +1209,7 @@ function mountRemoteUi(autoStartScanner, opts) {
           devBody.appendChild(sub);
 
           var statusWrap = document.createElement('div');
-          statusWrap.style.marginTop = '2px';
+          statusWrap.className = 'agy-remote-device-status';
           statusWrap.appendChild(buildStatusPill(inst.status));
           devBody.appendChild(statusWrap);
 
@@ -1224,6 +1225,7 @@ function mountRemoteUi(autoStartScanner, opts) {
           } else if (isActive) {
             goBtn.textContent = inDesktop ? 'Active' : 'Switch';
             goBtn.disabled = inDesktop;
+            if (inDesktop) goBtn.className += ' agy-remote-btn-active-state';
           } else {
             goBtn.textContent = 'Connect';
             goBtn.disabled = !!connectingUuid;
@@ -1336,14 +1338,17 @@ function mountRemoteUi(autoStartScanner, opts) {
         var isConnecting = connectingUuid && connectingUuid === itemUuid;
 
         var card = document.createElement('div');
-        card.className = 'agy-remote-card agy-remote-device-card'
+        card.className = 'agy-remote-card agy-remote-saved-card'
           + (isActive ? ' agy-remote-card-active' : '')
           + (isOffline ? ' agy-remote-card-offline' : '');
+
+        var mainRow = document.createElement('div');
+        mainRow.className = 'agy-remote-device-main';
 
         var devIcon = document.createElement('span');
         devIcon.className = 'agy-remote-device-icon' + (!isOffline ? ' agy-remote-device-icon-online' : '');
         devIcon.appendChild(buildRemoteIcon(isDirectSaved ? 'globe' : 'monitor', 20));
-        card.appendChild(devIcon);
+        mainRow.appendChild(devIcon);
 
         var devBody = document.createElement('div');
         devBody.className = 'agy-remote-device-body';
@@ -1376,10 +1381,12 @@ function mountRemoteUi(autoStartScanner, opts) {
 
         if (resolvedStatus !== 'unknown') {
           var statusWrap = document.createElement('div');
-          statusWrap.style.marginTop = '2px';
+          statusWrap.className = 'agy-remote-device-status';
           statusWrap.appendChild(buildStatusPill(resolvedStatus));
           devBody.appendChild(statusWrap);
         }
+
+        mainRow.appendChild(devBody);
 
         var btns = document.createElement('div');
         btns.className = 'agy-remote-device-actions-row';
@@ -1395,6 +1402,7 @@ function mountRemoteUi(autoStartScanner, opts) {
         } else if (isActive) {
           goBtn.textContent = inDesktop ? 'Active' : 'Switch';
           goBtn.disabled = inDesktop;
+          if (inDesktop) goBtn.className += ' agy-remote-btn-active-state';
         } else {
           goBtn.textContent = 'Connect';
           goBtn.disabled = !!connectingUuid;
@@ -1414,7 +1422,7 @@ function mountRemoteUi(autoStartScanner, opts) {
         btns.appendChild(goBtn);
         btns.appendChild(delBtn);
 
-        card.appendChild(devBody);
+        card.appendChild(mainRow);
         card.appendChild(btns);
         savedList.appendChild(card);
       });

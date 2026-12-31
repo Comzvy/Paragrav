@@ -1018,10 +1018,9 @@ assert.strictEqual(st.name, 'Workstation-BYOK');
 assert.strictEqual(win.__agRemoteDesktop.switchToLocal(), true);
 assert.strictEqual(switchedToLocal, true);
 
-// 3. Direct workspace switcher pill mounted in mobile-title-bar
-const pill = win.document.getElementById('agy-direct-ws-pill');
-assert.ok(pill, 'Expected Direct workspace pill mounted in mobile-title-bar');
-assert.ok(pill.textContent.includes('Workstation-BYOK'), 'Pill should show Desktop name, got: ' + pill.textContent);
+// 3. Direct workspace switcher pill must NOT be mounted in mobile-title-bar
+// (workspace switching lives in the drawer header icon button).
+assert.strictEqual(win.document.getElementById('agy-direct-ws-pill'), null, 'Direct workspace pill must not be mounted in mobile-title-bar');
 
 // 4. parseQrPayload covers LAN HTTP, HTTPS tunnel, paragrav:// wrapper, rejections, and Cloud Relay
 const tok = 'abcdef0123456789abcdef0123456789';

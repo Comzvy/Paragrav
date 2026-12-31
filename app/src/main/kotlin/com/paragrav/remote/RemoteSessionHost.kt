@@ -3,18 +3,31 @@ package com.paragrav.remote
 import android.annotation.SuppressLint
 import android.annotation.TargetApi
 import android.content.ComponentCallbacks2
-import android.os.Build
+import android.content.res.ColorStateList
 import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
+import android.util.TypedValue
+import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.webkit.DownloadListener
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.TextView
 import android.widget.Toast
 import com.paragrav.bridge.AndroidBridge
 import com.paragrav.oauth.OAuthManager
@@ -80,6 +93,29 @@ class RemoteSessionHost(
     private var rootLayout: FrameLayout? = null
     private var remoteContainer: FrameLayout? = null
     private var remoteWebView: WebView? = null
+    private var loadingOverlay: FrameLayout? = null
+    private var loadingCard: LinearLayout? = null
+    private var loadingSpinner: ProgressBar? = null
+    private var loadingTitleView: TextView? = null
+    private var loadingSubtitleView: TextView? = null
+    private var loadingRetryButton: TextView? = null
+    private var loadingBackButton: TextView? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var loadingPollRunnable: Runnable? = null
+    private var loadingSlowHintRunnable: Runnable? = null
+    private var loadingTimeoutRunnable: Runnable? = null
+
+    @Volatile
+    private var awaitingInitialRender: Boolean = false
+
+    @Volatile
+    private var loadingOverlayError: Boolean = false
+
+    @Volatile
+    private var lastConnectUrlOrUuid: String? = null
+
+    @Volatile
+    private var lastConnectName: String? = null
 
     @Volatile
     private var activeWorkspace: String = "local" // "local" | "desktop"
@@ -354,6 +390,7 @@ class RemoteSessionHost(
                     return@runOnUiThread
                 }
                 connectedName = fallbackName
+                hideLoadingOverlayImmediate()
                 showDesktopWebView()
                 broadcastWorkspaceState()
                 if (connectedMode != "direct") {
@@ -364,6 +401,16 @@ class RemoteSessionHost(
             }
             return
         }
+
+        lastConnectUrlOrUuid = uuidOrUrl
+        lastConnectName = fallbackName
+        showLoadingOverlay(
+            targetName = fallbackName,
+            subtitle = "Checking connection...",
+            isError = false,
+            revealContainer = true,
+            gen = gen,
+        )
 
         // Pre-flight online check + start loopback relay server on background thread
         try {
@@ -387,6 +434,7 @@ class RemoteSessionHost(
                             true,
                             false,
                             "Direct pairing token not found. Re-scan the Direct / LAN QR code on Desktop.",
+                            gen,
                         )
                         return@submit
                     }
@@ -400,6 +448,7 @@ class RemoteSessionHost(
                             false,
                             true,
                             "Google account sign-in is required for Cloud Relay desktops. To connect without an account (BYOK-only), scan or paste a Direct / LAN Pairing Link from Desktop -> Settings -> Remote.",
+                            gen,
                         )
                         return@submit
                     }
@@ -417,6 +466,7 @@ class RemoteSessionHost(
                             probe.offline,
                             probe.authRequired,
                             probe.error,
+                            gen,
                         )
                         return@submit
                     }
@@ -481,19 +531,27 @@ class RemoteSessionHost(
                         if (wv == null) {
                             wv = createNativeRemoteWebView(port)
                             remoteWebView = wv
-                            container.removeAllViews()
-                            container.addView(wv, ViewParams.full())
+                            replaceRemoteWebViewInContainer(container, wv)
                             TouchMotionHelper.registerEdgeToEdgeWebView(rootLayout, wv)
                         }
                         applyRemoteWebViewSurface(wv)
 
+                        awaitingInitialRender = true
+                        showLoadingOverlay(
+                            targetName = displayName,
+                            subtitle = "Loading remote workspace...",
+                            isError = false,
+                            revealContainer = false,
+                            gen = gen,
+                        )
                         showDesktopWebView()
+                        scheduleSlowTunnelHintAndCap(displayName, gen)
                         val hostTheme = resolveHostThemeParam()
                         val url = "$origin/?boot=${Uri.encode(relayServer.getBootToken())}" +
                             "&hostTheme=$hostTheme&target=${Uri.encode(uuid)}"
                         wv.loadUrl(url)
                         broadcastWorkspaceState()
-                        broadcastConnectResult(true, uuid, displayName, false, false, "")
+                        broadcastConnectResult(true, uuid, displayName, false, false, "", gen)
                         desktopAiConfigClient.preloadForDesktop(uuid)
                         desktopLocalAiClient.preloadForDesktop(uuid)
                     }
@@ -506,11 +564,12 @@ class RemoteSessionHost(
                         true,
                         false,
                         "Failed to connect to Desktop: ${t.message}",
+                        gen,
                     )
                 }
             }
         } catch (_: RejectedExecutionException) {
-            broadcastConnectResult(false, uuid, fallbackName, true, false, "Remote session is closed.")
+            broadcastConnectResult(false, uuid, fallbackName, true, false, "Remote session is closed.", gen)
         }
     }
 
@@ -532,6 +591,7 @@ class RemoteSessionHost(
                 true,
                 false,
                 probe.error,
+                gen,
             )
             return
         }
@@ -592,19 +652,27 @@ class RemoteSessionHost(
             if (wv == null) {
                 wv = createNativeRemoteWebView(port)
                 remoteWebView = wv
-                container.removeAllViews()
-                container.addView(wv, ViewParams.full())
+                replaceRemoteWebViewInContainer(container, wv)
                 TouchMotionHelper.registerEdgeToEdgeWebView(rootLayout, wv)
             }
             applyRemoteWebViewSurface(wv)
 
+            awaitingInitialRender = true
+            showLoadingOverlay(
+                targetName = displayName,
+                subtitle = "Loading remote workspace...",
+                isError = false,
+                revealContainer = false,
+                gen = gen,
+            )
             showDesktopWebView()
+            scheduleSlowTunnelHintAndCap(displayName, gen)
             val hostTheme = resolveHostThemeParam()
             val url = "$origin/?boot=${Uri.encode(relayServer.getBootToken())}" +
                 "&hostTheme=$hostTheme&target=${Uri.encode(directTarget.id)}"
             wv.loadUrl(url)
             broadcastWorkspaceState()
-            broadcastConnectResult(true, directTarget.id, displayName, false, false, "")
+            broadcastConnectResult(true, directTarget.id, displayName, false, false, "", gen)
         }
     }
 
@@ -615,9 +683,22 @@ class RemoteSessionHost(
         offline: Boolean,
         authRequired: Boolean,
         error: String?,
+        gen: Long = connectGeneration.get(),
     ) {
         activity.runOnUiThread {
             if (destroyed || activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+            if (!ok && connectGeneration.get() == gen && !awaitingInitialRender) {
+                hideLoadingOverlayImmediate()
+                if (activeWorkspace != "desktop") {
+                    remoteContainer?.visibility = View.GONE
+                    activity.getWebView()?.let { localWv ->
+                        localWv.visibility = View.VISIBLE
+                        localWv.onResume()
+                    }
+                    activity.onRemoteDesktopVisibilityChanged(false)
+                    activity.applyNativeThemeColorsOnUiThread()
+                }
+            }
             try {
                 val ev = JSONObject()
                 ev.put("ok", ok)
@@ -641,8 +722,14 @@ class RemoteSessionHost(
 
     /** Switches instantly back to the local Android workspace while keeping the Desktop WebView warm. */
     fun switchToLocal() {
+        val hadPendingConnect = awaitingInitialRender || loadingOverlay?.visibility == View.VISIBLE
+        if (hadPendingConnect) {
+            connectGeneration.incrementAndGet()
+            awaitingInitialRender = false
+        }
         activity.runOnUiThread {
             if (destroyed || activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+            hideLoadingOverlayImmediate()
             activeWorkspace = "local"
             remoteContainer?.visibility = View.GONE
             remoteWebView?.onPause()
@@ -659,6 +746,7 @@ class RemoteSessionHost(
     /** Disconnects the active Desktop session, cancels streams, frees WebView RAM, and returns to Android. */
     fun disconnectDesktop() {
         connectGeneration.incrementAndGet()
+        awaitingInitialRender = false
         desktopAiConfigClient.clearSession()
         desktopLocalAiClient.clearSession()
         desktopAmbientTheme = null
@@ -667,6 +755,7 @@ class RemoteSessionHost(
         relayServer.cancelAllActiveStreams()
         activity.runOnUiThread {
             if (destroyed || activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+            hideLoadingOverlayImmediate()
             connectedUuid = ""
             connectedName = ""
             connectedMode = ""
@@ -780,6 +869,7 @@ class RemoteSessionHost(
         remoteContainer?.setBackgroundColor(
             if (effectiveAmbient.enabled) effectiveAmbient.surfaceColor() else theme.getBackgroundColor(),
         )
+        applyLoadingOverlayTheme()
         applyRemoteActivitySurface(effectiveAmbient)
         val wv = remoteWebView
         if (wv != null) {
@@ -834,6 +924,7 @@ class RemoteSessionHost(
                 if (cfg.enabled) cfg.surfaceColor()
                 else (themeManager?.getBackgroundColor() ?: ThemeColors.COLOR_DARK),
             )
+            applyLoadingOverlayTheme()
             applyRemoteActivitySurface(cfg)
             val wv = remoteWebView ?: return@runOnUiThread
             if (cfg.enabled) {
@@ -854,6 +945,8 @@ class RemoteSessionHost(
     fun destroy() {
         destroyed = true
         connectGeneration.incrementAndGet()
+        awaitingInitialRender = false
+        cancelLoadingOverlayTimers()
         desktopAmbientTheme = null
         relayServer.clearDesktopAmbientTheme()
         desktopLocalAiClient.destroy()
@@ -861,6 +954,13 @@ class RemoteSessionHost(
         relayServer.stop()
         bgExecutor.shutdownNow()
         destroyRemoteWebViewOnly()
+        loadingOverlay = null
+        loadingCard = null
+        loadingSpinner = null
+        loadingTitleView = null
+        loadingSubtitleView = null
+        loadingRetryButton = null
+        loadingBackButton = null
         remoteContainer = null
         rootLayout = null
     }
@@ -1035,10 +1135,327 @@ class RemoteSessionHost(
         remoteContainer?.let { container ->
             container.visibility = View.VISIBLE
             container.bringToFront()
+            loadingOverlay?.takeIf { it.visibility == View.VISIBLE }?.bringToFront()
         }
         applyRemoteActivitySurface(effectiveAmbientTheme())
         remoteWebView?.onResume()
         activity.onRemoteDesktopVisibilityChanged(true)
+    }
+
+    private fun replaceRemoteWebViewInContainer(container: FrameLayout, wv: WebView) {
+        val overlay = loadingOverlay
+        container.removeAllViews()
+        container.addView(wv, ViewParams.full())
+        if (overlay != null) {
+            (overlay.parent as? ViewGroup)?.removeView(overlay)
+            container.addView(overlay, ViewParams.full())
+            if (overlay.visibility == View.VISIBLE) {
+                overlay.bringToFront()
+            }
+        }
+    }
+
+    private fun dpPx(dp: Int): Int {
+        val density = activity.resources.displayMetrics.density
+        return Math.round(dp * density)
+    }
+
+    private fun ensureLoadingOverlay(): FrameLayout? {
+        loadingOverlay?.let { return it }
+        val container = remoteContainer ?: return null
+        val overlay = FrameLayout(activity).apply {
+            isClickable = true
+            isFocusable = true
+            visibility = View.GONE
+            alpha = 0f
+        }
+        val card = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dpPx(24), dpPx(24), dpPx(24), dpPx(20))
+        }
+        val spinner = ProgressBar(activity, null, android.R.attr.progressBarStyle).apply {
+            isIndeterminate = true
+        }
+        val titleView = TextView(activity).apply {
+            gravity = Gravity.CENTER
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f)
+            typeface = Typeface.DEFAULT_BOLD
+            maxLines = 2
+        }
+        val subtitleView = TextView(activity).apply {
+            gravity = Gravity.CENTER
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setLineSpacing(0f, 1.25f)
+        }
+        val btnRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        val retryBtn = TextView(activity).apply {
+            text = "Retry"
+            gravity = Gravity.CENTER
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dpPx(18), dpPx(9), dpPx(18), dpPx(9))
+            minHeight = dpPx(38)
+            visibility = View.GONE
+            setOnClickListener {
+                val target = lastConnectUrlOrUuid
+                if (!target.isNullOrBlank()) {
+                    connectDesktop(target, lastConnectName)
+                }
+            }
+        }
+        val backBtn = TextView(activity).apply {
+            text = "Back to Android"
+            gravity = Gravity.CENTER
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dpPx(18), dpPx(9), dpPx(18), dpPx(9))
+            minHeight = dpPx(38)
+            setOnClickListener {
+                switchToLocal()
+            }
+        }
+        btnRow.addView(
+            retryBtn,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { marginEnd = dpPx(8) },
+        )
+        btnRow.addView(
+            backBtn,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ),
+        )
+
+        card.addView(
+            spinner,
+            LinearLayout.LayoutParams(dpPx(32), dpPx(32)),
+        )
+        card.addView(
+            titleView,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dpPx(14) },
+        )
+        card.addView(
+            subtitleView,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dpPx(6) },
+        )
+        card.addView(
+            btnRow,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dpPx(16) },
+        )
+
+        val maxCardWidth = Math.min(dpPx(340), activity.resources.displayMetrics.widthPixels - dpPx(36))
+        overlay.addView(
+            card,
+            FrameLayout.LayoutParams(
+                maxCardWidth,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER,
+            ),
+        )
+        container.addView(overlay, ViewParams.full())
+
+        loadingOverlay = overlay
+        loadingCard = card
+        loadingSpinner = spinner
+        loadingTitleView = titleView
+        loadingSubtitleView = subtitleView
+        loadingRetryButton = retryBtn
+        loadingBackButton = backBtn
+        applyLoadingOverlayTheme()
+        return overlay
+    }
+
+    private fun applyLoadingOverlayTheme() {
+        val overlay = loadingOverlay ?: return
+        val effectiveAmbient = effectiveAmbientTheme()
+        val isDark = if (effectiveAmbient.enabled) {
+            effectiveAmbient.isDarkSurface
+        } else {
+            themeManager?.getTheme() == ThemeColors.THEME_DARK
+        }
+        val bgColor = if (effectiveAmbient.enabled) {
+            effectiveAmbient.surfaceColor()
+        } else {
+            themeManager?.getBackgroundColor()
+                ?: if (isDark) ThemeColors.COLOR_DARK else ThemeColors.COLOR_LIGHT
+        }
+        val cardColor = if (isDark) Color.parseColor("#1E1F20") else Color.WHITE
+        val borderColor = if (isDark) Color.parseColor("#2E3135") else Color.parseColor("#E5E5E5")
+        val textPrimary = if (isDark) Color.parseColor("#E8EAED") else Color.parseColor("#1A1A1A")
+        val textMuted = if (isDark) Color.parseColor("#9AA0A6") else Color.parseColor("#6B7280")
+        val accent = Color.parseColor("#3185FF")
+        val secBg = if (isDark) Color.parseColor("#2A2D31") else Color.parseColor("#F1F3F5")
+
+        overlay.setBackgroundColor(bgColor)
+        loadingCard?.background = GradientDrawable().apply {
+            setColor(cardColor)
+            cornerRadius = dpPx(24).toFloat()
+            setStroke(Math.max(1, dpPx(1)), borderColor)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            loadingSpinner?.indeterminateTintList = ColorStateList.valueOf(accent)
+        }
+        loadingTitleView?.setTextColor(textPrimary)
+        loadingSubtitleView?.setTextColor(textMuted)
+        loadingRetryButton?.apply {
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                setColor(accent)
+                cornerRadius = dpPx(99).toFloat()
+            }
+        }
+        loadingBackButton?.apply {
+            setTextColor(textPrimary)
+            background = GradientDrawable().apply {
+                setColor(secBg)
+                cornerRadius = dpPx(99).toFloat()
+                setStroke(Math.max(1, dpPx(1)), borderColor)
+            }
+        }
+    }
+
+    private fun cancelLoadingOverlayTimers() {
+        loadingPollRunnable?.let { mainHandler.removeCallbacks(it) }
+        loadingPollRunnable = null
+        loadingSlowHintRunnable?.let { mainHandler.removeCallbacks(it) }
+        loadingSlowHintRunnable = null
+        loadingTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        loadingTimeoutRunnable = null
+    }
+
+    private fun showLoadingOverlay(
+        targetName: String,
+        subtitle: String,
+        isError: Boolean,
+        revealContainer: Boolean,
+        gen: Long,
+    ) {
+        activity.runOnUiThread {
+            if (destroyed || connectGeneration.get() != gen || activity.isFinishing || activity.isDestroyed) {
+                return@runOnUiThread
+            }
+            val overlay = ensureLoadingOverlay() ?: return@runOnUiThread
+            loadingOverlayError = isError
+            applyLoadingOverlayTheme()
+            loadingSpinner?.visibility = if (isError) View.GONE else View.VISIBLE
+            loadingRetryButton?.visibility = if (isError) View.VISIBLE else View.GONE
+            loadingTitleView?.text = if (isError) {
+                "Couldn't load $targetName"
+            } else {
+                "Connecting to $targetName..."
+            }
+            loadingSubtitleView?.text = subtitle
+            overlay.animate().cancel()
+            overlay.alpha = 1f
+            overlay.visibility = View.VISIBLE
+            if (revealContainer) {
+                remoteContainer?.let { container ->
+                    container.visibility = View.VISIBLE
+                    container.bringToFront()
+                }
+            }
+            overlay.bringToFront()
+        }
+    }
+
+    private fun scheduleSlowTunnelHintAndCap(targetName: String, gen: Long) {
+        cancelLoadingOverlayTimers()
+        val slowTask = Runnable {
+            if (destroyed || connectGeneration.get() != gen || !awaitingInitialRender || loadingOverlayError) {
+                return@Runnable
+            }
+            loadingSubtitleView?.text = "Still loading $targetName over remote connection..."
+        }
+        loadingSlowHintRunnable = slowTask
+        mainHandler.postDelayed(slowTask, 4_000L)
+
+        val capTask = Runnable {
+            if (destroyed || connectGeneration.get() != gen || !awaitingInitialRender || loadingOverlayError) {
+                return@Runnable
+            }
+            awaitingInitialRender = false
+            fadeOutLoadingOverlay()
+        }
+        loadingTimeoutRunnable = capTask
+        mainHandler.postDelayed(capTask, 25_000L)
+    }
+
+    private fun pollForRenderedContent(view: WebView, gen: Long, attempt: Int) {
+        if (destroyed || connectGeneration.get() != gen || !awaitingInitialRender || loadingOverlayError) {
+            return
+        }
+        if (attempt >= 32) {
+            awaitingInitialRender = false
+            fadeOutLoadingOverlay()
+            return
+        }
+        try {
+            val checkJs = "(function(){" +
+                "if(document.getElementById('agy-remote-status-overlay'))return 'ready';" +
+                "var r=document.getElementById('root');" +
+                "if(r&&r.childElementCount>0)return 'ready';" +
+                "if(document.body&&document.body.innerText&&document.body.innerText.trim().length>0)return 'ready';" +
+                "return 'pending';" +
+                "})();"
+            view.evaluateJavascript(checkJs) { result ->
+                if (destroyed || connectGeneration.get() != gen || !awaitingInitialRender || loadingOverlayError) {
+                    return@evaluateJavascript
+                }
+                if (result != null && result.contains("ready")) {
+                    awaitingInitialRender = false
+                    fadeOutLoadingOverlay()
+                } else {
+                    val next = Runnable {
+                        pollForRenderedContent(view, gen, attempt + 1)
+                    }
+                    loadingPollRunnable = next
+                    mainHandler.postDelayed(next, 250L)
+                }
+            }
+        } catch (_: Throwable) {
+            awaitingInitialRender = false
+            fadeOutLoadingOverlay()
+        }
+    }
+
+    private fun fadeOutLoadingOverlay() {
+        cancelLoadingOverlayTimers()
+        val overlay = loadingOverlay ?: return
+        if (overlay.visibility != View.VISIBLE) return
+        overlay.animate().cancel()
+        overlay.animate()
+            .alpha(0f)
+            .setDuration(200L)
+            .withEndAction {
+                overlay.visibility = View.GONE
+                overlay.alpha = 1f
+            }
+            .start()
+    }
+
+    private fun hideLoadingOverlayImmediate() {
+        cancelLoadingOverlayTimers()
+        loadingOverlayError = false
+        val overlay = loadingOverlay ?: return
+        overlay.animate().cancel()
+        overlay.visibility = View.GONE
+        overlay.alpha = 1f
     }
 
     private fun broadcastWorkspaceState() {
@@ -1059,9 +1476,10 @@ class RemoteSessionHost(
     }
 
     private fun destroyRemoteWebViewOnly() {
-        remoteContainer?.removeAllViews()
+        cancelLoadingOverlayTimers()
         val wv = remoteWebView
         if (wv != null) {
+            remoteContainer?.removeView(wv)
             TouchMotionHelper.unregisterEdgeToEdgeWebView(rootLayout, wv)
             try {
                 wv.stopLoading()
@@ -1139,6 +1557,30 @@ class RemoteSessionHost(
                     dispatchRemoteDesktopAiConfigChanged(desktopAiConfigClient.getCachedStateJson(), false)
                     dispatchRemoteDesktopLocalAiStateChanged(desktopLocalAiClient.getCachedStateJson())
                     desktopAmbientTheme?.let { applyAuthoritativeDesktopAmbientTheme(it.toJson()) }
+                }
+                if (view != null && awaitingInitialRender && !loadingOverlayError && !url.isNullOrEmpty() && url != "about:blank") {
+                    val gen = connectGeneration.get()
+                    pollForRenderedContent(view, gen, 0)
+                }
+            }
+
+            @TargetApi(Build.VERSION_CODES.M)
+            override fun onReceivedError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                error: WebResourceError?,
+            ) {
+                if (request?.isForMainFrame == true && awaitingInitialRender) {
+                    val desc = error?.description?.toString()?.takeIf { it.isNotBlank() }
+                        ?: "Remote connection failed or timed out."
+                    cancelLoadingOverlayTimers()
+                    showLoadingOverlay(
+                        targetName = connectedName.ifBlank { "Desktop" },
+                        subtitle = desc,
+                        isError = true,
+                        revealContainer = false,
+                        gen = connectGeneration.get(),
+                    )
                 }
             }
 

@@ -4,6 +4,26 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.6-rc.18
+
+Paragrav `v1.1.6-rc.18` (`versionCode 68`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.6-rc.17`, `v1.1.6-rc.16`, `v1.1.5`, and earlier `v1.x` releases.
+
+- **Windows Desktop Elevated Auto-Update & Restart Flow (`04ecfad`):**
+  - Added UAC-elevated atomic swap helper (`desktop/internal/updater/apply_windows.go`) so installing updates into `C:\Program Files\Paragrav\` elevates cleanly, swaps the binary and `web/` assets with retry, updates `HKLM` version keys, and relaunches non-elevated via `explorer.exe`.
+  - Added `POST /__paragrav_updates/restart`, **Restart Now** button, and **Retry Install (Admin)** state handling on both Desktop Standalone UI and WebView settings patch.
+  - Replaced the hardcoded version label in `desktop/assets/desktop-ergonomics.js` with dynamic `window.__APP_CONFIG__` values.
+- **OpenCode Switch-Back-to-Antigravity Controls (`04ecfad`):**
+  - Added an always-visible top-right **Antigravity** switch pill (`#agy-oc-switch-bar`) in OpenCode UI next to the window controls and a fallback footer inside the OpenCode `Select model` dialog when `"Paragrav BYOK"` is absent (`web/opencode/__oc_android_boot.js`).
+- **Desktop Installer Cleanup & Authenticode Hook (`04ecfad`):**
+  - Updated `desktop/installer/paragrav.nsi` publisher/PE metadata (`Comzvy / Paragrav`) and added automatic cleanup for legacy `%LOCALAPPDATA%\Programs\Paragrav` installs and stale `HKCU` shortcuts without touching user data in `%LOCALAPPDATA%\Paragrav`.
+  - Added optional Authenticode signing step (`osslsigncode`) in `.github/workflows/build-and-release.yml` guarded by `WINDOWS_CERT_PFX_BASE64` / `WINDOWS_CERT_PASSWORD`.
+- **Desktop Corner Radii Parity (`04ecfad`):**
+  - Overrode leaked mobile Gemini corner-radius tokens under Windows Desktop mode in `desktop/assets/desktop-ergonomics.css` to crisp Fluent desktop radii (`8px`–`14px`, popovers `10px`).
+- **Remote UI Polish (`61c4737`):**
+  - Added loading overlay, fixed card overflow, and removed the redundant top-right pill in remote views.
+
+---
+
 ## v1.1.6-rc.17
 
 Paragrav `v1.1.6-rc.17` (`versionCode 67`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.6-rc.16`, `v1.1.6-rc.15`, `v1.1.5`, and earlier `v1.x` releases.

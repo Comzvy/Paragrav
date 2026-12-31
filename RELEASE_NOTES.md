@@ -4,6 +4,20 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.6-rc.19
+
+Paragrav `v1.1.6-rc.19` (`versionCode 69`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.6-rc.18`, `v1.1.6-rc.17`, `v1.1.5`, and earlier `v1.x` releases.
+
+- **Real-Time AI Telemetry & Observatory Dashboard (`e3c72bb`, `9253952`):**
+  - Added an **AI Telemetry** pulse button immediately left of the quota gauge icon in the **Model** bottom sheet header (`web/src/patches/gemini_ui/hybrid_mode.js`) with a minimal colored status dot (green = operational, blue pulsing = live streaming, amber = degraded/rate-limited, red = error).
+  - Added **Live Pulse Sheet** in-place inside the Model bottom sheet with `LIVE` pause/resume toggle, `Hour`/`Day`/`Month`, Model, and Account/API Key filters, status banner, 2×2 KPI cards (`tok/s`, stacked `Input`/`Output`/`Cache` tokens, requests/errors, latency & `TTFT`), live throughput area chart, recent request activity, two-step `Reset`, and **`Export CSV` / `JSON`**.
+  - Added expandable **Observatory Dashboard** modal (`web/src/patches/gemini_ui/telemetry.js`) with 5 tabs: **Overview** (stacked token breakdown + `TTFT`/`P50`/`P95` latency bars), **Tokens** (cache hit rate & history), **Traffic** (expandable request cards with 3-segment `DNS/Auth`/`TTFT`/`Stream` waterfall timing bars), **Compare** (multi-model throughput lines, **30-day activity heatmap**, and account/API key matrix), and **Status**.
+  - Added cross-platform 30-day persistent telemetry stores with secret redaction (`app/src/main/kotlin/com/paragrav/ai/AiTelemetryStore.kt`, `go/internal/byok/telemetry.go`), transparent stream/JSON `usageMetadata` capture in `CloudCodeHybridProxy.kt` & `go/internal/byok/server.go`, loopback `/telemetry` & `/telemetry/reset` routes, and token-gated `getAiTelemetry`/`resetAiTelemetry` bridge methods across Android (`132` methods) and Desktop (`134` methods).
+- **Unified Bento Account Layout & Model Usage Tracker (`a20d486`):**
+  - Unified the account management Bento layout and integrated model usage tracker hooks ahead of the telemetry entry point.
+
+---
+
 ## v1.1.6-rc.18
 
 Paragrav `v1.1.6-rc.18` (`versionCode 68`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.6-rc.17`, `v1.1.6-rc.16`, `v1.1.5`, and earlier `v1.x` releases.

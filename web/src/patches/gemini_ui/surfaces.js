@@ -950,7 +950,7 @@ function getGeminiSurfacesCss() {
     '  border-radius: 9999px;',
     '}',
     '/* Round plain upstream action buttons, tabs & dropdown triggers into Gemini pills */',
-    '[data-testid="settings-main-scroller"] button:not([role="switch"]):not([role="checkbox"]):not([role="radio"]):not([data-testid="banked-resets-vault-toggle"]):not(.absolute):not(.rounded-xl):not(.rounded-2xl):not(.h-24),',
+    '[data-testid="settings-main-scroller"] button:not([role="switch"]):not([role="checkbox"]):not([role="radio"]):not([data-testid="banked-resets-vault-toggle"]):not(.absolute):not(.rounded-xl):not(.rounded-2xl):not(.h-24):not(.agy-remote-ws-card):not(.agy-remote-pair-trigger),',
     '#plugin-detail-tabpanel button:not([role="switch"]):not([role="checkbox"]):not([role="radio"]):not(.rounded-xl):not(.rounded-2xl),',
     '[role="tablist"] [role="tab"],',
     '[data-testid="delete-project-button"],',

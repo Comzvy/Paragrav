@@ -80,7 +80,9 @@ for (const needle of [
   '.agy-gem-drawer-action-btn',
   'background-color: #F0ECE6 !important;',
   'background-color: #232426 !important;',
-  'data-agy-has-instance-switcher="1"'
+  'data-agy-has-instance-switcher="1"',
+  'data-agy-drawer-action="remote"',
+  'display: none !important;'
 ]) {
   assert.ok(css.includes(needle), 'drawer CSS missing expected rule: ' + needle);
 }
@@ -182,6 +184,15 @@ class MockElement {
     else this.children.push(child);
     return child;
   }
+  removeChild(child) {
+    const i = this.children.indexOf(child);
+    if (i >= 0) {
+      this.children.splice(i, 1);
+      child.parentElement = null;
+      this._markDirty();
+    }
+    return child;
+  }
   addEventListener(ev, fn) {
     if (!this.listeners[ev]) this.listeners[ev] = [];
     this.listeners[ev].push(fn);
@@ -264,9 +275,15 @@ function buildMockDoc({ withSwitcher = false, dark = false, ambient = false } = 
   headerRow.appendChild(closeBtn);
   headerWrap.appendChild(headerRow);
   nav.appendChild(headerWrap);
+  let switcherClicks = 0;
+  let switcherEl = null;
   if (withSwitcher) {
-    const switcher = new MockElement('button', { 'data-testid': 'instance-selector-trigger' });
-    nav.appendChild(switcher);
+    switcherEl = new MockElement('button', {
+      'data-testid': 'instance-selector-trigger',
+      'data-agy-instance-name': 'desktop-lunar-drift'
+    });
+    switcherEl.addEventListener('click', () => { switcherClicks++; });
+    nav.appendChild(switcherEl);
   }
   dialog.appendChild(nav);
   doc.body.appendChild(backdrop);
@@ -311,7 +328,7 @@ function buildMockDoc({ withSwitcher = false, dark = false, ambient = false } = 
   doc.querySelector = function (sel) {
     return doc.querySelectorAll(sel)[0] || null;
   };
-  return { doc, nav, headerRow, closeBtn, getCloseClicks: () => closeClicks, getSearchClicks: () => searchClicks };
+  return { doc, nav, headerRow, closeBtn, switcherEl, getCloseClicks: () => closeClicks, getSearchClicks: () => searchClicks, getSwitcherClicks: () => switcherClicks };
 }
 
 const timers = [];
@@ -375,6 +392,7 @@ vm.runInContext(domHooksSrc, sandbox);
   assert.strictEqual(themeBtn.getAttribute('aria-label'), 'Switch to dark mode');
   assert.ok(themeBtn.innerHTML.includes('M21 12.79A9 9'), 'Light mode shows moon SVG');
   assert.strictEqual(m.nav.getAttribute('data-agy-has-instance-switcher'), null);
+  assert.strictEqual(actions[0].querySelector('[data-agy-drawer-action="remote"]'), null, 'No remote button in local mode');
 
   // Click theme button -> upstream theme mode called with 3 (Dark), skipped by ambient (disabled)
   themeBtn.click();
@@ -392,14 +410,51 @@ vm.runInContext(domHooksSrc, sandbox);
   assert.strictEqual(m.getSearchClicks(), 1, 'Search opens conversation picker');
 }
 
-// Test B: Dark mode + Ambient theme enabled + remote switcher badge
+// Test B: Dark mode + Ambient theme enabled + remote switcher icon button next to search
 {
   const m = buildMockDoc({ withSwitcher: true, dark: true, ambient: true });
   sandbox.document = m.doc;
   win.__agAmbientTheme.enabled = true;
   win.__agUpstreamThemeMode.setCalls = [];
+  win.__agRemoteDesktop = undefined;
   assert.strictEqual(sandbox.syncDrawerHeader(m.doc), true);
+  assert.strictEqual(sandbox.syncDrawerHeader(m.doc), true, 'idempotent with remote button');
   assert.strictEqual(m.nav.getAttribute('data-agy-has-instance-switcher'), '1');
+  const actions = m.headerRow.querySelector('.agy-gem-drawer-actions');
+  const remoteBtns = actions.querySelectorAll('[data-agy-drawer-action="remote"]');
+  assert.strictEqual(remoteBtns.length, 1, 'Exactly one remote button injected');
+  const remoteBtn = remoteBtns[0];
+  const searchBtn = actions.querySelector('[data-agy-drawer-action="search"]');
+  assert.strictEqual(remoteBtn.nextElementSibling, searchBtn, 'Remote button placed right next to (before) search button');
+  assert.strictEqual(remoteBtn.getAttribute('aria-label'), 'Remote Desktop: desktop-lunar-drift');
+  assert.ok(remoteBtn.innerHTML.includes('<rect x="2.5" y="4"'), 'Remote button shows monitor SVG');
+  // Fallback click delegates to native instance-selector-trigger when __agRemoteDesktop is absent
+  remoteBtn.click();
+  assert.strictEqual(m.getSwitcherClicks(), 1, 'Fallback click triggers instance-selector-trigger');
+
+  // When __agRemoteDesktop public API is available, click invokes openModal directly
+  let modalOpened = 0;
+  win.__agRemoteDesktop = {
+    openModal() { modalOpened++; },
+    getWorkspaceState() { return { activeWorkspace: 'desktop', connected: true, name: 'Work-PC' }; }
+  };
+  assert.strictEqual(sandbox.syncDrawerHeader(m.doc), true);
+  assert.strictEqual(remoteBtn.getAttribute('aria-label'), 'Remote Desktop: Work-PC');
+  remoteBtn.click();
+  assert.strictEqual(modalOpened, 1, 'Remote button invokes __agRemoteDesktop.openModal');
+
+  // Direct Remote mode without instance-selector-trigger still displays remote button
+  win.__AG_DIRECT_REMOTE__ = true;
+  const direct = buildMockDoc({ withSwitcher: false, dark: true, ambient: false });
+  sandbox.document = direct.doc;
+  assert.strictEqual(sandbox.syncDrawerHeader(direct.doc), true);
+  assert.ok(direct.headerRow.querySelector('[data-agy-drawer-action="remote"]'), 'Direct remote shows remote button');
+  win.__AG_DIRECT_REMOTE__ = false;
+  assert.strictEqual(sandbox.syncDrawerHeader(direct.doc), true);
+  assert.strictEqual(direct.headerRow.querySelector('[data-agy-drawer-action="remote"]'), null, 'Remote button removed when leaving remote mode');
+  win.__agRemoteDesktop = undefined;
+
+  sandbox.document = m.doc;
   const themeBtn = m.headerRow.querySelector('[data-agy-drawer-action="theme"]');
   assert.strictEqual(themeBtn.getAttribute('data-agy-theme-state'), 'dark');
   assert.strictEqual(themeBtn.getAttribute('aria-label'), 'Switch to light mode');

@@ -62,6 +62,7 @@ var SIDEBAR_CLASSES = {
 };
 
 var _GEM_DRAWER_SEARCH_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7.2"/><path d="M20 20l-4-4"/></svg>';
+var _GEM_DRAWER_REMOTE_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="4" width="19" height="12.5" rx="2"/><path d="M8 20.5h8M12 16.5v4"/></svg>';
 var _GEM_DRAWER_MOON_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
 var _GEM_DRAWER_SUN_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2.5M12 19.5V22M4.93 4.93l1.77 1.77M17.3 17.3l1.77 1.77M2 12h2.5M19.5 12H22M4.93 19.07l1.77-1.77M17.3 6.7l1.77-1.77"/></svg>';
 
@@ -1021,6 +1022,81 @@ function toggleDrawerTheme(doc, themeBtn) {
   }
 }
 
+function getDrawerRemoteInfo(nav) {
+  var trigger = nav && typeof nav.querySelector === 'function'
+    ? nav.querySelector('[data-testid="instance-selector-trigger"]')
+    : null;
+  var hasSwitcher = Boolean(trigger);
+  var isDirect = false;
+  var isCloud = false;
+  var label = '';
+  try {
+    if (typeof window !== 'undefined') {
+      isDirect = Boolean(
+        window.__AG_DIRECT_REMOTE__ === true ||
+        (window.__AG_REMOTE_TARGET__ && window.__AG_REMOTE_TARGET__.mode === 'direct')
+      );
+      isCloud = Boolean(window.__APP_CONFIG__ && window.__APP_CONFIG__.isRemoteControl);
+    }
+  } catch (_) {}
+  var isRemote = Boolean(hasSwitcher || isDirect || isCloud);
+  if (isRemote) {
+    try {
+      if (typeof window !== 'undefined' &&
+          window.__agRemoteDesktop &&
+          typeof window.__agRemoteDesktop.getWorkspaceState === 'function') {
+        var st = window.__agRemoteDesktop.getWorkspaceState();
+        if (st && st.name) label = String(st.name).trim();
+      }
+    } catch (_) {}
+    if (!label && trigger && typeof trigger.getAttribute === 'function') {
+      label = String(trigger.getAttribute('data-agy-instance-name') || trigger.textContent || '')
+        .replace(/\s*▾\s*$/, '')
+        .trim();
+    }
+    if (!label) {
+      try {
+        if (typeof window !== 'undefined' && window.__AG_REMOTE_TARGET__ && window.__AG_REMOTE_TARGET__.name) {
+          label = String(window.__AG_REMOTE_TARGET__.name).trim();
+        }
+      } catch (_) {}
+    }
+  }
+  return {
+    hasSwitcher: hasSwitcher,
+    isRemote: isRemote,
+    label: label || 'Desktop'
+  };
+}
+
+function openDrawerRemoteModal(nav) {
+  gemFireHaptic('light');
+  try {
+    if (typeof window !== 'undefined' &&
+        window.__agRemoteDesktop &&
+        typeof window.__agRemoteDesktop.openModal === 'function') {
+      window.__agRemoteDesktop.openModal();
+      return true;
+    }
+  } catch (_) {}
+  try {
+    var trigger = nav && typeof nav.querySelector === 'function'
+      ? nav.querySelector('[data-testid="instance-selector-trigger"]')
+      : null;
+    if (trigger && typeof trigger.click === 'function') {
+      trigger.click();
+      return true;
+    }
+  } catch (_) {}
+  try {
+    if (typeof window !== 'undefined' && typeof window.__agSettingsNavigateScreen === 'function') {
+      window.__agSettingsNavigateScreen('Remote', null);
+      return true;
+    }
+  } catch (_) {}
+  return false;
+}
+
 function syncDrawerHeader(doc) {
   var targetDoc = doc || (typeof document !== 'undefined' ? document : null);
   if (!targetDoc || typeof targetDoc.querySelector !== 'function') return false;
@@ -1073,14 +1149,53 @@ function syncDrawerHeader(doc) {
     row.insertBefore(actionsEl, nativeCloseBtn);
   }
 
+  var nav = null;
+  try {
+    nav = row.closest ? row.closest('[role="navigation"]') : null;
+  } catch (_) {}
+
+  var remoteInfo = getDrawerRemoteInfo(nav);
+  var remoteBtnEl = actionsEl.querySelector('[data-agy-drawer-action="remote"]');
+  var searchBtnEl = actionsEl.querySelector('[data-agy-drawer-action="search"]');
+  if (remoteInfo.isRemote) {
+    if (!remoteBtnEl) {
+      remoteBtnEl = targetDoc.createElement('button');
+      remoteBtnEl.type = 'button';
+      remoteBtnEl.className = SIDEBAR_CLASSES.DRAWER_HDR_BTN;
+      remoteBtnEl.setAttribute('data-agy-drawer-action', 'remote');
+      remoteBtnEl.setAttribute('data-testid', 'agy-drawer-remote-button');
+      remoteBtnEl.innerHTML = _GEM_DRAWER_REMOTE_SVG;
+      remoteBtnEl.addEventListener('click', function (ev) {
+        try {
+          if (ev && ev.preventDefault) ev.preventDefault();
+          if (ev && ev.stopPropagation) ev.stopPropagation();
+        } catch (_) {}
+        var currentNav = null;
+        try { currentNav = row.closest ? row.closest('[role="navigation"]') : nav; } catch (_) {}
+        openDrawerRemoteModal(currentNav);
+      });
+    }
+    var remoteLabel = 'Remote Desktop: ' + remoteInfo.label;
+    if (remoteBtnEl.getAttribute('aria-label') !== remoteLabel) {
+      remoteBtnEl.setAttribute('aria-label', remoteLabel);
+      try { remoteBtnEl.title = remoteLabel; } catch (_) {}
+    }
+    if (remoteBtnEl.getAttribute('data-agy-instance-name') !== remoteInfo.label) {
+      remoteBtnEl.setAttribute('data-agy-instance-name', remoteInfo.label);
+    }
+    if (remoteBtnEl.parentElement !== actionsEl || (searchBtnEl && remoteBtnEl.nextElementSibling !== searchBtnEl)) {
+      actionsEl.insertBefore(remoteBtnEl, searchBtnEl || actionsEl.firstChild);
+    }
+  } else if (remoteBtnEl && remoteBtnEl.parentElement && typeof remoteBtnEl.parentElement.removeChild === 'function') {
+    remoteBtnEl.parentElement.removeChild(remoteBtnEl);
+  }
+
   var themeBtnEl = actionsEl.querySelector('[data-agy-drawer-action="theme"]');
   updateDrawerThemeButton(themeBtnEl, isCurrentThemeDark(targetDoc));
 
   try {
-    var nav = row.closest ? row.closest('[role="navigation"]') : null;
     if (nav) {
-      var hasSwitcher = Boolean(nav.querySelector('[data-testid="instance-selector-trigger"]'));
-      if (hasSwitcher) {
+      if (remoteInfo.hasSwitcher) {
         nav.setAttribute('data-agy-has-instance-switcher', '1');
       } else if (nav.getAttribute('data-agy-has-instance-switcher') !== null) {
         nav.removeAttribute('data-agy-has-instance-switcher');
@@ -2395,7 +2510,7 @@ function installGeminiDomHooks(docArg) {
       var t = ev && ev.target;
       if (!t) return;
       if (gemSafeClosest(t, '[data-agy-swipe-backdrop="1"], [data-agy-swipe-managed="1"]')) return;
-      if (!gemSafeClosest(t, 'input, .agy-field, .agy-sc-btn, [data-agy="search-clear-btn"], [data-testid="instance-selector-trigger"], [data-agy-drawer-action="theme"]') && gemSafeClosest(
+      if (!gemSafeClosest(t, 'input, .agy-field, .agy-sc-btn, [data-agy="search-clear-btn"], [data-testid="instance-selector-trigger"], [data-agy-drawer-action="theme"], [data-agy-drawer-action="remote"]') && gemSafeClosest(
         t,
         '[data-testid="sidebar-toggle"], [data-testid="sidebar-popover-backdrop"], ' +
         '[data-testid="sidebar-popover-backdrop"] + div[role="dialog"] button, ' +
@@ -2531,7 +2646,7 @@ function installGeminiDomHooks(docArg) {
         return;
       }
 
-      var sidebarTrigger = !gemSafeClosest(t, 'input, .agy-field, .agy-sc-btn, [data-agy="search-clear-btn"], [data-testid="instance-selector-trigger"]') && gemSafeClosest(
+      var sidebarTrigger = !gemSafeClosest(t, 'input, .agy-field, .agy-sc-btn, [data-agy="search-clear-btn"], [data-testid="instance-selector-trigger"], [data-agy-drawer-action="theme"], [data-agy-drawer-action="remote"]') && gemSafeClosest(
         t,
         '[data-testid="sidebar-toggle"], [data-testid="sidebar-popover-backdrop"], ' +
         '[data-testid="sidebar-popover-backdrop"] + div[role="dialog"] button, ' +
@@ -2560,7 +2675,7 @@ function installGeminiDomHooks(docArg) {
       var t = ev && ev.target;
       if (!t) return;
       if (gemSafeClosest(t, '[data-agy-swipe-backdrop="1"], [data-agy-swipe-managed="1"]')) return;
-      var clickedSidebarToggleOrClose = !gemSafeClosest(t, 'input, .agy-field, .agy-sc-btn, [data-agy="search-clear-btn"], [data-testid="instance-selector-trigger"], [data-agy-drawer-action="theme"]') && Boolean(
+      var clickedSidebarToggleOrClose = !gemSafeClosest(t, 'input, .agy-field, .agy-sc-btn, [data-agy="search-clear-btn"], [data-testid="instance-selector-trigger"], [data-agy-drawer-action="theme"], [data-agy-drawer-action="remote"]') && Boolean(
         gemSafeClosest(
           t,
           '[data-testid="sidebar-toggle"], [data-testid="sidebar-popover-backdrop"], ' +

@@ -2936,30 +2936,53 @@ func (s *HybridProxyServer) proxyByokInference(
 			acctLabel = cand.ProviderID
 		}
 		telW := newTelemetryCaptureWriter(w, s.telemetry, isStream)
-		attempt := s.executeByokAttempt(ctx, cand, actualModelID, effectiveEffort, innerGeminiReq, isStream, cooldownMs, telW)
-		errSnip := ""
-		if attempt.outcome != "SUCCEEDED" {
-			if attempt.decision != nil && attempt.decision.ShortReason != "" {
-				errSnip = attempt.decision.ShortReason
-			} else if attempt.errorBody != "" {
-				errSnip = attempt.errorBody
+		attempt := func() attemptResult {
+			finalized := false
+			isHybrid := isOrchestratorModelKey(byokModelKey)
+			defer func() {
+				if !finalized {
+					telW.finalize(TelemetryRecord{
+						ModelID:      actualModelID,
+						ModelLabel:   actualModelID,
+						Provider:     cand.ProviderID,
+						AccountID:    poolName + ":" + cand.ID,
+						AccountLabel: acctLabel,
+						Pool:         poolName,
+						IsHybrid:     isHybrid,
+						Status:       http.StatusBadGateway,
+						RetryCount:   i,
+						ErrorSnippet: "stream aborted before completion",
+					})
+				}
+			}()
+			res := s.executeByokAttempt(ctx, cand, actualModelID, effectiveEffort, innerGeminiReq, isStream, cooldownMs, telW)
+			errSnip := ""
+			if res.outcome != "SUCCEEDED" {
+				if res.decision != nil && res.decision.ShortReason != "" {
+					errSnip = res.decision.ShortReason
+				} else if res.errorBody != "" {
+					errSnip = res.errorBody
+				}
 			}
-		}
-		recStatus := attempt.httpStatus
-		if attempt.outcome == "SUCCEEDED" {
-			recStatus = http.StatusOK
-		}
-		telW.finalize(TelemetryRecord{
-			ModelID:      actualModelID,
-			ModelLabel:   actualModelID,
-			Provider:     cand.ProviderID,
-			AccountID:    poolName + ":" + cand.ID,
-			AccountLabel: acctLabel,
-			Pool:         poolName,
-			Status:       recStatus,
-			RetryCount:   i,
-			ErrorSnippet: errSnip,
-		})
+			recStatus := res.httpStatus
+			if res.outcome == "SUCCEEDED" {
+				recStatus = http.StatusOK
+			}
+			finalized = true
+			telW.finalize(TelemetryRecord{
+				ModelID:      actualModelID,
+				ModelLabel:   actualModelID,
+				Provider:     cand.ProviderID,
+				AccountID:    poolName + ":" + cand.ID,
+				AccountLabel: acctLabel,
+				Pool:         poolName,
+				IsHybrid:     isHybrid,
+				Status:       recStatus,
+				RetryCount:   i,
+				ErrorSnippet: errSnip,
+			})
+			return res
+		}()
 
 		switch attempt.outcome {
 		case "SUCCEEDED":
@@ -3343,6 +3366,10 @@ func (s *HybridProxyServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 
 	if pathname == "/telemetry" && r.Method == http.MethodGet {
 		qv := r.URL.Query()
+		if qv.Get("raw") == "1" || strings.EqualFold(qv.Get("raw"), "true") {
+			writeJSONResponse(w, http.StatusOK, s.telemetry.RawSnapshot(), nil)
+			return
+		}
 		snap := s.telemetry.Query(TelemetryQuery{
 			Range:   qv.Get("range"),
 			Model:   qv.Get("model"),

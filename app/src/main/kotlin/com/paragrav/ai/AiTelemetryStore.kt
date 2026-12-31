@@ -68,6 +68,14 @@ object AiTelemetryStore {
         val errorSnippet: String = "",
     )
 
+    /** Optional external telemetry payload fetched from the Go BYOK sidecar. */
+    data class SidecarTelemetryPayload(
+        val rawJson: JSONObject? = null,
+        val snapshotJson: JSONObject? = null,
+        val activeStreams: Int = 0,
+        val liveTokPerSec: Double = 0.0,
+    )
+
     private class Bucket(
         val bucketKey: String,
         val tsMs: Long,
@@ -267,7 +275,12 @@ object AiTelemetryStore {
     }
 
     @JvmStatic
-    fun queryJson(context: Context?, queryJson: String?): String {
+    @JvmOverloads
+    fun queryJson(
+        context: Context?,
+        queryJson: String?,
+        sidecar: SidecarTelemetryPayload? = null,
+    ): String {
         if (context != null && !loaded) init(context)
         val q = try {
             if (queryJson.isNullOrBlank()) JSONObject() else JSONObject(queryJson)
@@ -288,6 +301,62 @@ object AiTelemetryStore {
         synchronized(LOCK) {
             pruneLocked(nowMs)
 
+            // Build non-mutating merged view combining local Kotlin telemetry (Google, local_hf,
+            // OpenAI-compat gateway, Kotlin BYOK fallback) with Go BYOK sidecar telemetry
+            // (xAI, CommandCode, OpenCode, BYOK API keys, and any future provider).
+            val allHourly: LinkedHashMap<String, Bucket>
+            val allDaily: LinkedHashMap<String, Bucket>
+            val allRecent: ArrayList<Record>
+            if (sidecar != null && (sidecar.rawJson != null || sidecar.snapshotJson != null)) {
+                allHourly = LinkedHashMap(hourly.size)
+                hourly.forEach { (k, b) -> allHourly[k] = copyBucket(b) }
+                allDaily = LinkedHashMap(daily.size)
+                daily.forEach { (k, b) -> allDaily[k] = copyBucket(b) }
+                allRecent = ArrayList(recent.size + 64)
+                val seenIds = HashSet<String>(recent.size * 2 + 64)
+                for (r in recent) {
+                    allRecent.add(r)
+                    if (r.id.isNotEmpty()) seenIds.add(r.id)
+                }
+                sidecar.rawJson?.let { raw ->
+                    mergeExternalBuckets(allHourly, raw.opt("hourly"))
+                    mergeExternalBuckets(allDaily, raw.opt("daily"))
+                    raw.optJSONArray("recent")?.let { arr ->
+                        for (i in 0 until minOf(arr.length(), MAX_RECENT)) {
+                            val r = decodeRecord(arr.optJSONObject(i)) ?: continue
+                            if (r.id.isEmpty() || seenIds.add(r.id)) {
+                                allRecent.add(r)
+                            }
+                        }
+                    }
+                }
+                // Legacy prebuilt agy-svc fallback: merge any recent records not yet flushed to disk.
+                sidecar.snapshotJson?.optJSONArray("recent")?.let { arr ->
+                    val hourFmt = utcFormat("yyyy-MM-dd'T'HH")
+                    val dayFmt = utcFormat("yyyy-MM-dd")
+                    for (i in 0 until minOf(arr.length(), MAX_RECENT)) {
+                        val r = decodeRecord(arr.optJSONObject(i)) ?: continue
+                        if (r.id.isEmpty() || seenIds.add(r.id)) {
+                            allRecent.add(r)
+                            val d = Date(r.tsMs)
+                            val hTs = (r.tsMs / 3_600_000L) * 3_600_000L
+                            val dTs = (r.tsMs / 86_400_000L) * 86_400_000L
+                            mergeBucket(allHourly, hourFmt.format(d), hTs, r)
+                            mergeBucket(allDaily, dayFmt.format(d), dTs, r)
+                        }
+                    }
+                }
+                pruneBucketMap(allHourly, allDaily, nowMs)
+                allRecent.sortByDescending { it.tsMs }
+                if (allRecent.size > MAX_RECENT) {
+                    allRecent.subList(MAX_RECENT, allRecent.size).clear()
+                }
+            } else {
+                allHourly = hourly
+                allDaily = daily
+                allRecent = recent
+            }
+
             // Filter options from full history
             val modelOptMap = LinkedHashMap<String, JSONObject>()
             val acctOptMap = LinkedHashMap<String, JSONObject>()
@@ -299,8 +368,8 @@ object AiTelemetryStore {
                     acctOptMap[aid] = JSONObject().put("id", aid).put("label", albl.ifEmpty { aid }).put("pool", pool)
                 }
             }
-            for (b in daily.values) addOpt(b.modelId, b.modelLabel, b.accountId, b.accountLabel, b.pool)
-            for (r in recent) addOpt(r.modelId, r.modelLabel, r.accountId, r.accountLabel, r.pool)
+            for (b in allDaily.values) addOpt(b.modelId, b.modelLabel, b.accountId, b.accountLabel, b.pool)
+            for (r in allRecent) addOpt(r.modelId, r.modelLabel, r.accountId, r.accountLabel, r.pool)
 
             fun matchModel(mid: String, mlbl: String): Boolean {
                 if (modelFilter.isEmpty()) return true
@@ -464,7 +533,7 @@ object AiTelemetryStore {
 
             if (rng == "hour") {
                 val slotFmt = utcFormat("HH:mm")
-                for (r in recent) {
+                for (r in allRecent) {
                     if (r.tsMs < cutoffMs) continue
                     if (!matchModel(r.modelId, r.modelLabel) ||
                         !matchAccount(r.accountId, r.accountLabel, r.pool) ||
@@ -493,7 +562,7 @@ object AiTelemetryStore {
                     latSamples.add(r.totalLatencyMs)
                 }
             } else {
-                val src = if (rng == "month") daily.values else hourly.values
+                val src = if (rng == "month") allDaily.values else allHourly.values
                 for (b in src) {
                     if (b.tsMs < cutoffMs) continue
                     if (!matchModel(b.modelId, b.modelLabel) || !matchAccount(b.accountId, b.accountLabel, b.pool)) continue
@@ -509,7 +578,7 @@ object AiTelemetryStore {
                         b.lastError, b.lastSeenMs,
                     )
                 }
-                for (r in recent) {
+                for (r in allRecent) {
                     if (r.tsMs >= cutoffMs &&
                         matchModel(r.modelId, r.modelLabel) &&
                         matchAccount(r.accountId, r.accountLabel, r.pool) &&
@@ -609,7 +678,7 @@ object AiTelemetryStore {
 
             // Recent feed JSON
             val recentArr = JSONArray()
-            for (r in recent) {
+            for (r in allRecent) {
                 if (!matchModel(r.modelId, r.modelLabel) ||
                     !matchAccount(r.accountId, r.accountLabel, r.pool) ||
                     !matchStatus(r.statusCategory)
@@ -645,7 +714,7 @@ object AiTelemetryStore {
             val dayReqs = HashMap<String, Long>()
             val dayToks = HashMap<String, Long>()
             var maxDayReq = 0L
-            for (b in daily.values) {
+            for (b in allDaily.values) {
                 if (!matchModel(b.modelId, b.modelLabel) || !matchAccount(b.accountId, b.accountLabel, b.pool)) continue
                 val rc = (dayReqs[b.bucketKey] ?: 0L) + b.requestCount
                 dayReqs[b.bucketKey] = rc
@@ -686,7 +755,15 @@ object AiTelemetryStore {
             val p95 = if (latSamples.isNotEmpty()) percentile(latSamples, 0.95) else (avgLat * 1.45).roundToLong()
             val serviceStatus = deriveEntityStatus(sumReq, sumErr, sumRl, avgLat)
 
-            val streams = activeStreams.get()
+            val localStreams = activeStreams.get()
+            val sidecarStreams = sidecar?.activeStreams?.coerceAtLeast(0) ?: 0
+            val streams = localStreams + sidecarStreams
+            val sidecarTps = sidecar?.liveTokPerSec?.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+            val effectiveLiveTps = when {
+                sidecarStreams > 0 && sidecarTps > 0.0 -> sidecarTps
+                localStreams > 0 && liveTokPerSec > 0.0 -> liveTokPerSec
+                else -> maxOf(liveTokPerSec, sidecarTps)
+            }
             val liveStatus = when {
                 streams > 0 -> "streaming"
                 serviceStatus == "error" -> "error"
@@ -707,7 +784,7 @@ object AiTelemetryStore {
                     "live",
                     JSONObject()
                         .put("activeStreams", streams)
-                        .put("liveTokPerSec", liveTokPerSec)
+                        .put("liveTokPerSec", effectiveLiveTps)
                         .put("status", liveStatus),
                 )
                 .put(
@@ -832,8 +909,15 @@ object AiTelemetryStore {
                     ) return true
                 }
             }
+            if (root.optString("type", "") == "content_block_delta") return true
             val um = target.optJSONObject("usageMetadata") ?: root.optJSONObject("usageMetadata")
             if (um != null && um.optLong("candidatesTokenCount", 0L) > 0L) return true
+            val usage = target.optJSONObject("usage") ?: root.optJSONObject("usage")
+            if (usage != null && (
+                usage.optLong("completion_tokens", 0L) > 0L ||
+                    usage.optLong("output_tokens", 0L) > 0L
+                )
+            ) return true
             return false
         }
 
@@ -845,6 +929,8 @@ object AiTelemetryStore {
                     firstTokenMs = System.currentTimeMillis()
                 }
                 val mv = target.optString("modelVersion", "")
+                    .ifEmpty { target.optString("model", "") }
+                    .ifEmpty { root.optString("model", "") }
                 if (mv.isNotEmpty()) modelVersion = mv
                 val um = target.optJSONObject("usageMetadata") ?: root.optJSONObject("usageMetadata")
                 if (um != null) {
@@ -856,6 +942,24 @@ object AiTelemetryStore {
                     if (outT > 0L) outputTokens = outT
                     if (caT > 0L) cachedTokens = caT
                     if (totT > 0L) totalTokens = totT
+                } else {
+                    val usage = target.optJSONObject("usage") ?: root.optJSONObject("usage")
+                    if (usage != null) {
+                        val inT = usage.optLong("prompt_tokens", 0L)
+                            .let { if (it > 0L) it else usage.optLong("input_tokens", 0L) }
+                        val outT = usage.optLong("completion_tokens", 0L)
+                            .let { if (it > 0L) it else usage.optLong("output_tokens", 0L) }
+                        val caT = usage.optLong("cache_read_input_tokens", 0L)
+                            .let {
+                                if (it > 0L) it
+                                else usage.optJSONObject("prompt_tokens_details")?.optLong("cached_tokens", 0L) ?: 0L
+                            }
+                        val totT = usage.optLong("total_tokens", 0L)
+                        if (inT > 0L) inputTokens = inT
+                        if (outT > 0L) outputTokens = outT
+                        if (caT > 0L) cachedTokens = caT
+                        if (totT > 0L) totalTokens = totT
+                    }
                 }
             } catch (_: Exception) {
             }
@@ -889,6 +993,15 @@ object AiTelemetryStore {
             val streamMs = if (isStream && firstTokenMs > 0L) (endMs - firstTokenMs).coerceAtLeast(0L) else 0L
             val effModel = if ((base.modelId.isEmpty() || base.modelId == "unknown") && modelVersion.isNotEmpty()) modelVersion else base.modelId
             val effLabel = if (base.modelLabel.isEmpty()) effModel else base.modelLabel
+            val effErr = if (base.errorSnippet.isEmpty() && base.status >= 400 && jsonBuf.size() > 0) {
+                try {
+                    stripHttpHeaders(jsonBuf.toString("UTF-8")).trim()
+                } catch (_: Exception) {
+                    ""
+                }
+            } else {
+                base.errorSnippet
+            }
             record(
                 context,
                 base.copy(
@@ -901,6 +1014,7 @@ object AiTelemetryStore {
                     ttftMs = ttftMs,
                     streamMs = streamMs,
                     totalLatencyMs = totalMs,
+                    errorSnippet = effErr,
                 ),
             )
         }
@@ -933,11 +1047,129 @@ object AiTelemetryStore {
         if (rec.tsMs > b.lastSeenMs) b.lastSeenMs = rec.tsMs
     }
 
-    private fun pruneLocked(nowMs: Long) {
+    private fun copyBucket(b: Bucket): Bucket = Bucket(
+        bucketKey = b.bucketKey,
+        tsMs = b.tsMs,
+        modelId = b.modelId,
+        modelLabel = b.modelLabel,
+        provider = b.provider,
+        accountId = b.accountId,
+        accountLabel = b.accountLabel,
+        pool = b.pool,
+        inputTokens = b.inputTokens,
+        outputTokens = b.outputTokens,
+        cachedTokens = b.cachedTokens,
+        totalTokens = b.totalTokens,
+        requestCount = b.requestCount,
+        okCount = b.okCount,
+        errorCount = b.errorCount,
+        rateLimitCount = b.rateLimitCount,
+        latencySumMs = b.latencySumMs,
+        ttftSumMs = b.ttftSumMs,
+        ttftCount = b.ttftCount,
+        tokPerSecSum = b.tokPerSecSum,
+        tokPerSecCount = b.tokPerSecCount,
+        tpsOutputTokens = b.tpsOutputTokens,
+        tpsDurationMs = b.tpsDurationMs,
+        lastStatus = b.lastStatus,
+        lastError = b.lastError,
+        lastSeenMs = b.lastSeenMs,
+    )
+
+    private fun mergeExternalBuckets(target: LinkedHashMap<String, Bucket>, raw: Any?) {
+        when (raw) {
+            is JSONObject -> {
+                val keys = raw.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val b = decodeBucket(raw.optJSONObject(k)) ?: continue
+                    mergeDecodedBucket(target, b)
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until raw.length()) {
+                    val b = decodeBucket(raw.optJSONObject(i)) ?: continue
+                    mergeDecodedBucket(target, b)
+                }
+            }
+        }
+    }
+
+    private fun mergeDecodedBucket(target: LinkedHashMap<String, Bucket>, inc: Bucket) {
+        val mapKey = "${inc.bucketKey}\u0000${inc.modelId}\u0000${inc.accountId}\u0000${inc.pool}"
+        val existing = target[mapKey]
+        if (existing == null) {
+            target[mapKey] = inc
+            return
+        }
+        existing.inputTokens += inc.inputTokens
+        existing.outputTokens += inc.outputTokens
+        existing.cachedTokens += inc.cachedTokens
+        existing.totalTokens += inc.totalTokens
+        existing.requestCount += inc.requestCount
+        existing.okCount += inc.okCount
+        existing.errorCount += inc.errorCount
+        existing.rateLimitCount += inc.rateLimitCount
+        existing.latencySumMs += inc.latencySumMs
+        existing.ttftSumMs += inc.ttftSumMs
+        existing.ttftCount += inc.ttftCount
+        existing.tokPerSecSum += inc.tokPerSecSum
+        existing.tokPerSecCount += inc.tokPerSecCount
+        existing.tpsOutputTokens += inc.tpsOutputTokens
+        existing.tpsDurationMs += inc.tpsDurationMs
+        if (inc.lastSeenMs >= existing.lastSeenMs) {
+            existing.lastSeenMs = inc.lastSeenMs
+            existing.lastStatus = inc.lastStatus
+            if (inc.lastError.isNotEmpty()) existing.lastError = inc.lastError
+        } else if (existing.lastError.isEmpty() && inc.lastError.isNotEmpty()) {
+            existing.lastError = inc.lastError
+        }
+    }
+
+    private fun decodeRecord(o: JSONObject?): Record? {
+        if (o == null) return null
+        val ts = o.optLong("tsMs", 0L)
+        if (ts <= 0L) return null
+        return Record(
+            id = o.optString("id"),
+            tsMs = ts,
+            modelId = o.optString("modelId", "unknown"),
+            modelLabel = o.optString("modelLabel"),
+            provider = o.optString("provider"),
+            accountId = o.optString("accountId"),
+            accountLabel = o.optString("accountLabel"),
+            pool = o.optString("pool", "google"),
+            isHybrid = o.optBoolean("isHybrid", false),
+            status = o.optInt("status", 200),
+            statusCategory = o.optString("statusCategory"),
+            inputTokens = o.optLong("inputTokens"),
+            outputTokens = o.optLong("outputTokens"),
+            cachedTokens = o.optLong("cachedTokens"),
+            totalTokens = o.optLong("totalTokens"),
+            dnsAuthMs = o.optLong("dnsAuthMs"),
+            ttftMs = o.optLong("ttftMs"),
+            streamMs = o.optLong("streamMs"),
+            totalLatencyMs = o.optLong("totalLatencyMs"),
+            tokPerSec = o.optDouble("tokPerSec", 0.0),
+            tpsDurMs = o.optLong("tpsDurMs", 0L),
+            retryCount = o.optInt("retryCount", 0),
+            errorSnippet = o.optString("errorSnippet"),
+        )
+    }
+
+    private fun pruneBucketMap(
+        hMap: LinkedHashMap<String, Bucket>,
+        dMap: LinkedHashMap<String, Bucket>,
+        nowMs: Long,
+    ) {
         val hCut = nowMs - RETENTION_HOURS * 3_600_000L
         val dCut = nowMs - RETENTION_DAYS * 86_400_000L
-        hourly.entries.removeAll { it.value.tsMs < hCut }
-        daily.entries.removeAll { it.value.tsMs < dCut }
+        hMap.entries.removeAll { it.value.tsMs < hCut }
+        dMap.entries.removeAll { it.value.tsMs < dCut }
+    }
+
+    private fun pruneLocked(nowMs: Long) {
+        pruneBucketMap(hourly, daily, nowMs)
     }
 
     private fun loadFromDiskLocked() {
@@ -961,34 +1193,7 @@ object AiTelemetryStore {
             }
             root.optJSONArray("recent")?.let { arr ->
                 for (i in 0 until minOf(arr.length(), MAX_RECENT)) {
-                    val o = arr.optJSONObject(i) ?: continue
-                    recent.add(
-                        Record(
-                            id = o.optString("id"),
-                            tsMs = o.optLong("tsMs"),
-                            modelId = o.optString("modelId", "unknown"),
-                            modelLabel = o.optString("modelLabel"),
-                            provider = o.optString("provider"),
-                            accountId = o.optString("accountId"),
-                            accountLabel = o.optString("accountLabel"),
-                            pool = o.optString("pool", "google"),
-                            isHybrid = o.optBoolean("isHybrid", false),
-                            status = o.optInt("status", 200),
-                            statusCategory = o.optString("statusCategory"),
-                            inputTokens = o.optLong("inputTokens"),
-                            outputTokens = o.optLong("outputTokens"),
-                            cachedTokens = o.optLong("cachedTokens"),
-                            totalTokens = o.optLong("totalTokens"),
-                            dnsAuthMs = o.optLong("dnsAuthMs"),
-                            ttftMs = o.optLong("ttftMs"),
-                            streamMs = o.optLong("streamMs"),
-                            totalLatencyMs = o.optLong("totalLatencyMs"),
-                            tokPerSec = o.optDouble("tokPerSec", 0.0),
-                            tpsDurMs = o.optLong("tpsDurMs", 0L),
-                            retryCount = o.optInt("retryCount", 0),
-                            errorSnippet = o.optString("errorSnippet"),
-                        ),
-                    )
+                    decodeRecord(arr.optJSONObject(i))?.let { recent.add(it) }
                 }
             }
             pruneLocked(System.currentTimeMillis())

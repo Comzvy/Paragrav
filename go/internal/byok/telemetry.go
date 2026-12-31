@@ -91,6 +91,18 @@ type telemetryPersisted struct {
 	Recent  []TelemetryRecord          `json:"recent"`
 }
 
+// TelemetryRawSnapshot exposes in-memory unaggregated buckets, recent records, and live
+// counters so multi-process hosts (e.g. Android combining Kotlin Google CloudCode telemetry
+// with the Go BYOK sidecar) can merge exact telemetry without disk debounce lag.
+type TelemetryRawSnapshot struct {
+	Version int                        `json:"version"`
+	SavedAt int64                      `json:"savedAtMs"`
+	Live    TelemetryLive              `json:"live"`
+	Hourly  map[string]telemetryBucket `json:"hourly"`
+	Daily   map[string]telemetryBucket `json:"daily"`
+	Recent  []TelemetryRecord          `json:"recent"`
+}
+
 // TelemetryQuery defines filter parameters for querying telemetry snapshots.
 type TelemetryQuery struct {
 	Range   string `json:"range"`   // "hour" | "day" | "month"
@@ -397,6 +409,50 @@ func (s *TelemetryStore) Reset() {
 	if s.filePath != "" {
 		s.saveToDiskLocked(time.Now().UnixMilli())
 	}
+}
+
+// RawSnapshot returns a race-free copy of unaggregated hourly/daily buckets, recent records,
+// and live stream counters.
+func (s *TelemetryStore) RawSnapshot() TelemetryRawSnapshot {
+	nowMs := time.Now().UTC().UnixMilli()
+	out := TelemetryRawSnapshot{
+		Version: telemetrySchemaVersion,
+		SavedAt: nowMs,
+		Live:    TelemetryLive{Status: "ok"},
+		Hourly:  make(map[string]telemetryBucket),
+		Daily:   make(map[string]telemetryBucket),
+		Recent:  make([]TelemetryRecord, 0),
+	}
+	if s == nil {
+		return out
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pruneLocked(nowMs)
+
+	for k, v := range s.hourly {
+		out.Hourly[k] = v
+	}
+	for k, v := range s.daily {
+		out.Daily[k] = v
+	}
+	out.Recent = append(out.Recent, s.recent...)
+
+	active := int(s.activeStreams.Load())
+	if active < 0 {
+		active = 0
+	}
+	liveTPS := math.Float64frombits(s.liveTPSBits.Load())
+	liveStatus := "ok"
+	if active > 0 {
+		liveStatus = "streaming"
+	}
+	out.Live = TelemetryLive{
+		ActiveStreams: active,
+		LiveTokPerSec: liveTPS,
+		Status:        liveStatus,
+	}
+	return out
 }
 
 func (s *TelemetryStore) mergeIntoBucket(m map[string]telemetryBucket, bucketKey string, bucketTsMs int64, rec TelemetryRecord) {
@@ -1156,7 +1212,8 @@ type UsageSnapshot struct {
 	ModelVersion string
 }
 
-// ParseUsageFromJSONPayload extracts usageMetadata from a single Gemini JSON response object.
+// ParseUsageFromJSONPayload extracts normalized token counts from Gemini `usageMetadata`
+// or OpenAI/Anthropic `usage` fields in a single JSON response object.
 func ParseUsageFromJSONPayload(raw []byte) UsageSnapshot {
 	var out UsageSnapshot
 	if len(raw) == 0 {
@@ -1172,6 +1229,10 @@ func ParseUsageFromJSONPayload(raw []byte) UsageSnapshot {
 	}
 	if mv, ok := target["modelVersion"].(string); ok && mv != "" {
 		out.ModelVersion = mv
+	} else if mv, ok := target["model"].(string); ok && mv != "" {
+		out.ModelVersion = mv
+	} else if mv, ok := root["model"].(string); ok && mv != "" {
+		out.ModelVersion = mv
 	}
 	um, _ := target["usageMetadata"].(map[string]any)
 	if um == nil {
@@ -1182,6 +1243,35 @@ func ParseUsageFromJSONPayload(raw []byte) UsageSnapshot {
 		outTok, _ := asInt(um["candidatesTokenCount"])
 		caTok, _ := asInt(um["cachedContentTokenCount"])
 		totTok, _ := asInt(um["totalTokenCount"])
+		out.InputTokens = int64(inTok)
+		out.OutputTokens = int64(outTok)
+		out.CachedTokens = int64(caTok)
+		out.TotalTokens = int64(totTok)
+		if out.TotalTokens <= 0 && (out.InputTokens > 0 || out.OutputTokens > 0) {
+			out.TotalTokens = out.InputTokens + out.OutputTokens
+		}
+		return out
+	}
+	usage, _ := target["usage"].(map[string]any)
+	if usage == nil {
+		usage, _ = root["usage"].(map[string]any)
+	}
+	if usage != nil {
+		inTok, _ := asInt(usage["prompt_tokens"])
+		if inTok == 0 {
+			inTok, _ = asInt(usage["input_tokens"])
+		}
+		outTok, _ := asInt(usage["completion_tokens"])
+		if outTok == 0 {
+			outTok, _ = asInt(usage["output_tokens"])
+		}
+		caTok, _ := asInt(usage["cache_read_input_tokens"])
+		if caTok == 0 {
+			if details, ok := usage["prompt_tokens_details"].(map[string]any); ok && details != nil {
+				caTok, _ = asInt(details["cached_tokens"])
+			}
+		}
+		totTok, _ := asInt(usage["total_tokens"])
 		out.InputTokens = int64(inTok)
 		out.OutputTokens = int64(outTok)
 		out.CachedTokens = int64(caTok)

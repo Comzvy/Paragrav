@@ -331,11 +331,16 @@ object AiModelManager {
 
     @JvmStatic
     fun getTelemetryJson(context: Context?, queryJson: String?): String =
-        AiTelemetryStore.queryJson(context, queryJson)
+        AiTelemetryStore.queryJson(
+            context,
+            queryJson,
+            GoByokSidecar.fetchTelemetryPayload(context?.filesDir),
+        )
 
     @JvmStatic
     fun resetTelemetry(context: Context?) {
         AiTelemetryStore.reset(context)
+        GoByokSidecar.resetTelemetry(context?.filesDir)
     }
 
     private fun invalidateCapabilityCacheForSpec(spec: AiProfileStore.ProfileSpec) {
@@ -2315,6 +2320,9 @@ object AiModelManager {
             var lastReason = ""
             var lastStatus = 502
 
+            val isStreamReq = baseReq.optBoolean("stream", false)
+            val isHybridReq = isOrchestratorModelId(cleanRequestedModel)
+
             for (i in chain.indices) {
                 val cand = chain[i]
                 val attemptReq = if (baseReqSerialized != null) JSONObject(baseReqSerialized) else baseReq
@@ -2330,11 +2338,36 @@ object AiModelManager {
                     applyEffortToOpenAiRequest(attemptReq, effectiveEffort, cand.providerId, cand.wireProtocol)
                 }
 
+                val poolName = if (explicitLocalHf || CloudCodeHybridProxy.isLocalProfile(cand)) "local" else "byok"
+                val acctLabel = cand.name.ifBlank { cand.providerId.ifBlank { "Custom API Key" } }
+                val telCap = AiTelemetryStore.CaptureOutputStream(trackedOut, isStreamReq)
+                val attemptOut = CloudCodeHybridProxy.CommitTrackingOutputStream(telCap)
                 val res = when (cand.wireProtocol) {
-                    "anthropic" -> attemptAnthropicChatViaOpenAi(cand, actualModelId, attemptReq, cooldownMs, trackedOut)
-                    "commandcode" -> attemptCommandCodeChatViaOpenAi(cand, actualModelId, attemptReq, cooldownMs, trackedOut)
-                    else -> attemptOpenAiChat(context, cand, attemptReq, cooldownMs, trackedOut)
+                    "anthropic" -> attemptAnthropicChatViaOpenAi(cand, actualModelId, attemptReq, cooldownMs, attemptOut)
+                    "commandcode" -> attemptCommandCodeChatViaOpenAi(cand, actualModelId, attemptReq, cooldownMs, attemptOut)
+                    else -> attemptOpenAiChat(context, cand, attemptReq, cooldownMs, attemptOut)
                 }
+                val recStatus = if (res.outcome == AttemptOutcome.SUCCEEDED) 200 else res.httpStatus
+                val errSnip = if (res.outcome != AttemptOutcome.SUCCEEDED) {
+                    res.decision?.shortReason ?: res.errorBody
+                } else {
+                    ""
+                }
+                telCap.finish(
+                    context,
+                    AiTelemetryStore.Record(
+                        modelId = actualModelId,
+                        modelLabel = actualModelId,
+                        provider = cand.providerId,
+                        accountId = "$poolName:${cand.id}",
+                        accountLabel = acctLabel,
+                        pool = poolName,
+                        isHybrid = isHybridReq,
+                        status = recStatus,
+                        retryCount = i,
+                        errorSnippet = errSnip,
+                    ),
+                )
 
                 if (res.outcome == AttemptOutcome.SUCCEEDED) {
                     health.recordSuccess(cand.id, System.currentTimeMillis())

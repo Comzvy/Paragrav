@@ -325,6 +325,149 @@ object GoByokSidecar {
     @JvmStatic
     fun isRunning(): Boolean = currentEndpoint() != null
 
+    /** Returns the runtime telemetry JSON file path persisted by the Go BYOK sidecar. */
+    @JvmStatic
+    internal fun sidecarTelemetryFile(filesDir: File): File =
+        File(File(filesDir, "runtime"), "ai_telemetry_v1.json")
+
+    /** Derives the loopback base URL (`http://127.0.0.1:<port>`) from [info]. */
+    private fun resolveLoopbackBaseUrl(info: StartupInfo): String? {
+        val candidate = info.healthUrl.takeIf { it.isNotBlank() } ?: info.cloudCodeUrl
+        if (!isLoopbackUrl(candidate)) return null
+        return try {
+            val u = URL(candidate)
+            val port = u.port
+            if (port <= 0) return null
+            "${u.protocol}://${u.host}:$port"
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    @JvmStatic
+    internal fun buildTelemetryUrl(info: StartupInfo, raw: Boolean): String? {
+        val base = resolveLoopbackBaseUrl(info) ?: return null
+        return if (raw) "$base/telemetry?raw=1" else "$base/telemetry?range=month"
+    }
+
+    @JvmStatic
+    internal fun buildTelemetryResetUrl(info: StartupInfo): String? {
+        val base = resolveLoopbackBaseUrl(info) ?: return null
+        return "$base/telemetry/reset"
+    }
+
+    /**
+     * Fetches telemetry recorded by the Go BYOK sidecar (live in-memory raw payload when
+     * supported, or disk-backed `runtime/ai_telemetry_v1.json` plus live snapshot overlay for
+     * older `agy-svc` binaries or when the sidecar is stopped).
+     */
+    @JvmStatic
+    internal fun fetchTelemetryPayload(filesDir: File?): AiTelemetryStore.SidecarTelemetryPayload? {
+        var rawJson: JSONObject? = null
+        var snapshotJson: JSONObject? = null
+        var activeStreams = 0
+        var liveTps = 0.0
+
+        val info = currentEndpoint()
+        if (info != null && isLoopbackUrl(info.cloudCodeUrl)) {
+            val rawUrl = buildTelemetryUrl(info, raw = true)
+            if (rawUrl != null) {
+                val resp = httpGetJson(rawUrl, timeoutMs = 1_500)
+                if (resp != null) {
+                    resp.optJSONObject("live")?.let { live ->
+                        activeStreams = live.optInt("activeStreams", 0).coerceAtLeast(0)
+                        liveTps = live.optDouble("liveTokPerSec", 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+                    }
+                    if (resp.has("hourly") || resp.has("daily")) {
+                        rawJson = resp
+                    } else if (resp.has("recent") || resp.has("summary")) {
+                        // Older prebuilt agy-svc ignores ?raw=1 and returns a TelemetrySnapshot.
+                        snapshotJson = resp
+                    }
+                }
+            }
+        }
+
+        if (rawJson == null && filesDir != null) {
+            val diskFile = sidecarTelemetryFile(filesDir)
+            if (diskFile.isFile && diskFile.length() > 0L) {
+                rawJson = try {
+                    JSONObject(diskFile.readText(StandardCharsets.UTF_8))
+                } catch (_: Throwable) {
+                    null
+                }
+            }
+        }
+
+        if (rawJson == null && snapshotJson == null && activeStreams == 0 && liveTps <= 0.0) {
+            return null
+        }
+        return AiTelemetryStore.SidecarTelemetryPayload(
+            rawJson = rawJson,
+            snapshotJson = snapshotJson,
+            activeStreams = activeStreams,
+            liveTokPerSec = liveTps
+        )
+    }
+
+    /** Clears Go BYOK sidecar telemetry both in memory (when running) and on disk. */
+    @JvmStatic
+    internal fun resetTelemetry(filesDir: File?) {
+        val info = currentEndpoint()
+        if (info != null) {
+            val resetUrl = buildTelemetryResetUrl(info)
+            if (resetUrl != null) {
+                httpPostEmpty(resetUrl, timeoutMs = 1_500)
+            }
+        }
+        if (filesDir != null) {
+            try {
+                val f = sidecarTelemetryFile(filesDir)
+                if (f.exists()) f.delete()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun httpGetJson(url: String, timeoutMs: Int): JSONObject? {
+        if (!isLoopbackUrl(url)) return null
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = URL(url).openConnection() as HttpURLConnection
+            conn.requestMethod = "GET"
+            conn.connectTimeout = timeoutMs
+            conn.readTimeout = timeoutMs
+            currentAuthToken()?.let { conn.setRequestProperty(HEADER_BYOK_TOKEN, it) }
+            val code = conn.responseCode
+            if (code !in 200..299) return null
+            val body = conn.inputStream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }
+                ?: return null
+            if (body.isBlank()) null else JSONObject(body)
+        } catch (_: Throwable) {
+            null
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    private fun httpPostEmpty(url: String, timeoutMs: Int): Boolean {
+        if (!isLoopbackUrl(url)) return false
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = URL(url).openConnection() as HttpURLConnection
+            conn.requestMethod = "POST"
+            conn.doOutput = false
+            conn.connectTimeout = timeoutMs
+            conn.readTimeout = timeoutMs
+            currentAuthToken()?.let { conn.setRequestProperty(HEADER_BYOK_TOKEN, it) }
+            conn.responseCode in 200..299
+        } catch (_: Throwable) {
+            false
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
     /** Returns the private runtime config file path used by the Go BYOK sidecar. */
     @JvmStatic
     internal fun sidecarConfigFile(filesDir: File): File =

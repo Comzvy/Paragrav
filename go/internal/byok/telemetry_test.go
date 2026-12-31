@@ -246,3 +246,77 @@ func TestTelemetryWeightedTPSAndShortStreamGuard(t *testing.T) {
 		t.Fatalf("content SSE chunk not detected as token content")
 	}
 }
+
+func TestTelemetryRawEndpointAndMultiProviderUsage(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(cfgPath, []byte(`{"enabled":true,"profiles":[]}`), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	srv, err := NewHybridProxyServer(ServerOptions{
+		Host:       "127.0.0.1",
+		Port:       0,
+		ConfigPath: cfgPath,
+	})
+	if err != nil {
+		t.Fatalf("NewHybridProxyServer: %v", err)
+	}
+	defer srv.Stop(100 * time.Millisecond)
+
+	providers := []struct {
+		model    string
+		provider string
+		account  string
+		pool     string
+	}{
+		{"grok-4.7", "xai", "byok:prof_xai", "byok"},
+		{"claude-sonnet-4", "commandcode", "byok:prof_cc", "byok"},
+		{"gpt-5", "opencode", "byok:prof_oc", "byok"},
+		{"future-v1", "future-provider", "byok:prof_future", "byok"},
+	}
+	for _, p := range providers {
+		srv.Telemetry().Record(TelemetryRecord{
+			ModelID:        p.model,
+			Provider:       p.provider,
+			AccountID:      p.account,
+			Pool:           p.pool,
+			Status:         200,
+			InputTokens:    120,
+			OutputTokens:   30,
+			TotalLatencyMs: 500,
+		})
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/telemetry?raw=1", nil)
+	req.Header.Set(HeaderByokToken, srv.AuthToken())
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /telemetry?raw=1 status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var raw TelemetryRawSnapshot
+	if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
+		t.Fatalf("unmarshal raw snapshot: %v", err)
+	}
+	if len(raw.Recent) != len(providers) || len(raw.Hourly) == 0 || len(raw.Daily) == 0 {
+		t.Fatalf("unexpected raw snapshot counts: recent=%d hourly=%d daily=%d", len(raw.Recent), len(raw.Hourly), len(raw.Daily))
+	}
+
+	// Unauthenticated raw request must be rejected.
+	unauthReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/telemetry?raw=1", nil)
+	unauthRec := httptest.NewRecorder()
+	srv.ServeHTTP(unauthRec, unauthReq)
+	if unauthRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for unauthenticated /telemetry?raw=1, got %d", unauthRec.Code)
+	}
+
+	// OpenAI and Anthropic usage fallback parsing.
+	oai := ParseUsageFromJSONPayload([]byte(`{"model":"grok-4.7","usage":{"prompt_tokens":90,"completion_tokens":45,"total_tokens":135,"prompt_tokens_details":{"cached_tokens":20}}}`))
+	if oai.ModelVersion != "grok-4.7" || oai.InputTokens != 90 || oai.OutputTokens != 45 || oai.CachedTokens != 20 || oai.TotalTokens != 135 {
+		t.Fatalf("unexpected OpenAI usage parse: %+v", oai)
+	}
+	anth := ParseUsageFromJSONPayload([]byte(`{"model":"claude-sonnet-4","usage":{"input_tokens":60,"output_tokens":30,"cache_read_input_tokens":15}}`))
+	if anth.ModelVersion != "claude-sonnet-4" || anth.InputTokens != 60 || anth.OutputTokens != 30 || anth.CachedTokens != 15 || anth.TotalTokens != 90 {
+		t.Fatalf("unexpected Anthropic usage parse: %+v", anth)
+	}
+}

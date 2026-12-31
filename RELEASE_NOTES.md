@@ -4,6 +4,21 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.6-rc.17
+
+Paragrav `v1.1.6-rc.17` (`versionCode 67`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.6-rc.16`, `v1.1.6-rc.15`, `v1.1.5`, and earlier `v1.x` releases.
+
+- **Automatic HTTPS Tunnel (Cloudflare Quick Tunnel & Tailscale Serve) on Desktop (`a1a1947`):**
+  - Added built-in `desktop/internal/tunnel` manager with opt-in 1-click **Cloudflare Quick Tunnel** (auto-downloads official `cloudflared` on first run, hidden window + kill-on-close job object, zero account required) and read-only **Tailscale Serve** auto-detection via `/__paragrav_remote_tunnel/{status,detect,start,stop}`.
+  - Hardened `RemoteHost` to trust `X-Forwarded-Proto: https` and `Cf-Visitor` strictly from loopback proxies (`127.0.0.1`/`::1`), fixing `Origin` checks, `https://`/`wss://` URL rewriting, and `Secure` session cookies behind HTTPS tunnels, plus automatic tunnel teardown when Direct Remote stops.
+  - Added Auto HTTPS Tunnel controls and Tailscale Serve chip directly in **Settings → Remote** and Standalone mode UI, automatically populating the Custom / Tunnel Base URL, pairing link, and QR code.
+- **Drawer Header Remote Switcher Icon (`f2258e4`):**
+  - Moved the remote switcher pill into the drawer header as a compact icon button (`web/src/patches/gemini_ui/dom-hooks.js`, `drawer.js`).
+- **Desktop File-Picker Crash Fix & OpenCode SPA Parity (`9735ac2`):**
+  - Fixed a Windows file-picker crash and aligned the Desktop OpenCode SPA proxy/boot flow with Android.
+
+---
+
 ## v1.1.6-rc.16
 
 Paragrav `v1.1.6-rc.16` (`versionCode 66`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.6-rc.15`, `v1.1.6-rc.14`, `v1.1.5`, and earlier `v1.x` releases.

@@ -309,6 +309,16 @@ type RemoteHostService interface {
 	SetWorkbenchBaseURL(url string)
 }
 
+// RemoteTunnelService manages an opt-in HTTPS Quick Tunnel (cloudflared) and
+// read-only Tailscale Serve auto-detection for Paragrav Desktop's Direct Remote Host.
+type RemoteTunnelService interface {
+	StatusJSON(ctx context.Context) string
+	DetectJSON(ctx context.Context) string
+	StartJSON(ctx context.Context) string
+	StopJSON() string
+	Stop()
+}
+
 // WorkbenchService owns the HTTP front-door (default http://127.0.0.1:45259)
 // serving web/ with boot injection, ConnectRPC + WebSocket proxying,
 // SidecarAuthProxy, /__paragrav_bridge/*, /__paragrav_events, and standalone fallback.

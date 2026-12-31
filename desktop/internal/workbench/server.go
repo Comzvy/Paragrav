@@ -70,6 +70,10 @@ type Options struct {
 	// CoreDownloader optionally provides 1-click official Windows core download over /__paragrav_core/*.
 	CoreDownloader contracts.CoreDownloaderService
 
+	// RemoteTunnel optionally provides Cloudflare Quick Tunnel + Tailscale Serve
+	// auto-detection over /__paragrav_remote_tunnel/*.
+	RemoteTunnel contracts.RemoteTunnelService
+
 	// OpenCode optionally provides the second engine supervisor + binary downloader over /__paragrav_opencode/* and /__oc_api/*.
 	OpenCode           contracts.OpenCodeService
 	OpenCodeDownloader contracts.OpenCodeDownloaderService
@@ -499,6 +503,9 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case strings.HasPrefix(path, "/__paragrav_core/"):
 		s.handleCoreDownload(w, r)
+		return
+	case strings.HasPrefix(path, "/__paragrav_remote_tunnel/"):
+		s.handleRemoteTunnel(w, r)
 		return
 	case strings.HasPrefix(path, "/__paragrav_opencode"):
 		s.handleOpenCodeStatic(w, r)

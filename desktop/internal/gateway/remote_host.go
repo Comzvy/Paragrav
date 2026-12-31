@@ -113,6 +113,7 @@ type RemoteHost struct {
 	listener          net.Listener
 	httpServer        *http.Server
 	serverCancel      context.CancelFunc
+	onStopFn          func()
 
 	sessionsMu    sync.Mutex
 	sessions      map[string]*remoteSession
@@ -202,6 +203,14 @@ func (rh *RemoteHost) workbenchCookieHeader(existing string) string {
 func (rh *RemoteHost) SetDeviceName(name string) {
 	rh.mu.Lock()
 	rh.deviceName = strings.TrimSpace(name)
+	rh.mu.Unlock()
+}
+
+// SetOnStop registers an optional callback invoked whenever Stop transitions
+// the Remote Control Host off (e.g. to tear down an attached quick tunnel).
+func (rh *RemoteHost) SetOnStop(fn func()) {
+	rh.mu.Lock()
+	rh.onStopFn = fn
 	rh.mu.Unlock()
 }
 
@@ -313,6 +322,7 @@ func (rh *RemoteHost) Stop(ctx context.Context) error {
 	httpSrv := rh.httpServer
 	ln := rh.listener
 	cancel := rh.serverCancel
+	onStop := rh.onStopFn
 	rh.enabled = false
 	rh.pairingToken = ""
 	rh.boundPort = 0
@@ -320,6 +330,10 @@ func (rh *RemoteHost) Stop(ctx context.Context) error {
 	rh.listener = nil
 	rh.serverCancel = nil
 	rh.mu.Unlock()
+
+	if onStop != nil && wasEnabled {
+		onStop()
+	}
 
 	if cancel != nil {
 		cancel()
@@ -756,6 +770,7 @@ func (rh *RemoteHost) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			Value:    sid,
 			Path:     "/",
 			HttpOnly: true,
+			Secure:   effectiveRemoteScheme(r) == "https",
 			SameSite: http.SameSiteStrictMode,
 		})
 
@@ -857,7 +872,8 @@ func (rh *RemoteHost) handleHTTPProxy(w http.ResponseWriter, r *http.Request, ta
 			incomingHost = fmt.Sprintf("127.0.0.1:%d", st.Port)
 		}
 	}
-	incomingPort := extractHostPort(incomingHost, 80)
+	incomingScheme := effectiveRemoteScheme(r)
+	incomingPort := extractHostPort(incomingHost, defaultPortForScheme(incomingScheme))
 	targetOrigin := target.Scheme + "://" + target.Host
 	targetPort := extractHostPort(target.Host, 80)
 
@@ -895,9 +911,9 @@ func (rh *RemoteHost) handleHTTPProxy(w http.ResponseWriter, r *http.Request, ta
 			pr.Out.Header.Set("Accept-Encoding", "identity")
 		},
 		ModifyResponse: func(resp *http.Response) error {
-			// Rewrite Location redirects pointing to local loopback Workbench back to LAN host.
+			// Rewrite Location redirects pointing to local loopback Workbench back to LAN/tunnel host.
 			if loc := resp.Header.Get("Location"); loc != "" {
-				resp.Header.Set("Location", rewriteLoopbackOriginString(loc, target.Host, incomingHost))
+				resp.Header.Set("Location", rewriteLoopbackOriginStringWithScheme(loc, target.Host, incomingScheme, incomingHost))
 			}
 
 			// Never rewrite proxied sidecar HTML with host LAN/platform scripts.
@@ -931,7 +947,7 @@ func (rh *RemoteHost) handleHTTPProxy(w http.ResponseWriter, r *http.Request, ta
 				if len(raw) > maxRemoteHTMLRewriteSz {
 					return errors.New("HTML response exceeds rewrite size limit")
 				}
-				rewritten := rewriteBootHTMLForLANWithMode(string(raw), target.Host, targetPort, incomingHost, incomingPort, forceMobileClient)
+				rewritten := rewriteBootHTMLForLANWithScheme(string(raw), target.Host, targetPort, incomingScheme, incomingHost, incomingPort, forceMobileClient)
 				raw = []byte(rewritten)
 				resp.Body = io.NopCloser(bytes.NewReader(raw))
 				resp.ContentLength = int64(len(raw))
@@ -1473,13 +1489,70 @@ func isValidRemoteOrigin(r *http.Request) bool {
 		reqPort = p
 	} else {
 		reqHostname = strings.TrimSuffix(strings.TrimPrefix(reqHost, "["), "]")
-		if r.TLS != nil {
+		if effectiveRemoteScheme(r) == "https" {
 			reqPort = "443"
 		} else {
 			reqPort = "80"
 		}
 	}
 	return strings.EqualFold(originHost, reqHostname) && originPort == reqPort
+}
+
+func isLoopbackRemoteAddr(remoteAddr string) bool {
+	trimmed := strings.TrimSpace(remoteAddr)
+	if trimmed == "" {
+		return false
+	}
+	host := trimmed
+	if h, _, err := net.SplitHostPort(trimmed); err == nil {
+		host = h
+	}
+	host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func defaultPortForScheme(scheme string) int {
+	if strings.EqualFold(scheme, "https") {
+		return 443
+	}
+	return 80
+}
+
+// effectiveRemoteScheme returns "https" when the connection uses TLS or arrives
+// from a trusted loopback reverse proxy (cloudflared / tailscale serve) carrying
+// X-Forwarded-Proto: https or Cf-Visitor: {"scheme":"https"}.
+func effectiveRemoteScheme(r *http.Request) string {
+	if r == nil {
+		return "http"
+	}
+	if r.TLS != nil {
+		return "https"
+	}
+	if !isLoopbackRemoteAddr(r.RemoteAddr) {
+		return "http"
+	}
+	if xfp := strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")); xfp != "" {
+		first := strings.TrimSpace(strings.Split(xfp, ",")[0])
+		if strings.EqualFold(first, "https") {
+			return "https"
+		}
+		if strings.EqualFold(first, "http") {
+			return "http"
+		}
+	}
+	if cfv := strings.TrimSpace(r.Header.Get("Cf-Visitor")); cfv != "" {
+		var parsed struct {
+			Scheme string `json:"scheme"`
+		}
+		if err := json.Unmarshal([]byte(cfv), &parsed); err == nil && strings.EqualFold(strings.TrimSpace(parsed.Scheme), "https") {
+			return "https"
+		}
+	}
+	return "http"
 }
 
 func isWSUpgradeRequest(r *http.Request) bool {
@@ -1536,24 +1609,38 @@ func extractHostPort(host string, fallback int) int {
 }
 
 func rewriteLoopbackOriginString(s, targetHost, incomingHost string) string {
-	if targetHost == "" || incomingHost == "" || targetHost == incomingHost {
+	return rewriteLoopbackOriginStringWithScheme(s, targetHost, "http", incomingHost)
+}
+
+func rewriteLoopbackOriginStringWithScheme(s, targetHost, incomingScheme, incomingHost string) string {
+	if targetHost == "" || incomingHost == "" || (targetHost == incomingHost && !strings.EqualFold(incomingScheme, "https")) {
 		return s
 	}
-	out := strings.ReplaceAll(s, "http://"+targetHost, "http://"+incomingHost)
-	out = strings.ReplaceAll(out, "ws://"+targetHost, "ws://"+incomingHost)
+	httpScheme := "http"
+	wsScheme := "ws"
+	if strings.EqualFold(incomingScheme, "https") {
+		httpScheme = "https"
+		wsScheme = "wss"
+	}
+	out := strings.ReplaceAll(s, "http://"+targetHost, httpScheme+"://"+incomingHost)
+	out = strings.ReplaceAll(out, "ws://"+targetHost, wsScheme+"://"+incomingHost)
 	if _, port, err := net.SplitHostPort(targetHost); err == nil && port != "" {
-		out = strings.ReplaceAll(out, "http://localhost:"+port, "http://"+incomingHost)
-		out = strings.ReplaceAll(out, "ws://localhost:"+port, "ws://"+incomingHost)
+		out = strings.ReplaceAll(out, "http://localhost:"+port, httpScheme+"://"+incomingHost)
+		out = strings.ReplaceAll(out, "ws://localhost:"+port, wsScheme+"://"+incomingHost)
 	}
 	return out
 }
 
 func rewriteBootHTMLForLAN(html, targetHost string, targetPort int, incomingHost string, incomingPort int) string {
-	return rewriteBootHTMLForLANWithMode(html, targetHost, targetPort, incomingHost, incomingPort, false)
+	return rewriteBootHTMLForLANWithScheme(html, targetHost, targetPort, "http", incomingHost, incomingPort, false)
 }
 
 func rewriteBootHTMLForLANWithMode(html, targetHost string, targetPort int, incomingHost string, incomingPort int, forceMobileClient bool) string {
-	out := rewriteLoopbackOriginString(html, targetHost, incomingHost)
+	return rewriteBootHTMLForLANWithScheme(html, targetHost, targetPort, "http", incomingHost, incomingPort, forceMobileClient)
+}
+
+func rewriteBootHTMLForLANWithScheme(html, targetHost string, targetPort int, incomingScheme, incomingHost string, incomingPort int, forceMobileClient bool) string {
+	out := rewriteLoopbackOriginStringWithScheme(html, targetHost, incomingScheme, incomingHost)
 	if targetPort > 0 && incomingPort > 0 && targetPort != incomingPort {
 		out = strings.ReplaceAll(out, fmt.Sprintf(`"enginePort":%d`, targetPort), fmt.Sprintf(`"enginePort":%d`, incomingPort))
 		out = strings.ReplaceAll(out, fmt.Sprintf(`"enginePort":"%d"`, targetPort), fmt.Sprintf(`"enginePort":"%d"`, incomingPort))

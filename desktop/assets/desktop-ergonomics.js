@@ -2760,8 +2760,174 @@
     copied: false,
     copyTimer: 0,
     lastError: '',
-    lanExpanded: false
+    lanExpanded: false,
+    tunnel: {
+      loaded: false,
+      loading: false,
+      busy: false,
+      state: 'idle',
+      installed: false,
+      tunnelUrl: '',
+      percent: 0,
+      message: '',
+      lastError: '',
+      tailscaleInstalled: false,
+      tailscaleServeUrl: '',
+      tailscaleDnsName: '',
+      tailscaleIp: '',
+      pollTimer: 0,
+      autoAppliedUrl: '',
+      tailscaleDismissed: false
+    }
   };
+
+  function clearRemoteTunnelPollTimer() {
+    if (remoteHostState.tunnel.pollTimer) {
+      global.clearTimeout(remoteHostState.tunnel.pollTimer);
+      remoteHostState.tunnel.pollTimer = 0;
+    }
+  }
+
+  function remoteTunnelFetch(action, method) {
+    if (typeof global.fetch !== 'function') {
+      return Promise.reject(new Error('Fetch unavailable'));
+    }
+    var headers = { 'X-Paragrav-Bridge-Token': tok() };
+    return global.fetch('/__paragrav_remote_tunnel/' + action, {
+      method: method || 'GET',
+      cache: 'no-store',
+      headers: headers
+    }).then(function (resp) {
+      return resp.json().then(function (data) {
+        if (!resp.ok && (!data || !data.lastError && !data.error)) {
+          throw new Error('HTTP ' + resp.status);
+        }
+        return data;
+      });
+    });
+  }
+
+  function applyRemoteTunnelPayload(data, shouldRerender) {
+    if (!data || typeof data !== 'object') return;
+    var ts = remoteHostState.tunnel;
+    var prevKey = [
+      ts.state, ts.installed, ts.tunnelUrl, ts.percent,
+      ts.message, ts.lastError, ts.tailscaleServeUrl, ts.tailscaleIp
+    ].join('|');
+
+    var prevAutoUrl = ts.autoAppliedUrl;
+    ts.loaded = true;
+    ts.loading = false;
+    ts.state = String(data.state || 'idle');
+    ts.installed = Boolean(data.installed);
+    ts.tunnelUrl = String(data.tunnelUrl || '').trim();
+    ts.percent = typeof data.percent === 'number' ? data.percent : 0;
+    ts.message = String(data.message || '').trim();
+    ts.lastError = String(data.lastError || data.error || '').trim();
+    ts.tailscaleInstalled = Boolean(data.tailscaleInstalled);
+    ts.tailscaleServeUrl = String(data.tailscaleServeUrl || '').trim();
+    ts.tailscaleDnsName = String(data.tailscaleDnsName || '').trim();
+    ts.tailscaleIp = String(data.tailscaleIp || '').trim();
+
+    if (ts.state === 'active' && ts.tunnelUrl) {
+      if (remoteHostState.customBaseUrl !== ts.tunnelUrl) {
+        remoteHostState.customBaseUrl = ts.tunnelUrl;
+        remoteHostState.customBaseDraft = ts.tunnelUrl;
+        remoteHostState.customUrlError = '';
+        ts.autoAppliedUrl = ts.tunnelUrl;
+      }
+    } else if (ts.state === 'idle' || ts.state === 'error') {
+      if (prevAutoUrl && remoteHostState.customBaseUrl === prevAutoUrl) {
+        var savedManual = loadSavedCustomBaseUrl();
+        remoteHostState.customBaseUrl = savedManual;
+        remoteHostState.customBaseDraft = savedManual;
+        ts.autoAppliedUrl = '';
+      }
+      if (!remoteHostState.customBaseUrl && ts.tailscaleServeUrl && !ts.tailscaleDismissed) {
+        remoteHostState.customBaseUrl = ts.tailscaleServeUrl;
+        remoteHostState.customBaseDraft = ts.tailscaleServeUrl;
+        remoteHostState.customUrlError = '';
+        ts.autoAppliedUrl = ts.tailscaleServeUrl;
+      }
+    }
+
+    clearRemoteTunnelPollTimer();
+    if (ts.state === 'downloading' || ts.state === 'starting') {
+      ts.pollTimer = global.setTimeout(function () {
+        if (!getActiveRemoteHostPanel()) {
+          clearRemoteTunnelPollTimer();
+          return;
+        }
+        refreshRemoteTunnelStatus(false);
+      }, 1000);
+    } else if (ts.state === 'idle' && !ts.tailscaleServeUrl && ts.tailscaleInstalled && !ts.loaded) {
+      ts.pollTimer = global.setTimeout(function () {
+        if (getActiveRemoteHostPanel()) refreshRemoteTunnelStatus(false);
+      }, 1200);
+    }
+
+    var nextKey = [
+      ts.state, ts.installed, ts.tunnelUrl, ts.percent,
+      ts.message, ts.lastError, ts.tailscaleServeUrl, ts.tailscaleIp
+    ].join('|');
+    if (shouldRerender && nextKey !== prevKey) {
+      rerenderActiveRemoteHostPanel();
+    }
+  }
+
+  function refreshRemoteTunnelStatus(forceDetect) {
+    var ts = remoteHostState.tunnel;
+    if (ts.loading) return;
+    ts.loading = true;
+    var req = forceDetect ? remoteTunnelFetch('detect', 'POST') : remoteTunnelFetch('status', 'GET');
+    req.then(function (data) {
+      applyRemoteTunnelPayload(data, true);
+      if (forceDetect) {
+        rerenderActiveRemoteHostPanel();
+      }
+    }).catch(function () {
+      ts.loading = false;
+      ts.loaded = true;
+    });
+  }
+
+  function startRemoteQuickTunnel(panel) {
+    var ts = remoteHostState.tunnel;
+    if (ts.busy) return;
+    ts.busy = true;
+    ts.lastError = '';
+    ts.tailscaleDismissed = false;
+    rerenderActiveRemoteHostPanel();
+    remoteTunnelFetch('start', 'POST').then(function (data) {
+      ts.busy = false;
+      applyRemoteTunnelPayload(data, false);
+      if (panel && panel.isConnected) renderRemoteHostPanel(panel);
+      else rerenderActiveRemoteHostPanel();
+    }).catch(function (err) {
+      ts.busy = false;
+      ts.state = 'error';
+      ts.lastError = String((err && err.message) || err || 'Failed to start Quick Tunnel');
+      if (panel && panel.isConnected) renderRemoteHostPanel(panel);
+      else rerenderActiveRemoteHostPanel();
+    });
+  }
+
+  function stopRemoteQuickTunnel(panel) {
+    var ts = remoteHostState.tunnel;
+    if (ts.busy) return;
+    ts.busy = true;
+    rerenderActiveRemoteHostPanel();
+    remoteTunnelFetch('stop', 'POST').then(function (data) {
+      ts.busy = false;
+      applyRemoteTunnelPayload(data, false);
+      if (panel && panel.isConnected) renderRemoteHostPanel(panel);
+      else rerenderActiveRemoteHostPanel();
+    }).catch(function () {
+      ts.busy = false;
+      if (panel && panel.isConnected) renderRemoteHostPanel(panel);
+      else rerenderActiveRemoteHostPanel();
+    });
+  }
 
   var nativeRemoteState = {
     prefEnabled: false,
@@ -3167,6 +3333,23 @@
         remoteHostState.data = next;
         remoteHostState.lastError = next.error ? String(next.error) : '';
       }
+      if (!nextEnabled) {
+        clearRemoteTunnelPollTimer();
+        var prevAuto = remoteHostState.tunnel.autoAppliedUrl;
+        remoteHostState.tunnel.state = 'idle';
+        remoteHostState.tunnel.tunnelUrl = '';
+        remoteHostState.tunnel.message = '';
+        remoteHostState.tunnel.lastError = '';
+        remoteHostState.tunnel.autoAppliedUrl = '';
+        if (prevAuto && remoteHostState.customBaseUrl === prevAuto) {
+          var saved = loadSavedCustomBaseUrl();
+          remoteHostState.customBaseUrl = saved;
+          remoteHostState.customBaseDraft = saved;
+        }
+      } else {
+        remoteHostState.tunnel.loaded = false;
+        refreshRemoteTunnelStatus(false);
+      }
     } catch (e) {
       remoteHostState.lastError = String((e && e.message) || e || 'Failed to toggle Direct Remote Control');
     } finally {
@@ -3185,6 +3368,9 @@
       remoteHostState.selectedIp = lanIps[0];
     }
     var pairingUrl = buildPairingUrlForIp(st, remoteHostState.selectedIp);
+    if (enabled && !remoteHostState.tunnel.loaded && !remoteHostState.tunnel.loading) {
+      refreshRemoteTunnelStatus(false);
+    }
 
     var details = doc.createElement('details');
     details.className = 'agy-rh-lan-details' + (isByokOnly ? ' agy-rh-lan-primary' : '');
@@ -3359,6 +3545,8 @@
               remoteHostState.customBaseUrl = '';
               remoteHostState.customBaseDraft = '';
               remoteHostState.customUrlError = '';
+              remoteHostState.tunnel.autoAppliedUrl = '';
+              remoteHostState.tunnel.tailscaleDismissed = true;
               saveCustomBaseUrl('');
               renderRemoteHostPanel(panel);
             });
@@ -3366,6 +3554,130 @@
           })(lanIps[i]);
         }
         info.appendChild(chips);
+      }
+
+      // Auto HTTPS Tunnel (Cloudflare Quick Tunnel + Tailscale Serve auto-detect)
+      var ts = remoteHostState.tunnel;
+      var tunnelLblRow = doc.createElement('div');
+      tunnelLblRow.className = 'agy-rh-tunnel-head';
+      var tunnelLbl = doc.createElement('div');
+      tunnelLbl.className = 'agy-rh-field-label';
+      tunnelLbl.textContent = 'Auto HTTPS Tunnel (Internet / 5G, No Account)';
+      tunnelLblRow.appendChild(tunnelLbl);
+
+      var tunnelBadge = doc.createElement('span');
+      tunnelBadge.setAttribute('data-testid', 'agy-rh-tunnel-status');
+      if (ts.state === 'active' && ts.tunnelUrl) {
+        tunnelBadge.className = 'agy-rh-badge active';
+        tunnelBadge.textContent = 'Quick Tunnel Active';
+      } else if (ts.state === 'downloading') {
+        tunnelBadge.className = 'agy-rh-badge starting';
+        tunnelBadge.textContent = ts.percent > 0 ? ('Downloading ' + ts.percent + '%') : 'Downloading...';
+      } else if (ts.state === 'starting') {
+        tunnelBadge.className = 'agy-rh-badge starting';
+        tunnelBadge.textContent = 'Starting...';
+      } else if (ts.state === 'error') {
+        tunnelBadge.className = 'agy-rh-badge warn';
+        tunnelBadge.textContent = 'Tunnel Error';
+      } else if (ts.tailscaleServeUrl) {
+        tunnelBadge.className = 'agy-rh-badge active';
+        tunnelBadge.textContent = 'Tailscale Serve Detected';
+      } else {
+        tunnelBadge.className = 'agy-rh-badge';
+        tunnelBadge.textContent = 'Off';
+      }
+      tunnelLblRow.appendChild(tunnelBadge);
+      info.appendChild(tunnelLblRow);
+
+      var tunnelRow = doc.createElement('div');
+      tunnelRow.className = 'agy-rh-actions agy-rh-tunnel-row';
+
+      if (ts.state === 'active' || ts.state === 'downloading' || ts.state === 'starting') {
+        var stopTunBtn = doc.createElement('button');
+        stopTunBtn.type = 'button';
+        stopTunBtn.className = 'agy-remote-btn';
+        stopTunBtn.setAttribute('data-testid', 'agy-rh-tunnel-stop-btn');
+        stopTunBtn.disabled = ts.busy;
+        stopTunBtn.textContent = ts.state === 'active' ? 'Stop Quick Tunnel' : 'Cancel Tunnel';
+        stopTunBtn.addEventListener('click', function () {
+          stopRemoteQuickTunnel(panel);
+        });
+        tunnelRow.appendChild(stopTunBtn);
+      } else {
+        var startTunBtn = doc.createElement('button');
+        startTunBtn.type = 'button';
+        startTunBtn.className = 'agy-remote-btn agy-remote-btn-primary';
+        startTunBtn.setAttribute('data-testid', 'agy-rh-tunnel-start-btn');
+        startTunBtn.disabled = ts.busy;
+        startTunBtn.textContent = ts.installed ? 'Start Quick Tunnel (HTTPS)' : 'Auto-Start Quick Tunnel (HTTPS)';
+        startTunBtn.addEventListener('click', function () {
+          startRemoteQuickTunnel(panel);
+        });
+        tunnelRow.appendChild(startTunBtn);
+      }
+
+      if (ts.state === 'active' && ts.tunnelUrl) {
+        var tunChip = doc.createElement('button');
+        tunChip.type = 'button';
+        tunChip.className = 'agy-rh-chip' + (remoteHostState.customBaseUrl === ts.tunnelUrl ? ' active' : '');
+        tunChip.textContent = ts.tunnelUrl.replace(/^https?:\/\//i, '');
+        tunChip.addEventListener('click', function () {
+          remoteHostState.customBaseUrl = ts.tunnelUrl;
+          remoteHostState.customBaseDraft = ts.tunnelUrl;
+          remoteHostState.customUrlError = '';
+          ts.autoAppliedUrl = ts.tunnelUrl;
+          renderRemoteHostPanel(panel);
+        });
+        tunnelRow.appendChild(tunChip);
+      }
+
+      if (ts.tailscaleServeUrl) {
+        var tsChip = doc.createElement('button');
+        tsChip.type = 'button';
+        tsChip.className = 'agy-rh-chip' + (remoteHostState.customBaseUrl === ts.tailscaleServeUrl ? ' active' : '');
+        tsChip.setAttribute('data-testid', 'agy-rh-tailscale-chip');
+        tsChip.textContent = 'Tailscale: ' + ts.tailscaleServeUrl.replace(/^https?:\/\//i, '');
+        tsChip.addEventListener('click', function () {
+          remoteHostState.customBaseUrl = ts.tailscaleServeUrl;
+          remoteHostState.customBaseDraft = ts.tailscaleServeUrl;
+          remoteHostState.customUrlError = '';
+          ts.tailscaleDismissed = false;
+          ts.autoAppliedUrl = ts.tailscaleServeUrl;
+          renderRemoteHostPanel(panel);
+        });
+        tunnelRow.appendChild(tsChip);
+      }
+
+      var detectBtn = doc.createElement('button');
+      detectBtn.type = 'button';
+      detectBtn.className = 'agy-remote-btn';
+      detectBtn.setAttribute('data-testid', 'agy-rh-tunnel-detect-btn');
+      detectBtn.disabled = ts.loading;
+      detectBtn.textContent = 'Detect';
+      detectBtn.addEventListener('click', function () {
+        refreshRemoteTunnelStatus(true);
+      });
+      tunnelRow.appendChild(detectBtn);
+      info.appendChild(tunnelRow);
+
+      if (ts.message && (ts.state === 'downloading' || ts.state === 'starting')) {
+        var tMsg = doc.createElement('div');
+        tMsg.className = 'agy-rh-hint';
+        tMsg.textContent = ts.message;
+        info.appendChild(tMsg);
+      } else if (ts.state === 'idle' && !ts.tailscaleServeUrl) {
+        var tHint = doc.createElement('div');
+        tHint.className = 'agy-rh-hint';
+        tHint.textContent = ts.installed
+          ? 'Cloudflare Quick Tunnel fills the HTTPS URL & QR automatically (no account needed).'
+          : 'First click auto-downloads official cloudflared and creates a free HTTPS tunnel URL (no account needed).';
+        info.appendChild(tHint);
+      }
+      if (ts.lastError) {
+        var tErr = doc.createElement('div');
+        tErr.className = 'agy-rh-err';
+        tErr.textContent = ts.lastError;
+        info.appendChild(tErr);
       }
 
       // Optional Custom / Tunnel URL (Tailscale / Cloudflare Tunnel / Reverse Proxy)
@@ -3396,6 +3708,7 @@
         remoteHostState.customUrlError = '';
         remoteHostState.customBaseUrl = res.value;
         remoteHostState.customBaseDraft = res.value;
+        remoteHostState.tunnel.autoAppliedUrl = '';
         saveCustomBaseUrl(res.value);
         renderRemoteHostPanel(panel);
       }
@@ -3424,6 +3737,8 @@
           remoteHostState.customBaseUrl = '';
           remoteHostState.customBaseDraft = '';
           remoteHostState.customUrlError = '';
+          remoteHostState.tunnel.autoAppliedUrl = '';
+          remoteHostState.tunnel.tailscaleDismissed = true;
           saveCustomBaseUrl('');
           renderRemoteHostPanel(panel);
         });

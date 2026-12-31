@@ -1074,6 +1074,13 @@
             <div style="flex:1 1 280px;min-width:0;display:flex;flex-direction:column;gap:8px;">
               <div class="mono-box" id="remote-host-url" style="max-height:72px;padding:8px 10px;user-select:all;"></div>
               <div class="btn-row" id="remote-host-ips"></div>
+              <div class="btn-row" style="align-items:center;flex-wrap:wrap;gap:6px;">
+                <button type="button" class="btn btn-sm btn-primary" id="btn-remote-tunnel-start">Start Quick Tunnel (HTTPS)</button>
+                <button type="button" class="btn btn-sm" id="btn-remote-tunnel-stop" style="display:none;">Stop Tunnel</button>
+                <button type="button" class="btn btn-sm" id="btn-remote-tunnel-detect">Detect</button>
+                <span class="chip" id="remote-tunnel-pill">Tunnel Off</span>
+              </div>
+              <div class="list-item-sub" id="remote-tunnel-msg" style="font-size:12px;">Cloudflare Quick Tunnel fills an HTTPS URL automatically (no account needed). Auto-detects Tailscale Serve if available.</div>
               <div class="btn-row">
                 <input type="text" id="remote-host-custom-url" placeholder="Optional: https://my-pc.ts.net or Cloudflare Tunnel URL" style="flex:1;" />
                 <button type="button" class="btn btn-sm" id="btn-remote-host-apply-url">Apply URL</button>
@@ -1462,14 +1469,98 @@
         var customInput = document.getElementById('remote-host-custom-url');
         var btnApplyUrl = document.getElementById('btn-remote-host-apply-url');
         var btnClearUrl = document.getElementById('btn-remote-host-clear-url');
+        var btnTunStart = document.getElementById('btn-remote-tunnel-start');
+        var btnTunStop = document.getElementById('btn-remote-tunnel-stop');
+        var btnTunDetect = document.getElementById('btn-remote-tunnel-detect');
+        var tunPill = document.getElementById('remote-tunnel-pill');
+        var tunMsg = document.getElementById('remote-tunnel-msg');
         if (!btnToggle || !bodyEl) return;
 
         var CUSTOM_KEY = 'paragrav.directRemote.customBaseUrl';
         var rhState = null;
         var selectedIp = '';
         var customBase = '';
+        var autoAppliedUrl = '';
+        var tailscaleDismissed = false;
+        var tunnelPollTimer = 0;
         try { customBase = String(localStorage.getItem(CUSTOM_KEY) || '').trim(); } catch (_) {}
         if (customInput) customInput.value = customBase;
+
+        function clearTunnelPoll() {
+          if (tunnelPollTimer) { clearTimeout(tunnelPollTimer); tunnelPollTimer = 0; }
+        }
+
+        function tunnelReq(action, method) {
+          return fetch('/__paragrav_remote_tunnel/' + action, {
+            method: method || 'GET',
+            cache: 'no-store',
+            headers: { 'X-Paragrav-Bridge-Token': tok() }
+          }).then(function (r) { return r.json(); });
+        }
+
+        function applyTunnelState(td) {
+          if (!td || typeof td !== 'object') return;
+          var state = String(td.state || 'idle');
+          var tUrl = String(td.tunnelUrl || '').trim();
+          var tsUrl = String(td.tailscaleServeUrl || '').trim();
+          var msg = String(td.message || td.lastError || '').trim();
+          var pct = typeof td.percent === 'number' ? td.percent : 0;
+
+          if (tunPill) {
+            tunPill.className = 'chip' + (state === 'active' || tsUrl ? ' ok' : (state === 'error' ? ' err' : ''));
+            if (state === 'active') tunPill.textContent = 'Tunnel Active';
+            else if (state === 'downloading') tunPill.textContent = pct > 0 ? ('Downloading ' + pct + '%') : 'Downloading...';
+            else if (state === 'starting') tunPill.textContent = 'Starting...';
+            else if (state === 'error') tunPill.textContent = 'Tunnel Error';
+            else if (tsUrl) tunPill.textContent = 'Tailscale Serve';
+            else tunPill.textContent = 'Tunnel Off';
+          }
+          if (btnTunStart) btnTunStart.style.display = (state === 'active' || state === 'downloading' || state === 'starting') ? 'none' : '';
+          if (btnTunStop) {
+            btnTunStop.style.display = (state === 'active' || state === 'downloading' || state === 'starting') ? '' : 'none';
+            btnTunStop.textContent = state === 'active' ? 'Stop Tunnel' : 'Cancel';
+          }
+          if (tunMsg) {
+            if (state === 'error' && td.lastError) tunMsg.textContent = String(td.lastError);
+            else if (state === 'active' && tUrl) tunMsg.textContent = 'Active: ' + tUrl;
+            else if (msg) tunMsg.textContent = msg;
+            else if (tsUrl) tunMsg.textContent = 'Detected Tailscale Serve: ' + tsUrl;
+            else tunMsg.textContent = 'Cloudflare Quick Tunnel fills an HTTPS URL automatically (no account needed).';
+          }
+
+          if (state === 'active' && tUrl) {
+            if (customBase !== tUrl) {
+              customBase = tUrl;
+              autoAppliedUrl = tUrl;
+              if (customInput) customInput.value = tUrl;
+              renderRemoteHost(rhState);
+            }
+          } else if (state === 'idle' || state === 'error') {
+            if (autoAppliedUrl && customBase === autoAppliedUrl) {
+              var saved = '';
+              try { saved = String(localStorage.getItem(CUSTOM_KEY) || '').trim(); } catch (_) {}
+              customBase = saved;
+              autoAppliedUrl = '';
+              if (customInput) customInput.value = saved;
+              renderRemoteHost(rhState);
+            }
+            if (!customBase && tsUrl && !tailscaleDismissed) {
+              customBase = tsUrl;
+              autoAppliedUrl = tsUrl;
+              if (customInput) customInput.value = tsUrl;
+              renderRemoteHost(rhState);
+            }
+          }
+
+          clearTunnelPoll();
+          if (state === 'downloading' || state === 'starting') {
+            tunnelPollTimer = setTimeout(refreshTunnelStatus, 1000);
+          }
+        }
+
+        function refreshTunnelStatus() {
+          tunnelReq('status', 'GET').then(applyTunnelState).catch(function () {});
+        }
 
         function buildDirectUrl(st) {
           if (!st || !st.enabled) return '';
@@ -1530,6 +1621,8 @@
                   c.addEventListener('click', function () {
                     selectedIp = ip;
                     customBase = '';
+                    autoAppliedUrl = '';
+                    tailscaleDismissed = true;
                     if (customInput) customInput.value = '';
                     try { localStorage.removeItem(CUSTOM_KEY); } catch (_) {}
                     renderRemoteHost(rhState);
@@ -1559,7 +1652,19 @@
           try {
             var nextOn = !(rhState && rhState.enabled);
             var raw = b.desktopSetRemoteHostEnabled(tok(), nextOn);
-            renderRemoteHost(raw ? JSON.parse(raw) : null);
+            var nextState = raw ? JSON.parse(raw) : null;
+            if (!nextOn) {
+              clearTunnelPoll();
+              if (autoAppliedUrl && customBase === autoAppliedUrl) {
+                var saved = '';
+                try { saved = String(localStorage.getItem(CUSTOM_KEY) || '').trim(); } catch (_) {}
+                customBase = saved;
+                autoAppliedUrl = '';
+                if (customInput) customInput.value = saved;
+              }
+            }
+            renderRemoteHost(nextState);
+            if (nextOn) refreshTunnelStatus();
           } catch (e) {
             setBanner('remote-host-banner', 'err', String((e && e.message) || e || 'Failed to toggle Direct Remote'));
           }
@@ -1609,6 +1714,7 @@
                 throw new Error('Invalid');
               }
               customBase = u.origin;
+              autoAppliedUrl = '';
               customInput.value = customBase;
               try { localStorage.setItem(CUSTOM_KEY, customBase); } catch (_) {}
               setBanner('remote-host-banner', 'ok', 'Custom tunnel URL applied to QR & pairing link.');
@@ -1622,6 +1728,8 @@
         if (btnClearUrl) {
           btnClearUrl.addEventListener('click', function () {
             customBase = '';
+            autoAppliedUrl = '';
+            tailscaleDismissed = true;
             if (customInput) customInput.value = '';
             try { localStorage.removeItem(CUSTOM_KEY); } catch (_) {}
             setBanner('remote-host-banner', '', '');
@@ -1629,7 +1737,27 @@
           });
         }
 
+        if (btnTunStart) {
+          btnTunStart.addEventListener('click', function () {
+            tailscaleDismissed = false;
+            tunnelReq('start', 'POST').then(applyTunnelState).catch(function (e) {
+              setBanner('remote-host-banner', 'err', String((e && e.message) || e || 'Failed to start Quick Tunnel'));
+            });
+          });
+        }
+        if (btnTunStop) {
+          btnTunStop.addEventListener('click', function () {
+            tunnelReq('stop', 'POST').then(applyTunnelState).catch(function () {});
+          });
+        }
+        if (btnTunDetect) {
+          btnTunDetect.addEventListener('click', function () {
+            tunnelReq('detect', 'POST').then(applyTunnelState).catch(function () {});
+          });
+        }
+
         refreshRemoteHost();
+        refreshTunnelStatus();
       })();
 
       // Sync persisted desktop prefs (sidebar width, minimizeToTray, zoom)

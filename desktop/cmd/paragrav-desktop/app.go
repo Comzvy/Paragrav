@@ -26,6 +26,7 @@ import (
 	"paragrav-desktop/internal/gateway"
 	"paragrav-desktop/internal/localai"
 	"paragrav-desktop/internal/opencode"
+	"paragrav-desktop/internal/tunnel"
 	"paragrav-desktop/internal/updater"
 	"paragrav-desktop/internal/win32"
 	"paragrav-desktop/internal/workbench"
@@ -158,6 +159,7 @@ type App struct {
 	engineSwitch   *openCodeEngineSwitcher
 	Bridge     *bridge.Dispatcher
 	RemoteLocalAI  *bridge.RemoteLocalAIBridge
+	RemoteTunnel   *tunnel.Manager
 	Updater        *updater.Service
 	CoreDownloader *core.Downloader
 	Workbench      *workbench.Server
@@ -350,6 +352,13 @@ func StartAppWithHooks(ctx context.Context, cfg CLIConfig, hooks BootHooks) (*Ap
 		},
 	})
 	app.RemoteHost = remoteHost
+	remoteTunnel := tunnel.NewManager(tunnel.Options{
+		InstallDir: filepath.Join(paths.DataDir, "tools", "cloudflared"),
+		RemoteHost: remoteHost,
+		Logger:     logger.Printf,
+	})
+	remoteHost.SetOnStop(remoteTunnel.Stop)
+	app.RemoteTunnel = remoteTunnel
 
 	reportStatus("Starting AI Gateway...")
 	gw, err := gateway.New(gateway.Options{
@@ -620,6 +629,7 @@ func StartAppWithHooks(ctx context.Context, cfg CLIConfig, hooks BootHooks) (*Ap
 		Notifications:      proxy,
 		Updater:            upd,
 		CoreDownloader:     coreDL,
+		RemoteTunnel:       remoteTunnel,
 		OpenCode:           ocSvc,
 		OpenCodeDownloader: openCodeDL,
 		OpenCodeSwitcher:   engineSw,
@@ -843,6 +853,9 @@ func (a *App) Stop(ctx context.Context) {
 		}
 		if a.Events != nil {
 			a.Events.SetScriptSink(nil)
+		}
+		if a.RemoteTunnel != nil {
+			a.RemoteTunnel.Stop()
 		}
 		if a.RemoteHost != nil {
 			if err := a.RemoteHost.Stop(stopCtx); err != nil {

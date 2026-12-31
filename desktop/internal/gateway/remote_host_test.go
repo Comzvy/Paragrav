@@ -729,3 +729,77 @@ func TestRemoteHostSecurityHardeningDirectCookieOriginHostAndRedirect(t *testing
 		t.Fatalf("M10 regression: expected 302 Location=/, got %d Location=%q", redirRec.Code, redirRec.Header().Get("Location"))
 	}
 }
+
+func TestRemoteHostHTTPSTunnelProxyHeadersAndOnStop(t *testing.T) {
+	wb := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = fmt.Fprintf(w, `<script>var u="http://%s/api";var ws="ws://%s/ws";window.__AG_DESKTOP_PLATFORM__="windows";</script>`, r.Host, r.Host)
+	}))
+	defer wb.Close()
+
+	stoppedCalled := 0
+	rh := NewRemoteHost(RemoteHostOptions{
+		BindHost:         "127.0.0.1",
+		EphemeralPort:    true,
+		WorkbenchBaseURL: wb.URL,
+	})
+	rh.SetOnStop(func() { stoppedCalled++ })
+	if err := rh.Start(context.Background()); err != nil {
+		t.Fatalf("RemoteHost.Start: %v", err)
+	}
+	defer func() { _ = rh.Stop(context.Background()) }()
+	st := rh.State()
+
+	// 1. Loopback proxy carrying X-Forwarded-Proto: https gets Secure cookie.
+	pairReq := httptest.NewRequest(http.MethodGet, "/?remote_token="+st.Token, nil)
+	pairReq.RemoteAddr = "127.0.0.1:54321"
+	pairReq.Host = "demo-tunnel.trycloudflare.com"
+	pairReq.Header.Set("X-Forwarded-Proto", "https")
+	pairRec := httptest.NewRecorder()
+	rh.serveHTTP(pairRec, pairReq)
+	if pairRec.Code != http.StatusFound {
+		t.Fatalf("expected 302 pairing redirect, got %d", pairRec.Code)
+	}
+	cookies := pairRec.Result().Cookies()
+	if len(cookies) == 0 || !cookies[0].Secure {
+		t.Fatalf("expected Secure session cookie behind HTTPS tunnel, got %+v", cookies)
+	}
+
+	// 2. Origin https://demo-tunnel.trycloudflare.com passes when forwarded from loopback.
+	okReq := httptest.NewRequest(http.MethodGet, "/", nil)
+	okReq.RemoteAddr = "127.0.0.1:54321"
+	okReq.Host = "demo-tunnel.trycloudflare.com"
+	okReq.Header.Set("Origin", "https://demo-tunnel.trycloudflare.com")
+	okReq.Header.Set("Cf-Visitor", `{"scheme":"https"}`)
+	okReq.Header.Set(remoteTokenHeaderName, st.Token)
+	okRec := httptest.NewRecorder()
+	rh.serveHTTP(okRec, okReq)
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 behind Cloudflare HTTPS tunnel, got %d body=%s", okRec.Code, okRec.Body.String())
+	}
+	body := okRec.Body.String()
+	if !strings.Contains(body, "https://demo-tunnel.trycloudflare.com/api") || !strings.Contains(body, "wss://demo-tunnel.trycloudflare.com/ws") {
+		t.Fatalf("expected https/wss rewrite in HTML body, got: %s", body)
+	}
+
+	// 3. Non-loopback client spoofing X-Forwarded-Proto: https MUST be rejected (403).
+	spoofReq := httptest.NewRequest(http.MethodGet, "/", nil)
+	spoofReq.RemoteAddr = "192.168.1.55:54321"
+	spoofReq.Host = "demo-tunnel.trycloudflare.com"
+	spoofReq.Header.Set("Origin", "https://demo-tunnel.trycloudflare.com")
+	spoofReq.Header.Set("X-Forwarded-Proto", "https")
+	spoofReq.Header.Set(remoteTokenHeaderName, st.Token)
+	spoofRec := httptest.NewRecorder()
+	rh.serveHTTP(spoofRec, spoofReq)
+	if spoofRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when non-loopback client spoofs X-Forwarded-Proto: https, got %d", spoofRec.Code)
+	}
+
+	// 4. Stop invokes OnStop hook exactly once.
+	if err := rh.Stop(context.Background()); err != nil {
+		t.Fatalf("RemoteHost.Stop: %v", err)
+	}
+	if stoppedCalled != 1 {
+		t.Fatalf("expected OnStop called once, got %d", stoppedCalled)
+	}
+}

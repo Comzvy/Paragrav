@@ -1997,6 +1997,19 @@ html.dark .agy-rh-info-note {
   align-items: center;
 }
 
+.agy-rh-tunnel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.agy-rh-tunnel-row {
+  margin-top: 2px;
+  align-items: center;
+}
+
 html[data-agy-direct-remote="true"] #agy-desktop-remote-host-panel {
   display: none !important;
 }

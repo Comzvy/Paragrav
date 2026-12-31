@@ -2228,7 +2228,7 @@ object CloudCodeHybridProxy {
             val candEfforts = findModelSupportedEfforts(cand, actualModelId)
             val effectiveEffort = AiProfileStore.clampEffortForSupported(requestedEffort, candEfforts)
 
-            val poolName = if (explicitLocalHf || AiProfileStore.isLocalProfile(cand)) "local" else "byok"
+            val poolName = if (explicitLocalHf || isLocalProfile(cand)) "local" else "byok"
             val acctLabel = cand.name.ifBlank { cand.providerId.ifBlank { "Custom API Key" } }
             val telCap = AiTelemetryStore.CaptureOutputStream(clientOut, isStream)
             val attemptOut = CommitTrackingOutputStream(telCap)

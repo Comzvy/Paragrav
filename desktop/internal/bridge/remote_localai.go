@@ -46,9 +46,14 @@ var remoteLocalAIAllowlist = map[string]bool{
 	"listRepoFiles":      true,
 	"downloadModel":      true,
 	"cancelDownload":     true,
-	"scanModels":         true,
-	"discoverOllama":     true,
-	"importScannedModel": true,
+	"scanModels":            true,
+	"discoverOllama":        true,
+	"discoverStrata":        true,
+	"installStrataRuntime":  true,
+	"startStrataRuntime":    true,
+	"stopStrataRuntime":     true,
+	"checkStrataConnection": true,
+	"importScannedModel":    true,
 	"deleteModel":        true,
 	"getAmbientTheme":    true,
 	"setAmbientTheme":    true,
@@ -60,6 +65,15 @@ type remoteLocalAIServiceExt interface {
 	SetModelEnabledJSON(modelID string, enabled bool) string
 	DeleteModelSync(modelID string) string
 	IsPathInAllowedScanDirs(filePath string) bool
+}
+
+// remoteLocalAIStrataExt represents optional headless Strata engine methods
+// implemented by *localai.Service.
+type remoteLocalAIStrataExt interface {
+	InstallStrataAsync(ctx context.Context, shape, backend string)
+	StartStrataServerAsync(ctx context.Context, modelPath, shape string, port int) string
+	StopStrataServer()
+	CheckStrataConnection(ctx context.Context, baseURL, apiKey string) string
 }
 
 // RemoteLocalAIOptions configures a RemoteLocalAIBridge instance.
@@ -801,7 +815,7 @@ func (b *RemoteLocalAIBridge) ExecuteCommand(ctx context.Context, cmd RemoteLoca
 			"modelId":   modelID,
 		}, false)
 
-	case "scanModels", "discoverOllama":
+	case "scanModels", "discoverOllama", "discoverStrata":
 		scCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		defer cancel()
 		raw := b.opts.LocalAI.ScanLocalModels(scCtx)
@@ -809,6 +823,57 @@ func (b *RemoteLocalAIBridge) ExecuteCommand(ctx context.Context, cmd RemoteLoca
 		if okVal, _ := parsed["ok"].(bool); !okVal {
 			return fail(firstNonEmpty(mapString(parsed, "error"), "Local model scan failed"))
 		}
+		return okResp(parsed, false)
+
+	case "installStrataRuntime":
+		ext, ok := b.opts.LocalAI.(remoteLocalAIStrataExt)
+		if !ok {
+			return fail("Headless Strata engine installation is unavailable")
+		}
+		shape := strings.TrimSpace(mapString(params, "shape"))
+		backend := strings.TrimSpace(mapString(params, "backend"))
+		ext.InstallStrataAsync(context.Background(), shape, backend)
+		return okResp(map[string]any{
+			"installing": true,
+			"shape":      localai.NormalizeStrataShape(shape),
+			"backend":    backend,
+		}, false)
+
+	case "startStrataRuntime":
+		ext, ok := b.opts.LocalAI.(remoteLocalAIStrataExt)
+		if !ok {
+			return fail("Headless Strata engine control is unavailable")
+		}
+		shape := strings.TrimSpace(mapString(params, "shape"))
+		port := 0
+		if pv, has := params["port"].(float64); has {
+			port = int(pv)
+		}
+		raw := ext.StartStrataServerAsync(context.Background(), "", shape, port)
+		parsed := unmarshalJSONMap(raw)
+		if okVal, _ := parsed["ok"].(bool); !okVal {
+			return fail(firstNonEmpty(mapString(parsed, "error"), "Failed to start Strata engine"))
+		}
+		return okResp(parsed, false)
+
+	case "stopStrataRuntime":
+		ext, ok := b.opts.LocalAI.(remoteLocalAIStrataExt)
+		if !ok {
+			return fail("Headless Strata engine control is unavailable")
+		}
+		ext.StopStrataServer()
+		return okResp(map[string]any{"stopped": true}, false)
+
+	case "checkStrataConnection":
+		ext, ok := b.opts.LocalAI.(remoteLocalAIStrataExt)
+		if !ok {
+			return fail("Headless Strata connection check is unavailable")
+		}
+		cCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		baseURL := strings.TrimSpace(mapString(params, "baseUrl"))
+		raw := ext.CheckStrataConnection(cCtx, baseURL, "")
+		parsed := unmarshalJSONMap(raw)
 		return okResp(parsed, false)
 
 	case "importScannedModel":

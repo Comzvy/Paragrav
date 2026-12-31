@@ -573,8 +573,8 @@ var PROVIDER_META = {
     id: 'custom',
     shortName: 'Custom / Local',
     badge: 'OpenAI / Anthropic / GenAI',
-    placeholderKey: 'sk-... (optional for local Ollama)',
-    helpText: 'Connect any OpenAI-, Anthropic-, or Gemini-compatible server (Ollama, vLLM, LiteLLM, Together, Fireworks, etc.).'
+    placeholderKey: 'sk-... (optional for local Ollama / Strata)',
+    helpText: 'Connect any OpenAI-, Anthropic-, or Gemini-compatible server (Ollama, Strata, vLLM, LiteLLM, Together, Fireworks, etc.).'
   }
 };
 
@@ -585,12 +585,15 @@ var ENDPOINT_PRESETS = {
   ],
   custom_anthropic: [
     { label: 'Anthropic Official', baseUrl: 'https://api.anthropic.com/v1', wireProtocol: 'anthropic' },
+    { label: 'Strata Local (Anthropic)', baseUrl: 'http://127.0.0.1:8080', wireProtocol: 'anthropic' },
     { label: 'LiteLLM / Local Proxy', baseUrl: 'http://127.0.0.1:4000/v1', wireProtocol: 'anthropic' },
     { label: 'Zhipu GLM (Anthropic)', baseUrl: 'https://open.bigmodel.cn/api/anthropic/v1', wireProtocol: 'anthropic' },
     { label: 'MiniMax (Anthropic)', baseUrl: 'https://api.minimax.io/anthropic/v1', wireProtocol: 'anthropic' }
   ],
   custom: [
     { label: 'Ollama Local', baseUrl: 'http://127.0.0.1:11434/v1', wireProtocol: 'openai' },
+    { label: 'Strata Local (OpenAI)', baseUrl: 'http://127.0.0.1:8080/v1', wireProtocol: 'openai' },
+    { label: 'Strata Local (Anthropic)', baseUrl: 'http://127.0.0.1:8080', wireProtocol: 'anthropic' },
     { label: 'LiteLLM Proxy', baseUrl: 'http://127.0.0.1:4000/v1', wireProtocol: 'openai' },
     { label: 'Custom Anthropic (/v1/messages)', baseUrl: 'https://api.anthropic.com/v1', wireProtocol: 'anthropic' },
     { label: 'Custom Gemini (/v1beta)', baseUrl: 'https://generativelanguage.googleapis.com', wireProtocol: 'genai' }

@@ -1563,6 +1563,28 @@ func (d *Dispatcher) handleInstallLocalLLMRuntime(_ context.Context, args []json
 		})
 		return okVoid()
 	}
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(backend)), "strata") {
+		strataExt, ok := d.localAI.(remoteLocalAIStrataExt)
+		if !ok {
+			d.publishEvent(CallbackLocalLlmEvent, map[string]any{
+				"type":  "strata_install_error",
+				"ok":    false,
+				"error": "Headless Strata engine installation is unavailable",
+			})
+			return okVoid()
+		}
+		shape := ""
+		strataBackend := ""
+		parts := strings.Split(strings.TrimSpace(backend), ":")
+		if len(parts) >= 2 {
+			shape = strings.TrimSpace(parts[1])
+		}
+		if len(parts) >= 3 {
+			strataBackend = strings.TrimSpace(parts[2])
+		}
+		strataExt.InstallStrataAsync(context.Background(), shape, strataBackend)
+		return okVoid()
+	}
 	d.localAI.InstallRuntimeAsync(context.Background(), backend)
 	return okVoid()
 }

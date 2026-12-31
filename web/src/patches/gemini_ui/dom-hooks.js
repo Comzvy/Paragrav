@@ -1634,6 +1634,7 @@ var MODEL_TRIGGER_ICON_SVGS = {
   lmstudio: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M7.5 15V9.5M11.5 15V9.5M11.5 9.5l2.5 3.5 2.5-3.5V15"/></svg>',
   huggingface: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.2"/><circle cx="9.2" cy="10.2" r="1" fill="currentColor" stroke="none"/><circle cx="14.8" cy="10.2" r="1" fill="currentColor" stroke="none"/><path d="M8.6 13.8c.9 1.6 2.1 2.2 3.4 2.2s2.5-.6 3.4-2.2"/></svg>',
   ollama: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7.8 9.2V4.8l2.5 2.4h3.4l2.5-2.4v4.4a5.2 5.2 0 0 1 1 3.1v4.2a3.5 3.5 0 0 1-3.5 3.5h-3.4a3.5 3.5 0 0 1-3.5-3.5v-4.2a5.2 5.2 0 0 1 1-3.1Z"/><circle cx="10.2" cy="12.5" r="0.9" fill="currentColor" stroke="none"/><circle cx="13.8" cy="12.5" r="0.9" fill="currentColor" stroke="none"/></svg>',
+  strata: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3L3 8l9 5 9-5-9-5Z"/><path d="M3 13l9 5 9-5"/><path d="M3 17.5l9 4.5 9-4.5"/></svg>',
   novita: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 18.5v-13l11 13v-13"/></svg>',
   nebius: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.5 15.5A6.5 6.5 0 1 1 18.5 15.5"/><path d="M8.5 17h7M12 7.5v5.5"/></svg>',
   chutes: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 11.5a7.5 7.5 0 0 1 15 0Z"/><path d="M6.5 11.5L12 19l5.5-7.5M12 11.5V19"/></svg>',
@@ -1718,6 +1719,7 @@ function classifyModelTriggerIcon(rawLabel, btn) {
   if (s.indexOf('lmstudio') !== -1 || s.indexOf('lm-studio') !== -1 || s.indexOf('lm studio') !== -1) return 'lmstudio';
   if (s.indexOf('huggingface') !== -1 || s.indexOf('hugging face') !== -1 || s.indexOf('hf-inference') !== -1 || s.indexOf('hf.co') !== -1) return 'huggingface';
   if (s.indexOf('ollama') !== -1) return 'ollama';
+  if (s.indexOf('strata') !== -1) return 'strata';
   if (s.indexOf('novita') !== -1) return 'novita';
   if (s.indexOf('nebius') !== -1) return 'nebius';
   if (s.indexOf('chutes') !== -1) return 'chutes';

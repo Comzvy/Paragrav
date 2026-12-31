@@ -394,6 +394,18 @@ func TestRemoteLocalAIEndToEndFileIPCAndBYOKSync(t *testing.T) {
 	if running, _ := scanResp.Data["ollamaRunning"].(bool); !running {
 		t.Fatalf("expected ollamaRunning=true in scanModels, got %+v", scanResp.Data)
 	}
+	// 2b. discoverStrata / checkStrataConnection respond cleanly (Strata not running in mock env).
+	strataDisc := sendCmd("req-strata-disc", "discoverStrata", nil)
+	if !strataDisc.OK {
+		t.Fatalf("discoverStrata failed: %+v", strataDisc)
+	}
+	strataChk := sendCmd("req-strata-chk", "checkStrataConnection", map[string]any{"baseUrl": "http://127.0.0.1:1"})
+	if strataChk.OK {
+		// Unreachable port returns okResp with inner ok=false/running=false.
+		if running, _ := strataChk.Data["running"].(bool); running {
+			t.Fatalf("expected strata running=false on unreachable port, got %+v", strataChk.Data)
+		}
+	}
 
 	// 3. importScannedModel adds the GGUF and syncs BYOK.
 	impResp := sendCmd("req-imp-1", "importScannedModel", map[string]any{"path": allowedGGUF})

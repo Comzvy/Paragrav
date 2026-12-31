@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -39,6 +40,8 @@ const (
 	DefaultCacheReuse      = 256
 	DefaultMmapMode        = "auto"
 	DefaultMlock           = false
+	DefaultStrataShape     = "q4_lite"
+	DefaultStrataAPIKeyEnv = "STRATA_API_KEY"
 
 	SourceHuggingFace  = "huggingface"
 	SourceLocalStorage = "local_storage"
@@ -82,6 +85,8 @@ type LocalConfig struct {
 	ReasoningBudget    int           `json:"reasoningBudget"`
 	ActiveModelID      string        `json:"activeModelId"`
 	HFToken            string        `json:"hfToken"`
+	StrataBaseURL      string        `json:"strataBaseUrl,omitempty"`
+	StrataShape        string        `json:"strataShape,omitempty"`
 	ExtraScanDirs      []string      `json:"extraScanDirs,omitempty"`
 	Models             []ModelRecord `json:"models"`
 }
@@ -472,6 +477,8 @@ func (s *ModelStore) defaultConfig(totalRAMMB int64) LocalConfig {
 		CompactLocalPrompt: true,
 		MaxLocalTools:      DefaultMaxLocalTools,
 		ReasoningBudget:    DefaultReasoningBudget,
+		StrataBaseURL:      DefaultStrataBaseURL,
+		StrataShape:        DefaultStrataShape,
 		Models:             []ModelRecord{},
 	}
 }
@@ -561,6 +568,8 @@ func (s *ModelStore) normalizeConfig(cfg LocalConfig, totalRAMMB int64) LocalCon
 		cfg.ActiveModelID = ""
 	}
 	cfg.HFToken = strings.TrimSpace(cfg.HFToken)
+	cfg.StrataBaseURL = SanitizeStrataBaseURL(cfg.StrataBaseURL)
+	cfg.StrataShape = NormalizeStrataShape(cfg.StrataShape)
 	if cfg.Models == nil {
 		cfg.Models = []ModelRecord{}
 	}
@@ -680,6 +689,12 @@ func (s *ModelStore) UpdateSettings(patch map[string]any, totalRAMMB int64) (pre
 			next.HFToken = cand
 		}
 	}
+	if v, ok := mapString(patch, "strataBaseUrl"); ok {
+		next.StrataBaseURL = SanitizeStrataBaseURL(v)
+	}
+	if v, ok := mapString(patch, "strataShape"); ok {
+		next.StrataShape = NormalizeStrataShape(v)
+	}
 	if rawDirs, exists := patch["extraScanDirs"]; exists {
 		if arr, ok := rawDirs.([]any); ok {
 			dirs := make([]string, 0, len(arr))
@@ -726,12 +741,36 @@ func RedactedSettingsMap(cfg LocalConfig) map[string]any {
 		"maxLocalTools":      cfg.MaxLocalTools,
 		"reasoningBudget":    cfg.ReasoningBudget,
 		"activeModelId":      cfg.ActiveModelID,
+		"strataBaseUrl":      SanitizeStrataBaseURL(cfg.StrataBaseURL),
+		"strataShape":        NormalizeStrataShape(cfg.StrataShape),
 		"hasHfToken":         strings.TrimSpace(cfg.HFToken) != "",
 	}
 	if len(cfg.ExtraScanDirs) > 0 {
 		out["extraScanDirs"] = append([]string(nil), cfg.ExtraScanDirs...)
 	}
 	return out
+}
+
+// SanitizeStrataBaseURL validates a user-supplied Strata endpoint URL and falls
+// back to DefaultStrataBaseURL for blank or unsafe URLs. Only http/https URLs
+// without embedded credentials are accepted.
+func SanitizeStrataBaseURL(raw string) string {
+	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if trimmed == "" || len(trimmed) > 512 {
+		return DefaultStrataBaseURL
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Host == "" || u.User != nil {
+		return DefaultStrataBaseURL
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return DefaultStrataBaseURL
+	}
+	if strings.ContainsAny(trimmed, "\r\n\t ") {
+		return DefaultStrataBaseURL
+	}
+	return trimmed
 }
 
 // ManagedModelPath returns the canonical path inside ModelsDir for modelID.

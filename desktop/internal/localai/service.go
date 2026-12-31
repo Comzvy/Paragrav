@@ -41,6 +41,9 @@ type Options struct {
 	HFBaseURL                    string
 	GitHubAPIBaseURL             string
 	OllamaBaseURL                string
+	StrataBaseURL                string
+	StrataBinaryOverride         string
+	StrataAPIKey                 string
 	HTTPClient                   *http.Client
 	AllowInsecureDownloadForTest bool
 	LlamaServerBinaryOverride    string
@@ -85,9 +88,10 @@ type cachedLlamaFlagCaps struct {
 type Service struct {
 	opts       Options
 	store      *ModelStore
-	hf         *HFClient
-	installer  *RuntimeInstaller
-	httpClient *http.Client
+	hf              *HFClient
+	installer       *RuntimeInstaller
+	strataInstaller *StrataInstaller
+	httpClient      *http.Client
 
 	dlMu               sync.Mutex
 	downloads          map[string]*activeDownload
@@ -137,6 +141,17 @@ type Service struct {
 	logFile     string
 	logHandle   *os.File
 	logFileSize int64
+
+	strataInstalling    atomic.Bool
+	strataInstallMu     sync.Mutex
+	strataInstallCancel context.CancelFunc
+	strataInstallStatus map[string]any
+	strataSrvMu         sync.Mutex
+	strataProc          *managedLlamaServer
+	strataActivePort    int
+	strataLoadedShape   string
+	strataServerState   string
+	strataLastError     string
 }
 
 // NewService constructs a LocalAIService backed by isolated desktop paths.
@@ -178,20 +193,36 @@ func NewService(opts Options) *Service {
 			HTTPClient:             opts.HTTPClient,
 			AllowInsecureDownloads: opts.AllowInsecureDownloadForTest,
 		},
-		httpClient:  loopbackClient,
-		downloads:   make(map[string]*activeDownload),
-		serverState: "stopped",
-		activePort:  port,
-		logFile:     logFile,
+		strataInstaller: &StrataInstaller{
+			GitHubAPIBase:          opts.GitHubAPIBaseURL,
+			HTTPClient:             opts.HTTPClient,
+			AllowInsecureDownloads: opts.AllowInsecureDownloadForTest,
+		},
+		httpClient:        loopbackClient,
+		downloads:         make(map[string]*activeDownload),
+		serverState:       "stopped",
+		strataServerState: "stopped",
+		activePort:        port,
+		logFile:           logFile,
 	}
 }
 
 // Store returns the underlying ModelStore (useful for tests and inspection).
 func (s *Service) Store() *ModelStore { return s.store }
 
-// DiscoverRuntimes probes installed llama-server.exe, ollama.exe, and running Ollama.
+// DiscoverRuntimes probes installed llama-server.exe, ollama.exe, running Ollama,
+// and headless Strata binaries/server.
 func (s *Service) DiscoverRuntimes(ctx context.Context) RuntimeDiscovery {
-	return DiscoverRuntimes(ctx, s.opts.LlamaServerBinaryOverride, s.opts.Paths, s.opts.OllamaBaseURL, s.httpClient)
+	return DiscoverRuntimesFull(
+		ctx,
+		s.opts.LlamaServerBinaryOverride,
+		s.opts.StrataBinaryOverride,
+		s.opts.Paths,
+		s.opts.OllamaBaseURL,
+		s.effectiveStrataBaseURL(),
+		s.strataAPIKey(),
+		s.httpClient,
+	)
 }
 
 func (s *Service) readDeviceResources() (DeviceResources, GPUInfo) {
@@ -336,6 +367,7 @@ func (s *Service) GetStateJSON(ctx context.Context) string {
 		modelsDir = s.opts.Paths.ModelsDir
 	}
 
+	strataSrvState, strataLoadedShape, strataLastErr := s.strataServerSnapshot()
 	runtimeObj := map[string]any{
 		"platform":             dev.Platform,
 		"arch":                 dev.Arch,
@@ -365,6 +397,19 @@ func (s *Service) GetStateJSON(ctx context.Context) string {
 		"ollamaRunning":        rtDisc.OllamaRunning,
 		"ollamaBaseUrl":        rtDisc.OllamaBaseURL,
 		"ollamaModels":         rtDisc.OllamaModels,
+		"strataInstalled":      rtDisc.StrataInstalled,
+		"strataBinaryPath":     rtDisc.StrataBinaryPath,
+		"strataVersion":        rtDisc.StrataVersion,
+		"strataRunning":        rtDisc.StrataRunning,
+		"strataAuthRequired":   rtDisc.StrataAuthRequired,
+		"strataBaseUrl":        rtDisc.StrataBaseURL,
+		"strataModels":         rtDisc.StrataModels,
+		"strataShapes":         rtDisc.StrataShapes,
+		"strataInstalling":     s.strataInstalling.Load(),
+		"strataInstallStatus":  s.strataInstallStatusSnapshot(),
+		"strataServerState":    strataSrvState,
+		"strataLoadedShape":    strataLoadedShape,
+		"strataLastError":      strataLastErr,
 		"gpu":                  gpu,
 		"backends":             backends,
 		"scanDirs":             scanDirs,
@@ -491,8 +536,14 @@ func (s *Service) ScanLocalModels(ctx context.Context) string {
 		"scannedRoot":   scannedRoot,
 		"scannedDirs":   scanDirs,
 		"files":         files,
-		"ollamaRunning": rtDisc.OllamaRunning,
-		"ollamaModels":  rtDisc.OllamaModels,
+		"ollamaRunning":      rtDisc.OllamaRunning,
+		"ollamaModels":       rtDisc.OllamaModels,
+		"strataInstalled":    rtDisc.StrataInstalled,
+		"strataRunning":      rtDisc.StrataRunning,
+		"strataAuthRequired": rtDisc.StrataAuthRequired,
+		"strataBaseUrl":      rtDisc.StrataBaseURL,
+		"strataModels":       rtDisc.StrataModels,
+		"strataShapes":       rtDisc.StrataShapes,
 	})
 }
 
@@ -1920,6 +1971,16 @@ func (s *Service) Stop() error {
 	if instCancel != nil {
 		instCancel()
 	}
+
+	// Cancel any in-flight Strata installation and stop managed Strata process.
+	s.strataInstallMu.Lock()
+	strataCancel := s.strataInstallCancel
+	s.strataInstallCancel = nil
+	s.strataInstallMu.Unlock()
+	if strataCancel != nil {
+		strataCancel()
+	}
+	s.StopStrataServer()
 
 	s.srvMu.Lock()
 	defer s.srvMu.Unlock()

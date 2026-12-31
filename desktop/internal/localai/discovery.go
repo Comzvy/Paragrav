@@ -17,10 +17,20 @@ import (
 
 const (
 	DefaultOllamaBaseURL          = "http://127.0.0.1:11434"
+	DefaultStrataBaseURL          = "http://127.0.0.1:8080"
 	ollamaProbeTimeout            = 750 * time.Millisecond
+	strataProbeTimeout            = 750 * time.Millisecond
 	maxOllamaTagsBytes            = 2 * 1024 * 1024
+	maxStrataModelsBytes          = 2 * 1024 * 1024
 	minStandaloneLlamaServerBytes = 1024 * 1024 // Real llama-server.exe is >1 MiB; rejects Ollama's 24 KB shim
 )
+
+// StrataModel describes one model reported by a running Strata instance's /v1/models.
+type StrataModel struct {
+	ID      string `json:"id"`
+	OwnedBy string `json:"ownedBy,omitempty"`
+	Created int64  `json:"created,omitempty"`
+}
 
 // OllamaModel describes one model reported by a running Ollama instance's /api/tags.
 type OllamaModel struct {
@@ -34,7 +44,8 @@ type OllamaModel struct {
 	Family            string `json:"family,omitempty"`
 }
 
-// RuntimeDiscovery summarizes locally discovered llama-server.exe and Ollama runtimes.
+// RuntimeDiscovery summarizes locally discovered llama-server.exe, Ollama,
+// and headless Strata runtimes.
 type RuntimeDiscovery struct {
 	LlamaServerInstalled bool          `json:"llamaServerInstalled"`
 	LlamaServerPath      string        `json:"llamaServerPath,omitempty"`
@@ -45,6 +56,14 @@ type RuntimeDiscovery struct {
 	OllamaRunning        bool          `json:"ollamaRunning"`
 	OllamaBaseURL        string        `json:"ollamaBaseUrl,omitempty"`
 	OllamaModels         []OllamaModel `json:"ollamaModels"`
+	StrataInstalled      bool          `json:"strataInstalled"`
+	StrataBinaryPath     string        `json:"strataBinaryPath,omitempty"`
+	StrataVersion        string        `json:"strataVersion,omitempty"`
+	StrataRunning        bool          `json:"strataRunning"`
+	StrataAuthRequired   bool          `json:"strataAuthRequired,omitempty"`
+	StrataBaseURL        string        `json:"strataBaseUrl,omitempty"`
+	StrataModels         []StrataModel `json:"strataModels"`
+	StrataShapes         []string      `json:"strataShapes"`
 }
 
 // ScannedModelFile represents a .gguf file discovered on local disk during scanning.
@@ -254,8 +273,161 @@ func ProbeRunningOllama(ctx context.Context, client *http.Client, baseURL string
 	return true, models
 }
 
-// DiscoverRuntimes performs combined llama-server.exe and Ollama discovery.
+// DiscoverStrataBinary locates a headless `strata` CLI/control binary following:
+//  1. Explicit override (if set and non-empty)
+//  2. <DataDir>\bin\strata\control\strata.exe (managed headless install)
+//  3. <DataDir>\bin\strata\strata.exe
+//  4. PATH (strata.exe / strata)
+//  5. %LOCALAPPDATA%\Strata\strata.exe
+func DiscoverStrataBinary(override string, paths *config.Paths) string {
+	if ov := strings.TrimSpace(override); ov != "" {
+		if info, err := os.Stat(ov); err == nil && !info.IsDir() && info.Size() > 0 {
+			if abs, aErr := filepath.Abs(ov); aErr == nil {
+				return abs
+			}
+			return ov
+		}
+		return ""
+	}
+	var candidates []string
+	if strataDir := ManagedStrataDir(paths); strataDir != "" {
+		candidates = append(candidates,
+			filepath.Join(strataDir, "control", "strata.exe"),
+			filepath.Join(strataDir, "control", "strata"),
+			filepath.Join(strataDir, "strata.exe"),
+			filepath.Join(strataDir, "strata"),
+		)
+	}
+	if p, err := exec.LookPath("strata.exe"); err == nil {
+		candidates = append(candidates, p)
+	} else if p, err := exec.LookPath("strata"); err == nil {
+		candidates = append(candidates, p)
+	}
+	if localAppData := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); localAppData != "" {
+		candidates = append(candidates,
+			filepath.Join(localAppData, "Strata", "strata.exe"),
+			filepath.Join(localAppData, "Programs", "Strata", "strata.exe"),
+		)
+	}
+	for _, cand := range candidates {
+		if info, err := os.Stat(cand); err == nil && !info.IsDir() && info.Size() > 0 {
+			if abs, aErr := filepath.Abs(cand); aErr == nil {
+				return abs
+			}
+			return cand
+		}
+	}
+	// If strata-control was extracted with nested subfolder layout, scan one level deep.
+	if ctrlDir := ManagedStrataControlDir(paths); ctrlDir != "" {
+		if entries, err := os.ReadDir(ctrlDir); err == nil {
+			for _, e := range entries {
+				if !e.IsDir() {
+					continue
+				}
+				for _, exe := range []string{"strata.exe", "strata"} {
+					cand := filepath.Join(ctrlDir, e.Name(), exe)
+					if info, sErr := os.Stat(cand); sErr == nil && !info.IsDir() && info.Size() > 0 {
+						if abs, aErr := filepath.Abs(cand); aErr == nil {
+							return abs
+						}
+						return cand
+					}
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// ProbeRunningStrata checks GET <baseURL>/v1/models with a short timeout and
+// returns whether Strata is reachable, whether authentication is required
+// (HTTP 401/403), and any listed models.
+func ProbeRunningStrata(ctx context.Context, client *http.Client, baseURL, apiKey string) (running bool, authRequired bool, models []StrataModel) {
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if base == "" {
+		base = DefaultStrataBaseURL
+	}
+	// Accept users supplying either http://127.0.0.1:8080 or http://127.0.0.1:8080/v1.
+	base = strings.TrimSuffix(base, "/v1")
+	if client == nil {
+		client = &http.Client{
+			Timeout:   strataProbeTimeout,
+			Transport: &http.Transport{Proxy: nil},
+		}
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, strataProbeTimeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, base+"/v1/models", nil)
+	if err != nil {
+		return false, false, []StrataModel{}
+	}
+	if key := strings.TrimSpace(apiKey); key != "" && isSafeHeaderValue(key) {
+		req.Header.Set("Authorization", "Bearer "+key)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return false, false, []StrataModel{}
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return true, true, []StrataModel{}
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return false, false, []StrataModel{}
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxStrataModelsBytes))
+	if err != nil {
+		return true, false, []StrataModel{}
+	}
+
+	var payload struct {
+		Data []struct {
+			ID      string `json:"id"`
+			OwnedBy string `json:"owned_by"`
+			Created int64  `json:"created"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return false, false, []StrataModel{}
+	}
+
+	models = make([]StrataModel, 0, len(payload.Data))
+	for _, m := range payload.Data {
+		id := strings.TrimSpace(m.ID)
+		if id == "" {
+			continue
+		}
+		models = append(models, StrataModel{
+			ID:      id,
+			OwnedBy: strings.TrimSpace(m.OwnedBy),
+			Created: m.Created,
+		})
+	}
+	return true, false, models
+}
+
+// DiscoverRuntimes performs combined llama-server.exe, Ollama, and Strata discovery.
 func DiscoverRuntimes(ctx context.Context, llamaOverride string, paths *config.Paths, ollamaBaseURL string, client *http.Client) RuntimeDiscovery {
+	return DiscoverRuntimesFull(ctx, llamaOverride, "", paths, ollamaBaseURL, DefaultStrataBaseURL, "", client)
+}
+
+// DiscoverRuntimesFull performs combined llama-server.exe, Ollama, and headless Strata discovery.
+func DiscoverRuntimesFull(
+	ctx context.Context,
+	llamaOverride string,
+	strataOverride string,
+	paths *config.Paths,
+	ollamaBaseURL string,
+	strataBaseURL string,
+	strataAPIKey string,
+	client *http.Client,
+) RuntimeDiscovery {
 	llamaBin := DiscoverLlamaServerBinary(llamaOverride, paths)
 	llamaBackend, llamaVersion := "", ""
 	if llamaBin != "" {
@@ -267,6 +439,19 @@ func DiscoverRuntimes(ctx context.Context, llamaOverride string, paths *config.P
 		ollamaURL = DefaultOllamaBaseURL
 	}
 	ollamaRunning, ollamaModels := ProbeRunningOllama(ctx, client, ollamaURL)
+
+	strataBin := DiscoverStrataBinary(strataOverride, paths)
+	strataVersion := ""
+	if meta, ok := ReadStrataMeta(ManagedStrataDir(paths)); ok {
+		strataVersion = strings.TrimSpace(meta.ControlVersion)
+		if strataVersion == "" {
+			strataVersion = strings.TrimSpace(meta.ReleaseTag)
+		}
+	}
+	strataURL := SanitizeStrataBaseURL(strataBaseURL)
+	strataRunning, strataAuthReq, strataModels := ProbeRunningStrata(ctx, client, strataURL, strataAPIKey)
+	strataShapes := DetectInstalledStrataShapes(paths)
+
 	return RuntimeDiscovery{
 		LlamaServerInstalled: llamaBin != "",
 		LlamaServerPath:      llamaBin,
@@ -277,6 +462,14 @@ func DiscoverRuntimes(ctx context.Context, llamaOverride string, paths *config.P
 		OllamaRunning:        ollamaRunning,
 		OllamaBaseURL:        ollamaURL,
 		OllamaModels:         ollamaModels,
+		StrataInstalled:      strataBin != "",
+		StrataBinaryPath:     strataBin,
+		StrataVersion:        strataVersion,
+		StrataRunning:        strataRunning,
+		StrataAuthRequired:   strataAuthReq,
+		StrataBaseURL:        strataURL,
+		StrataModels:         strataModels,
+		StrataShapes:         strataShapes,
 	}
 }
 

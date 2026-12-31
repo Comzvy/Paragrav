@@ -76,7 +76,10 @@ var localHfState = {
   lastSeenInstallAt: 0,
   installPercent: -1,
   installMeta: '',
-  ollamaRefreshing: false
+  ollamaRefreshing: false,
+  strataRefreshing: false,
+  strataInstalling: false,
+  strataSelectedShape: 'q4_lite'
 };
 
 function isRemoteLocalAiMode() {
@@ -121,7 +124,19 @@ function getDesktopGpuInfo(data) {
     ollamaInstalled: Boolean(rt.ollamaInstalled),
     ollamaRunning: Boolean(rt.ollamaRunning),
     ollamaBaseUrl: String(rt.ollamaBaseUrl || 'http://127.0.0.1:11434'),
-    ollamaModels: Array.isArray(rt.ollamaModels) ? rt.ollamaModels : []
+    ollamaModels: Array.isArray(rt.ollamaModels) ? rt.ollamaModels : [],
+    strataInstalled: Boolean(rt.strataInstalled),
+    strataVersion: String(rt.strataVersion || ''),
+    strataRunning: Boolean(rt.strataRunning),
+    strataAuthRequired: Boolean(rt.strataAuthRequired),
+    strataBaseUrl: String(rt.strataBaseUrl || 'http://127.0.0.1:8080'),
+    strataModels: Array.isArray(rt.strataModels) ? rt.strataModels : [],
+    strataShapes: Array.isArray(rt.strataShapes) ? rt.strataShapes : [],
+    strataInstalling: Boolean(rt.strataInstalling),
+    strataInstallStatus: (rt.strataInstallStatus && typeof rt.strataInstallStatus === 'object') ? rt.strataInstallStatus : null,
+    strataServerState: String(rt.strataServerState || 'stopped'),
+    strataLoadedShape: String(rt.strataLoadedShape || ''),
+    strataLastError: String(rt.strataLastError || '')
   };
 }
 
@@ -141,6 +156,7 @@ function shouldPollRemoteLocalAi() {
   var dlKeys = Object.keys(localHfState.activeDownloads || {});
   return Boolean(
     localHfState.runtimeInstalling ||
+    localHfState.strataInstalling ||
     localHfState.serverStarting ||
     localHfState.serverStopping ||
     dlKeys.length > 0
@@ -212,6 +228,7 @@ function applyRemoteLocalAiEnvelope(env, skipRender) {
   var instSt = gpuInfo.installStatus;
   var wasInstalling = localHfState.runtimeInstalling;
   localHfState.runtimeInstalling = Boolean(rt.installing || (instSt && instSt.installing));
+  localHfState.strataInstalling = Boolean(rt.strataInstalling || (gpuInfo.strataInstallStatus && gpuInfo.strataInstallStatus.installing));
   if (instSt) {
     if (instSt.installing) {
       localHfState.runtimeStatusMsg = String(instSt.message || 'Installing llama.cpp on Desktop...');
@@ -432,6 +449,194 @@ function triggerRefreshDesktopOllama() {
     setLocalStatus('err', String(err && err.message ? err.message : err));
     rerenderLocalHf();
   });
+}
+
+function triggerRefreshDesktopStrata() {
+  if (!isRemoteLocalAiMode() || localHfState.strataRefreshing) return;
+  localHfState.strataRefreshing = true;
+  rerenderLocalHf();
+  invokeRemoteDesktopLocalAi('discoverStrata', {}, 22000).then(function (res) {
+    localHfState.strataRefreshing = false;
+    if (!res || res.ok === false) {
+      setLocalStatus('err', String((res && res.error) || 'Strata discovery failed on Desktop.'));
+      rerenderLocalHf();
+      return;
+    }
+    var d = res.data || {};
+    var cnt = Array.isArray(d.strataModels) ? d.strataModels.length : 0;
+    var running = Boolean(d.strataRunning);
+    var authReq = Boolean(d.strataAuthRequired);
+    var msg = running
+      ? (authReq ? 'Strata running on Desktop (API key required).' : ('Strata running on Desktop (' + cnt + ' model' + (cnt === 1 ? '' : 's') + ').'))
+      : 'Strata not currently running on Desktop.';
+    setLocalStatus('ok', msg);
+    applyRemoteLocalAiEnvelope(res, false);
+  }, function (err) {
+    localHfState.strataRefreshing = false;
+    setLocalStatus('err', String(err && err.message ? err.message : err));
+    rerenderLocalHf();
+  });
+}
+
+function triggerInstallDesktopStrata(shape, backend) {
+  var chosenShape = String(shape || localHfState.strataSelectedShape || 'q4_lite').trim() || 'q4_lite';
+  var chosenBackend = String(backend || '').trim();
+  if (localHfState.strataInstalling) return;
+  localHfState.strataInstalling = true;
+  localHfState.strataSelectedShape = chosenShape;
+  rerenderLocalHf();
+  if (isRemoteLocalAiMode()) {
+    invokeRemoteDesktopLocalAi('installStrataRuntime', { shape: chosenShape, backend: chosenBackend }, 25000).then(function (res) {
+      if (!res || res.ok === false) {
+        localHfState.strataInstalling = false;
+        setLocalStatus('err', String((res && res.error) || 'Strata engine install failed to start.'));
+        rerenderLocalHf();
+        return;
+      }
+      setLocalStatus('ok', 'Started headless Strata engine install (' + chosenShape + ').');
+      syncRemoteLocalAiPolling();
+      rerenderLocalHf();
+    }, function (err) {
+      localHfState.strataInstalling = false;
+      setLocalStatus('err', String(err && err.message ? err.message : err));
+      rerenderLocalHf();
+    });
+    return;
+  }
+  var arg = chosenBackend ? ('strata:' + chosenShape + ':' + chosenBackend) : ('strata:' + chosenShape);
+  callLocalBridge('installLocalLlmRuntime', arg);
+  setLocalStatus('ok', 'Started headless Strata engine install (' + chosenShape + ').');
+}
+
+function appendDesktopStrataPanel(container, gpuInfoS, isSubpanel) {
+  if (!container || !gpuInfoS) return;
+  var sWrap = document.createElement('div');
+  sWrap.className = isSubpanel ? 'agy-hf-subpanel' : 'agy-ai-section agy-hf-card';
+  sWrap.setAttribute('data-testid', 'agy-remote-strata-panel');
+
+  var sHead = document.createElement('div');
+  sHead.className = 'agy-hf-card-head';
+  var sLbl = document.createElement('span');
+  sLbl.className = 'agy-ai-label';
+  sLbl.textContent = 'Desktop Strata Engine (Headless)';
+  sHead.appendChild(sLbl);
+
+  var statusText = 'Not detected';
+  var statusTone = 'muted';
+  if (gpuInfoS.strataRunning && gpuInfoS.strataAuthRequired) {
+    statusText = 'Running \u00b7 Auth required';
+    statusTone = 'warn';
+  } else if (gpuInfoS.strataRunning) {
+    statusText = 'Running \u00b7 ' + gpuInfoS.strataModels.length + ' model' + (gpuInfoS.strataModels.length === 1 ? '' : 's');
+    statusTone = 'fit';
+  } else if (gpuInfoS.strataInstalled) {
+    statusText = gpuInfoS.strataVersion ? ('Installed ' + gpuInfoS.strataVersion + ' (Stopped)') : 'Installed (Stopped)';
+  }
+  sHead.appendChild(createHfBadge(statusText, statusTone));
+
+  var sRefBtn = document.createElement('button');
+  sRefBtn.type = 'button';
+  sRefBtn.className = 'agy-ai-btn agy-ai-btn-sm';
+  sRefBtn.setAttribute('data-agy-hf-refresh-strata', '1');
+  sRefBtn.disabled = localHfState.strataRefreshing;
+  sRefBtn.textContent = localHfState.strataRefreshing ? 'Checking...' : 'Refresh Strata';
+  sRefBtn.addEventListener('click', function () {
+    if (isRemoteLocalAiMode()) {
+      triggerRefreshDesktopStrata();
+      return;
+    }
+    if (localHfState.strataRefreshing) return;
+    localHfState.strataRefreshing = true;
+    rerenderLocalHf();
+    fetchLocalLlmState(true);
+    localHfState.strataRefreshing = false;
+  });
+  sHead.appendChild(sRefBtn);
+  sWrap.appendChild(sHead);
+
+  if (gpuInfoS.strataShapes && gpuInfoS.strataShapes.length > 0) {
+    var shapeRow = document.createElement('div');
+    shapeRow.className = 'agy-hf-pills';
+    gpuInfoS.strataShapes.forEach(function (sh) {
+      shapeRow.appendChild(createHfBadge('Engine: ' + String(sh), 'accent'));
+    });
+    sWrap.appendChild(shapeRow);
+  }
+
+  var ctrlRow = document.createElement('div');
+  ctrlRow.className = 'agy-hf-pills';
+  var shapeSel = document.createElement('select');
+  shapeSel.className = 'agy-ai-select';
+  shapeSel.setAttribute('data-agy-strata-shape-select', '1');
+  [
+    { id: 'q4_lite', label: 'q4_lite (Qwen4-35B-A3B)' },
+    { id: 'nemochonk', label: 'nemochonk (NemoChonk-Nano-95B)' },
+    { id: 'hy4', label: 'hy4 (Tencent Hy4.1-Flash)' }
+  ].forEach(function (opt) {
+    var o = document.createElement('option');
+    o.value = opt.id;
+    o.textContent = opt.label;
+    if (localHfState.strataSelectedShape === opt.id) o.selected = true;
+    shapeSel.appendChild(o);
+  });
+  shapeSel.addEventListener('change', function () {
+    localHfState.strataSelectedShape = String(shapeSel.value || 'q4_lite');
+  });
+  ctrlRow.appendChild(shapeSel);
+
+  var instBtn = document.createElement('button');
+  instBtn.type = 'button';
+  instBtn.className = 'agy-ai-btn agy-ai-btn-sm';
+  instBtn.setAttribute('data-agy-hf-install-strata', '1');
+  var isInstalling = Boolean(localHfState.strataInstalling || gpuInfoS.strataInstalling);
+  instBtn.disabled = isInstalling;
+  instBtn.textContent = isInstalling ? 'Installing Engine...' : 'Install Headless Engine';
+  instBtn.addEventListener('click', function () {
+    triggerInstallDesktopStrata(localHfState.strataSelectedShape || 'q4_lite', '');
+  });
+  ctrlRow.appendChild(instBtn);
+  sWrap.appendChild(ctrlRow);
+
+  if (gpuInfoS.strataInstallStatus && (gpuInfoS.strataInstallStatus.installing || gpuInfoS.strataInstallStatus.phase === 'error')) {
+    var stMsg = document.createElement('div');
+    stMsg.className = 'agy-ai-hint';
+    var pct = Number(gpuInfoS.strataInstallStatus.percent || 0);
+    stMsg.textContent = String(gpuInfoS.strataInstallStatus.message || '') + (gpuInfoS.strataInstallStatus.installing && pct > 0 ? (' (' + pct + '%)') : '');
+    sWrap.appendChild(stMsg);
+  }
+
+  if (gpuInfoS.strataModels.length === 0) {
+    var sEmpty = document.createElement('div');
+    sEmpty.className = 'agy-ai-hint';
+    if (gpuInfoS.strataRunning && gpuInfoS.strataAuthRequired) {
+      sEmpty.textContent = 'Strata is running on Desktop (' + gpuInfoS.strataBaseUrl + ') and requires an API key (STRATA_API_KEY).';
+    } else if (gpuInfoS.strataRunning) {
+      sEmpty.textContent = 'Strata is running on Desktop (' + gpuInfoS.strataBaseUrl + ') with no models loaded yet.';
+    } else {
+      sEmpty.textContent = 'Headless Strata engine (no GUI). Install a shape engine (q4_lite / nemochonk / hy4) or start Strata on Desktop (' + gpuInfoS.strataBaseUrl + ').';
+    }
+    sWrap.appendChild(sEmpty);
+  } else {
+    gpuInfoS.strataModels.forEach(function (sm) {
+      if (!sm || !sm.id) return;
+      var sRow = document.createElement('div');
+      sRow.className = 'agy-hf-file-row';
+      var sInfo = document.createElement('div');
+      sInfo.className = 'agy-hf-file-info';
+      var sName = document.createElement('div');
+      sName.className = 'agy-hf-file-name';
+      sName.textContent = String(sm.id);
+      sInfo.appendChild(sName);
+      var sPills = document.createElement('div');
+      sPills.className = 'agy-hf-pills';
+      sPills.appendChild(createHfBadge('Strata', 'accent'));
+      if (sm.ownedBy) sPills.appendChild(createHfBadge(String(sm.ownedBy), 'muted'));
+      sInfo.appendChild(sPills);
+      sRow.appendChild(sInfo);
+      sWrap.appendChild(sRow);
+    });
+  }
+  container.appendChild(sWrap);
 }
 
 function clearNode(el) {
@@ -1825,6 +2030,25 @@ function handleLocalLlmEvent(rawEvent) {
     localHfState.runtimeStatusMsg = rErr;
     localHfState.runtimeStatusErr = true;
     setLocalStatus('err', rErr);
+    if (modalOpen) fetchLocalLlmState(false);
+    return;
+  }
+
+  if (kind === 'strata_install_start' || kind === 'strata_install_log') {
+    localHfState.strataInstalling = true;
+    setLocalStatus('ok', String(ev.message || 'Installing headless Strata engine...'));
+    if (modalOpen) rerenderLocalHf();
+    return;
+  }
+  if (kind === 'strata_install_done') {
+    localHfState.strataInstalling = false;
+    setLocalStatus('ok', String(ev.message || 'Headless Strata engine installed.'));
+    if (modalOpen) fetchLocalLlmState(false);
+    return;
+  }
+  if (kind === 'strata_install_error') {
+    localHfState.strataInstalling = false;
+    setLocalStatus('err', String(ev.error || ev.message || 'Headless Strata engine installation failed.'));
     if (modalOpen) fetchLocalLlmState(false);
     return;
   }
@@ -4728,6 +4952,9 @@ function renderDownloadedSection(body, data) {
       }
       card.appendChild(oWrap);
     }
+    if (gpuInfoO.strataInstalled || gpuInfoO.strataRunning || gpuInfoO.strataModels.length > 0 || gpuInfoO.strataInstalling) {
+      appendDesktopStrataPanel(card, gpuInfoO, true);
+    }
   }
 
   var note = document.createElement('div');
@@ -6474,6 +6701,7 @@ function renderLocalModelsSubTab(body, data) {
       }
       body.appendChild(oWrap);
     }
+    appendDesktopStrataPanel(body, gpuInfoO, false);
   }
 
   // Dashed Add Zone
@@ -7775,6 +8003,8 @@ function cleanupLocalHfTab() {
   localHfState.remoteCapable = null;
   localHfState.togglingModels = {};
   localHfState.ollamaRefreshing = false;
+  localHfState.strataRefreshing = false;
+  localHfState.strataInstalling = false;
   localHfState.settingsDraft = null;
   localHfState.settingsTokenClear = false;
   localHfState.serverStarting = false;

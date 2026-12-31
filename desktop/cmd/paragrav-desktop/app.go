@@ -492,7 +492,14 @@ func StartAppWithHooks(ctx context.Context, cfg CLIConfig, hooks BootHooks) (*Ap
 		CurrentVersion: config.AppVersionName,
 		CoreVersion:    config.CoreVersion,
 		Host:           proxy,
-		Logger:         logger.Printf,
+		OnRequestRestart: func() {
+			if q, ok := proxy.current().(interface{ Quit() }); ok {
+				q.Quit()
+				return
+			}
+			proxy.CloseWindow()
+		},
+		Logger: logger.Printf,
 	})
 	app.Updater = upd
 

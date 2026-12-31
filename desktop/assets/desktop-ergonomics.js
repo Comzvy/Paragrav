@@ -610,7 +610,11 @@
     verRow.className = 'agy-app-menu-version';
     verRow.setAttribute('role', 'presentation');
     verRow.setAttribute('data-testid', 'agy-menu-version');
-    verRow.textContent = 'Version 1.1.5-rc.22 (Core 2.43.1)';
+    var cfgVer = (global.__APP_CONFIG__ && global.__APP_CONFIG__.appVersion) ? String(global.__APP_CONFIG__.appVersion).replace(/^v/i, '') : '';
+    var cfgCore = (global.__APP_CONFIG__ && global.__APP_CONFIG__.coreVersion) ? String(global.__APP_CONFIG__.coreVersion).replace(/^v/i, '') : '';
+    verRow.textContent = (cfgVer && cfgCore)
+      ? ('Version ' + cfgVer + ' (Core ' + cfgCore + ')')
+      : 'Version 1.1.6-rc.17 (Core 2.43.1)';
 
     var updateRow = buildAppMenuItem({
       label: 'Check for Updates',

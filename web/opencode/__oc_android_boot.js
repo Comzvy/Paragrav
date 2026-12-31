@@ -351,6 +351,68 @@
         "  z-index: 2147483000;",
         "  -webkit-app-region: no-drag;",
         "}",
+        "#agy-oc-switch-bar {",
+        "  position: fixed;",
+        "  top: 5px;",
+        "  right: 140px;",
+        "  height: 26px;",
+        "  display: flex;",
+        "  align-items: center;",
+        "  gap: 6px;",
+        "  z-index: 2147483000;",
+        "  -webkit-app-region: no-drag;",
+        "}",
+        "#agy-oc-switch-bar.agy-oc-switch-native {",
+        "  right: 12px;",
+        "}",
+        ".agy-oc-switch-btn {",
+        "  appearance: none;",
+        "  display: inline-flex;",
+        "  align-items: center;",
+        "  gap: 5px;",
+        "  height: 26px;",
+        "  padding: 0 10px;",
+        "  border-radius: 999px;",
+        "  border: 1px solid rgba(255,255,255,0.16);",
+        "  background: rgba(39,39,42,0.88);",
+        "  color: #f4f4f5;",
+        "  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;",
+        "  font-size: 11.5px;",
+        "  font-weight: 600;",
+        "  line-height: 1;",
+        "  cursor: pointer;",
+        "  white-space: nowrap;",
+        "  box-shadow: 0 1px 4px rgba(0,0,0,0.16);",
+        "}",
+        ".agy-oc-switch-btn:hover { background: rgba(63,63,70,0.96); border-color: rgba(49,133,255,0.6); }",
+        ".agy-oc-switch-btn:disabled { opacity: 0.6; cursor: wait; }",
+        "html[data-color-scheme='light'] .agy-oc-switch-btn {",
+        "  background: rgba(255,255,255,0.94);",
+        "  color: #18181b;",
+        "  border-color: rgba(0,0,0,0.14);",
+        "  box-shadow: 0 1px 3px rgba(0,0,0,0.08);",
+        "}",
+        "html[data-color-scheme='light'] .agy-oc-switch-btn:hover { background: #ffffff; border-color: rgba(49,133,255,0.65); color: #1d4ed8; }",
+        ".paragrav-oc-picker-switch {",
+        "  display: flex;",
+        "  align-items: center;",
+        "  justify-content: space-between;",
+        "  gap: 8px;",
+        "  margin-top: 10px;",
+        "  padding: 10px 12px;",
+        "  border-top: 1px solid var(--v2-border-border-base, rgba(128,128,128,0.22));",
+        "  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;",
+        "}",
+        ".paragrav-oc-picker-switch-label {",
+        "  font-size: 12px;",
+        "  color: var(--v2-text-text-secondary, rgba(128,128,128,0.9));",
+        "}",
+        ".paragrav-oc-picker-switch-actions {",
+        "  display: flex;",
+        "  align-items: center;",
+        "  gap: 6px;",
+        "  flex-shrink: 0;",
+        "}",
         "#agy-oc-win-controls .agy-oc-win-btn {",
         "  width: 44px;",
         "  border: 0;",
@@ -1363,6 +1425,69 @@
     };
   }
 
+  function switchBackToAntigravity(triggerBtn) {
+    if (triggerBtn) {
+      triggerBtn.disabled = true;
+      var lbl = triggerBtn.querySelector("span") || triggerBtn;
+      lbl.textContent = tr("Switching…", "Beralih…");
+    }
+    enginePost("switch", { engine: "antigravity" }).then(function (res) {
+      if (res && res.ok) {
+        if (isDesktopHost) {
+          window.location.href = "/";
+        }
+        return;
+      }
+      if (triggerBtn && triggerBtn.isConnected) {
+        triggerBtn.disabled = false;
+        var restoreLbl = triggerBtn.querySelector("span") || triggerBtn;
+        restoreLbl.textContent = tr("Antigravity", "Antigravity");
+      }
+      showOcToast((res && res.error) || tr("Failed to switch back to Antigravity", "Gagal beralih kembali ke Antigravity"));
+    });
+  }
+
+  function buildAntigravitySwitchBarButton() {
+    var btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "agy-oc-switch-btn";
+    btn.setAttribute("data-paragrav-switch-ag", "1");
+    btn.setAttribute("data-testid", "opencode-switch-antigravity-btn");
+    btn.title = tr("Switch back to Antigravity engine", "Beralih kembali ke engine Antigravity");
+    var svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("width", "12");
+    svg.setAttribute("height", "12");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "2.2");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    svg.setAttribute("aria-hidden", "true");
+    var path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("d", "M12 2L14.8 9.2L22 12L14.8 14.8L12 22L9.2 14.8L2 12L9.2 9.2Z");
+    svg.appendChild(path);
+    var span = document.createElement("span");
+    span.textContent = tr("Antigravity", "Antigravity");
+    btn.appendChild(svg);
+    btn.appendChild(span);
+    btn.addEventListener("click", function (ev) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      switchBackToAntigravity(btn);
+    });
+    return btn;
+  }
+
+  function isModelPickerDialog(container) {
+    if (!container) return false;
+    var text = container.textContent || "";
+    if (text.indexOf("Select model") !== -1 || text.indexOf("Pilih model") !== -1) return true;
+    if (text.indexOf("Free models provided by OpenCode") !== -1) return true;
+    if (container.querySelector('input[placeholder*="Search models" i], input[placeholder*="Cari model" i]')) return true;
+    return false;
+  }
+
   function mountModelPickerEngineSection() {
     if (!document.body) return;
     var containers = document.querySelectorAll(
@@ -1373,19 +1498,69 @@
       var container = containers[i];
       if (!container || isInsideInjectedNode(container)) continue;
       if (container.querySelector(".directory-picker")) continue;
-      if (container.querySelector('[data-paragrav-manage-btn="1"]')) continue;
-      var hasSearch = !!container.querySelector('input[placeholder*="Search models" i], input[placeholder*="Cari model" i]');
+      if (container.querySelector('[data-paragrav-manage-btn="1"], [data-paragrav-picker-switch="1"]')) continue;
       var hasByok = (container.textContent || "").indexOf("Paragrav BYOK") !== -1;
-      if (!hasByok && !hasSearch) continue;
-      var found = findParagravByokHeaderRow(container);
-      if (!found) continue;
+      var isPicker = isModelPickerDialog(container);
+      if (!hasByok && !isPicker) continue;
 
-      var row = found.row;
-      if (row.style && !row.style.display) {
-        row.style.display = "flex";
-        row.style.alignItems = "center";
+      var found = hasByok ? findParagravByokHeaderRow(container) : null;
+      if (found) {
+        var row = found.row;
+        if (row.style && !row.style.display) {
+          row.style.display = "flex";
+          row.style.alignItems = "center";
+        }
+        row.appendChild(buildManageTrigger(found.isInsideButton));
+        continue;
       }
-      row.appendChild(buildManageTrigger(found.isInsideButton));
+
+      if (isPicker && (isDesktopHost || !hasByok)) {
+        var footer = document.createElement("div");
+        footer.className = "paragrav-oc-picker-switch";
+        footer.setAttribute("data-paragrav-picker-switch", "1");
+
+        var label = document.createElement("span");
+        label.className = "paragrav-oc-picker-switch-label";
+        label.textContent = tr("Engine: OpenCode", "Engine: OpenCode");
+        footer.appendChild(label);
+
+        var actWrap = document.createElement("div");
+        actWrap.className = "paragrav-oc-picker-switch-actions";
+
+        var agBtn = createNativeButton(
+          tr("Switch to Antigravity", "Pindah ke Antigravity"),
+          "submit",
+          "small",
+          false,
+          function (ev) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            dismissOpenCodeNativeDialog();
+            switchBackToAntigravity(agBtn);
+          }
+        );
+        agBtn.setAttribute("data-paragrav-switch-ag", "1");
+        actWrap.appendChild(agBtn);
+
+        if (isDesktopHost) {
+          var engBtn = createNativeButton(
+            tr("Manage", "Kelola"),
+            "secondary",
+            "small",
+            false,
+            function (ev) {
+              ev.preventDefault();
+              ev.stopPropagation();
+              dismissOpenCodeNativeDialog();
+              openDesktopParagravModal("engine");
+            }
+          );
+          actWrap.appendChild(engBtn);
+        }
+
+        footer.appendChild(actWrap);
+        container.appendChild(footer);
+      }
     }
   }
 
@@ -1410,7 +1585,7 @@
     if (!node) return false;
     var el = node.nodeType === 1 ? node : node.parentElement;
     if (!el || typeof el.closest !== "function") return false;
-    return !!el.closest("[data-paragrav-engine-card], [data-paragrav-ai-card], [data-paragrav-manage-btn], [data-oc-android-dir-btn]");
+    return !!el.closest("[data-paragrav-engine-card], [data-paragrav-ai-card], [data-paragrav-manage-btn], [data-paragrav-picker-switch], [data-oc-android-dir-btn], #agy-oc-switch-bar");
   }
 
   function hasActionableMutation(mutations) {
@@ -1439,9 +1614,21 @@
   }
 
   function mountDesktopWindowControls() {
-    if (!isDesktopHost || boot.nativeTitlebar) return;
+    if (!isDesktopHost) return;
     if (window.top !== window.self) return;
-    if (!document.body || document.getElementById("agy-oc-win-controls")) return;
+    if (!document.body) return;
+
+    if (!document.getElementById("agy-oc-switch-bar")) {
+      var switchBar = document.createElement("div");
+      switchBar.id = "agy-oc-switch-bar";
+      if (boot.nativeTitlebar) switchBar.className = "agy-oc-switch-native";
+      switchBar.setAttribute("data-paragrav-switch-bar", "1");
+      switchBar.appendChild(buildAntigravitySwitchBarButton());
+      document.body.appendChild(switchBar);
+    }
+
+    if (boot.nativeTitlebar) return;
+    if (document.getElementById("agy-oc-win-controls")) return;
 
     ensureDesktopParagravScripts().catch(function () {});
 

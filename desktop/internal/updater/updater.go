@@ -165,6 +165,7 @@ type Options struct {
 	CheckInterval     time.Duration
 	Host              contracts.Win32Host
 	OnUpdateAvailable func(rel ReleaseInfo)
+	OnRequestRestart  func()
 	Logger            func(format string, args ...any)
 }
 
@@ -189,6 +190,9 @@ type Service struct {
 	downloadClient   *http.Client
 	host             contracts.Win32Host
 	onUpdateFound    func(rel ReleaseInfo)
+	onRequestRestart func()
+	elevatedApply    func(targetExe, stagedExe, stagedWeb, newVersion string, oldPID int, relaunch bool) error
+	relaunchExec     func(exePath string) error
 	logger           func(format string, args ...any)
 
 	mu                    sync.RWMutex
@@ -297,6 +301,9 @@ func NewService(opts Options) *Service {
 		downloadClient:       dlClient,
 		host:                 opts.Host,
 		onUpdateFound:        opts.OnUpdateAvailable,
+		onRequestRestart:     opts.OnRequestRestart,
+		elevatedApply:        defaultElevatedApply,
+		relaunchExec:         defaultRelaunchExecutable,
 		logger:               opts.Logger,
 		prefs:                DefaultPrefs(),
 		state:                "idle",
@@ -1020,6 +1027,7 @@ func (s *Service) Apply(ctx context.Context) StatusSnapshot {
 		return snap
 	}
 	s.state = "applying"
+	s.manualInstallRequired = false
 	s.lastError = ""
 	s.message = "Staging update..."
 	s.mu.Unlock()
@@ -1051,11 +1059,52 @@ func (s *Service) Apply(ctx context.Context) StatusSnapshot {
 		}
 	}
 
-	canAutoSwap := targetExe != "" &&
-		(explicitTarget || !isRunningFromTempGoBuild(targetExe)) &&
-		canSwapExecutableInPlace(targetExe)
+	verNum := ""
+	verLabel := ""
+	if rel != nil && rel.Version != "" {
+		verNum = rel.Version
+		verLabel = "v" + rel.Version + " "
+	}
 
-	if !canAutoSwap {
+	inTempGoBuild := !explicitTarget && isRunningFromTempGoBuild(targetExe)
+	canDirectSwap := targetExe != "" && !inTempGoBuild && canSwapExecutableInPlace(targetExe)
+
+	if !canDirectSwap {
+		if targetExe != "" && !inTempGoBuild && s.elevatedApply != nil {
+			if err := s.elevatedApply(targetExe, stagedExe, stagedWeb, verNum, os.Getpid(), true); err == nil {
+				s.mu.Lock()
+				s.state = "applied"
+				s.stagedDir = stagedDir
+				s.restartRequired = true
+				s.manualInstallRequired = false
+				s.lastError = ""
+				s.message = fmt.Sprintf("Installing Paragrav Desktop %swith Administrator permission — Paragrav will restart shortly...", verLabel)
+				snap := s.snapshotLocked()
+				restartCb := s.onRequestRestart
+				s.mu.Unlock()
+				if restartCb != nil {
+					go func() {
+						time.Sleep(600 * time.Millisecond)
+						restartCb()
+					}()
+				}
+				return snap
+			} else if errors.Is(err, errElevationCancelled) {
+				s.mu.Lock()
+				s.state = "downloaded"
+				s.stagedDir = stagedDir
+				s.manualInstallRequired = true
+				s.restartRequired = false
+				s.lastError = "Administrator permission was cancelled — click Retry Install (Admin) or open the update folder."
+				s.message = s.lastError
+				snap := s.snapshotLocked()
+				s.mu.Unlock()
+				return snap
+			} else {
+				s.logf("[updater] elevated apply failed: %v", err)
+			}
+		}
+
 		s.mu.Lock()
 		s.state = "applied"
 		s.stagedDir = stagedDir
@@ -1072,10 +1121,6 @@ func (s *Service) Apply(ctx context.Context) StatusSnapshot {
 		return s.setErrorState(fmt.Sprintf("Apply update failed (original executable preserved): %v", err))
 	}
 
-	verLabel := ""
-	if rel != nil && rel.Version != "" {
-		verLabel = "v" + rel.Version + " "
-	}
 	s.mu.Lock()
 	s.state = "applied"
 	s.stagedDir = stagedDir
@@ -1086,6 +1131,34 @@ func (s *Service) Apply(ctx context.Context) StatusSnapshot {
 	snap := s.snapshotLocked()
 	s.mu.Unlock()
 	return snap
+}
+
+// RestartToApply relaunches the updated Paragrav Desktop binary and asks the
+// host window to close gracefully.
+func (s *Service) RestartToApply() error {
+	targetExe := s.targetExePath
+	if targetExe == "" {
+		exe, err := os.Executable()
+		if err != nil {
+			return err
+		}
+		targetExe = exe
+	}
+	if s.relaunchExec != nil {
+		if err := s.relaunchExec(targetExe); err != nil {
+			return err
+		}
+	}
+	s.mu.RLock()
+	restartCb := s.onRequestRestart
+	s.mu.RUnlock()
+	if restartCb != nil {
+		go func() {
+			time.Sleep(350 * time.Millisecond)
+			restartCb()
+		}()
+	}
+	return nil
 }
 
 // OpenUpdateFolder opens the downloaded/staged update folder in Explorer via Win32Host.

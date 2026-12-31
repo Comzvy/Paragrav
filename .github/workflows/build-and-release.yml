@@ -698,6 +698,41 @@ jobs:
         if: always()
         run: rm -f "$RUNNER_TEMP/release.jks" "$RUNNER_TEMP/aligned-release.apk" "$RUNNER_TEMP/signed-release.apk"
 
+      - name: Optional Authenticode Sign Windows Desktop Installer
+        env:
+          WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+          DESKTOP_INSTALLER: ${{ needs.build.outputs.desktop_installer }}
+        run: |
+          set -euo pipefail
+          if [ -z "$WINDOWS_CERT_PFX_BASE64" ] || [ -z "$WINDOWS_CERT_PASSWORD" ]; then
+            echo "::notice::WINDOWS_CERT_PFX_BASE64 / WINDOWS_CERT_PASSWORD secrets are not configured in the 'release' environment; shipping unsigned Windows installer (Windows SmartScreen may show Unknown publisher)."
+            exit 0
+          fi
+          sudo apt-get update && sudo apt-get install -y osslsigncode
+          umask 077
+          PFX_FILE="$RUNNER_TEMP/paragrav-win-codesign.pfx"
+          SIGNED_EXE="$RUNNER_TEMP/${DESKTOP_INSTALLER}"
+          printf '%s' "$WINDOWS_CERT_PFX_BASE64" | base64 -d > "$PFX_FILE"
+          chmod 0600 "$PFX_FILE"
+          osslsigncode sign \
+            -pkcs12 "$PFX_FILE" \
+            -pass "$WINDOWS_CERT_PASSWORD" \
+            -n "Paragrav Desktop" \
+            -i "https://github.com/Comzvy/Paragrav" \
+            -h sha256 \
+            -t "http://timestamp.digicert.com" \
+            -in "dist/$DESKTOP_INSTALLER" \
+            -out "$SIGNED_EXE"
+          rm -f "$PFX_FILE"
+          osslsigncode verify -in "$SIGNED_EXE"
+          mv "$SIGNED_EXE" "dist/$DESKTOP_INSTALLER"
+          echo "[OK] Signed Windows installer $DESKTOP_INSTALLER with Authenticode"
+
+      - name: Clean Up Temporary Windows Signing Cert
+        if: always()
+        run: rm -f "$RUNNER_TEMP/paragrav-win-codesign.pfx" "$RUNNER_TEMP/${{ needs.build.outputs.desktop_installer }}"
+
       - name: Refresh Checksums And Release Notes
         env:
           VERSION: ${{ needs.build.outputs.version }}

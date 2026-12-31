@@ -3,10 +3,13 @@
 package updater
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 )
+
+var errElevationCancelled = errors.New("administrator permission prompt was cancelled")
 
 func isRunningFromTempGoBuild(exePath string) bool {
 	low := strings.ToLower(filepath.Clean(exePath))
@@ -26,4 +29,12 @@ func canSwapExecutableInPlace(exePath string) bool {
 	_ = f.Close()
 	_ = os.Remove(name)
 	return true
+}
+
+func defaultElevatedApply(_, _, _, _ string, _ int, _ bool) error {
+	return errors.New("elevated in-place update is supported on Windows only")
+}
+
+func defaultRelaunchExecutable(_ string) error {
+	return errors.New("automatic relaunch is supported on Windows only")
 }

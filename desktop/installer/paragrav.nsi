@@ -29,7 +29,7 @@ Unicode True
 !endif
 
 !define APP_NAME "Paragrav"
-!define APP_PUBLISHER "Paragrav"
+!define APP_PUBLISHER "Comzvy / Paragrav"
 !define APP_URL "https://github.com/Comzvy/Paragrav"
 !define APP_EXE "paragrav-desktop.exe"
 !define REG_APP_KEY "Software\Paragrav"
@@ -53,9 +53,12 @@ VIProductVersion "${VI_VERSION}"
 VIAddVersionKey "ProductName" "${APP_NAME}"
 VIAddVersionKey "CompanyName" "${APP_PUBLISHER}"
 VIAddVersionKey "FileDescription" "${APP_NAME} Desktop Installer (Windows x64)"
+VIAddVersionKey "InternalName" "ParagravSetup"
+VIAddVersionKey "OriginalFilename" "Paragrav-setup-v${APP_VERSION}-windows-amd64.exe"
 VIAddVersionKey "FileVersion" "${APP_VERSION}"
 VIAddVersionKey "ProductVersion" "${APP_VERSION}"
 VIAddVersionKey "LegalCopyright" "Apache-2.0 - Paragrav"
+VIAddVersionKey "Comments" "Official Paragrav Desktop installer (${APP_URL})"
 
 !define MUI_ICON "${ICON_FILE}"
 !define MUI_UNICON "${ICON_FILE}"
@@ -120,6 +123,30 @@ Section "Paragrav Desktop (required)" SecMain
 
   ; Remove previous web/ bundle on upgrade so stale assets do not linger
   RMDir /r "$INSTDIR\web"
+
+  ; Clean up legacy per-user duplicate installs (%LOCALAPPDATA%\Programs\Paragrav)
+  ; and stale per-user Start Menu/Desktop shortcuts that can launch an old v1.0.0 binary.
+  ; NOTE: NEVER touch %LOCALAPPDATA%\Paragrav (user configs, keys, models, and logs).
+  ReadEnvStr $R1 "LOCALAPPDATA"
+  ${If} $R1 != ""
+    ${If} ${FileExists} "$R1\Programs\${APP_NAME}\${APP_EXE}"
+      RMDir /r "$R1\Programs\${APP_NAME}\web"
+      Delete "$R1\Programs\${APP_NAME}\${APP_EXE}"
+      Delete "$R1\Programs\${APP_NAME}\${APP_EXE}.bak"
+      Delete "$R1\Programs\${APP_NAME}\paragrav.ico"
+      Delete "$R1\Programs\${APP_NAME}\Uninstall.exe"
+      RMDir "$R1\Programs\${APP_NAME}"
+    ${EndIf}
+  ${EndIf}
+  SetShellVarContext current
+  Delete "$SMPROGRAMS\${APP_NAME}.lnk"
+  Delete "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk"
+  Delete "$SMPROGRAMS\${APP_NAME}\Uninstall ${APP_NAME}.lnk"
+  RMDir "$SMPROGRAMS\${APP_NAME}"
+  Delete "$DESKTOP\${APP_NAME}.lnk"
+  DeleteRegKey HKCU "${REG_UNINSTALL_KEY}"
+  DeleteRegKey HKCU "${REG_APP_KEY}"
+  SetShellVarContext all
 
   File /r "${STAGE_DIR}\*.*"
   File "/oname=$INSTDIR\paragrav.ico" "${ICON_FILE}"

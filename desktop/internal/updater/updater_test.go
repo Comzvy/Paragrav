@@ -452,3 +452,34 @@ func TestDownloadClientHasDedicatedLongTimeoutAndSSRFGuard(t *testing.T) {
 		t.Fatalf("expected downloadClient.CheckRedirect to reject non-GitHub redirect host")
 	}
 }
+
+func TestRestartToApplyCallsRelaunchAndCallback(t *testing.T) {
+	tmp := t.TempDir()
+	fakeExe := filepath.Join(tmp, "paragrav-desktop.exe")
+	if err := os.WriteFile(fakeExe, []byte("bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var relaunched string
+	restartedCh := make(chan struct{}, 1)
+	svc := NewService(Options{
+		TargetExePath: fakeExe,
+		OnRequestRestart: func() {
+			restartedCh <- struct{}{}
+		},
+	})
+	svc.relaunchExec = func(exe string) error {
+		relaunched = exe
+		return nil
+	}
+	if err := svc.RestartToApply(); err != nil {
+		t.Fatalf("RestartToApply error = %v", err)
+	}
+	if relaunched != fakeExe {
+		t.Fatalf("relaunchExec got %q, want %q", relaunched, fakeExe)
+	}
+	select {
+	case <-restartedCh:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("expected OnRequestRestart callback to be invoked")
+	}
+}

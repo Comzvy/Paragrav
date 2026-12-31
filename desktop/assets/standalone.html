@@ -1119,6 +1119,7 @@
             <button type="button" class="btn btn-primary" id="btn-upd-check">Check for Updates</button>
             <button type="button" class="btn btn-primary" id="btn-upd-download" style="display:none;">Download Update</button>
             <button type="button" class="btn btn-primary" id="btn-upd-apply" style="display:none;">Install Update</button>
+            <button type="button" class="btn btn-primary" id="btn-upd-restart" style="display:none;">Restart Now</button>
             <button type="button" class="btn" id="btn-upd-folder" style="display:none;">Open Update Folder</button>
             <button type="button" class="btn" id="btn-upd-releases">GitHub Releases</button>
           </div>
@@ -1295,6 +1296,7 @@
         var btnCheck = document.getElementById('btn-upd-check');
         var btnDownload = document.getElementById('btn-upd-download');
         var btnApply = document.getElementById('btn-upd-apply');
+        var btnRestart = document.getElementById('btn-upd-restart');
         var btnFolder = document.getElementById('btn-upd-folder');
         var btnReleases = document.getElementById('btn-upd-releases');
         var cbAuto = document.getElementById('settings-upd-autocheck');
@@ -1333,6 +1335,10 @@
           }
           if (btnApply) {
             btnApply.style.display = (st.downloadedPath && !st.restartRequired) ? '' : 'none';
+            btnApply.textContent = st.manualInstallRequired ? 'Retry Install (Admin)' : 'Install Update';
+          }
+          if (btnRestart) {
+            btnRestart.style.display = st.restartRequired ? '' : 'none';
           }
           if (btnFolder) {
             btnFolder.style.display = (st.downloadedPath || st.stagedDir) ? '' : 'none';
@@ -1353,6 +1359,7 @@
         btnCheck.addEventListener('click', function () { runBtn(btnCheck, 'Checking...', 'check'); });
         if (btnDownload) btnDownload.addEventListener('click', function () { runBtn(btnDownload, 'Downloading...', 'download'); });
         if (btnApply) btnApply.addEventListener('click', function () { runBtn(btnApply, 'Installing...', 'apply'); });
+        if (btnRestart) btnRestart.addEventListener('click', function () { runBtn(btnRestart, 'Restarting...', 'restart'); });
         if (btnFolder) btnFolder.addEventListener('click', function () { updReq('open-folder', 'POST', {}); });
         if (btnReleases) btnReleases.addEventListener('click', function () { updReq('open-release', 'POST', { kind: 'release' }); });
         if (cbAuto) cbAuto.addEventListener('change', function () { updReq('prefs', 'POST', { autoCheck: cbAuto.checked }).then(renderUpdState); });

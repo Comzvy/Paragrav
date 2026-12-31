@@ -87,6 +87,20 @@ func (s *Server) handleUpdates(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeRawJSON(w, http.StatusOK, s.opts.Updater.ApplyJSON(r.Context()))
+	case "restart":
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "Method not allowed"})
+			return
+		}
+		if restarter, ok := s.opts.Updater.(interface{ RestartToApply() error }); ok {
+			if err := restarter.RestartToApply(); err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+			return
+		}
+		writeJSON(w, http.StatusNotImplemented, map[string]any{"ok": false, "error": "Automatic restart unavailable"})
 	case "open-folder":
 		if r.Method != http.MethodPost {
 			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "Method not allowed"})

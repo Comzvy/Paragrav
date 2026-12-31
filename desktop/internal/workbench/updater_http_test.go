@@ -17,6 +17,7 @@ type mockUpdaterService struct {
 	lastPrefsPatch    string
 	downloadCalled    bool
 	applyCalled       bool
+	restartCalled     bool
 	openFolderCalled  bool
 	lastReleaseKind   string
 }
@@ -43,6 +44,10 @@ func (m *mockUpdaterService) OpenUpdateFolder() error {
 }
 func (m *mockUpdaterService) OpenReleasePage(kind string) error {
 	m.lastReleaseKind = kind
+	return nil
+}
+func (m *mockUpdaterService) RestartToApply() error {
+	m.restartCalled = true
 	return nil
 }
 
@@ -131,6 +136,7 @@ func TestWorkbenchUpdaterEndpointsAuthAndRouting(t *testing.T) {
 	}{
 		{"/__paragrav_updates/download", ""},
 		{"/__paragrav_updates/apply", ""},
+		{"/__paragrav_updates/restart", ""},
 		{"/__paragrav_updates/open-folder", ""},
 		{"/__paragrav_updates/open-release", `{"kind":"release"}`},
 	} {
@@ -142,7 +148,7 @@ func TestWorkbenchUpdaterEndpointsAuthAndRouting(t *testing.T) {
 			t.Fatalf("POST %s = %d, want 200 (body=%s)", tc.path, rec.Code, rec.Body.String())
 		}
 	}
-	if !mockUpd.downloadCalled || !mockUpd.applyCalled || !mockUpd.openFolderCalled || mockUpd.lastReleaseKind != "release" {
+	if !mockUpd.downloadCalled || !mockUpd.applyCalled || !mockUpd.restartCalled || !mockUpd.openFolderCalled || mockUpd.lastReleaseKind != "release" {
 		t.Fatalf("expected all updater endpoints invoked: %+v", mockUpd)
 	}
 }

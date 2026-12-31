@@ -712,13 +712,32 @@ function renderDesktopUpdatesCard(card, st) {
     actions.appendChild(dlBtn);
   }
 
+  if (st && st.restartRequired) {
+    var restartBtn = document.createElement('button');
+    restartBtn.type = 'button';
+    restartBtn.className = 'agy-upd-btn agy-upd-btn-primary';
+    restartBtn.setAttribute('data-testid', 'desktop-restart-update-btn');
+    restartBtn.disabled = desktopUpdaterBusy;
+    restartBtn.textContent = desktopUpdaterBusy ? 'Restarting...' : 'Restart Now';
+    restartBtn.addEventListener('click', function () {
+      runDesktopUpdaterAction(card, 'restart', 'POST', {});
+    });
+    actions.appendChild(restartBtn);
+  }
+
   if (st && st.downloadedPath && !st.restartRequired) {
     var applyBtn = document.createElement('button');
     applyBtn.type = 'button';
     applyBtn.className = 'agy-upd-btn agy-upd-btn-primary';
     applyBtn.setAttribute('data-testid', 'desktop-apply-update-btn');
     applyBtn.disabled = desktopUpdaterBusy || st.state === 'applying';
-    applyBtn.textContent = st.state === 'applying' ? 'Applying...' : 'Install Update';
+    if (st.state === 'applying') {
+      applyBtn.textContent = 'Applying...';
+    } else if (st.manualInstallRequired) {
+      applyBtn.textContent = 'Retry Install (Admin)';
+    } else {
+      applyBtn.textContent = 'Install Update';
+    }
     applyBtn.addEventListener('click', function () {
       runDesktopUpdaterAction(card, 'apply', 'POST');
     });

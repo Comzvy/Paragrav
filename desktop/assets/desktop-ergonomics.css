@@ -28,6 +28,31 @@ html[data-agy-desktop-platform="windows"] {
   --agy-fluent-radius-lg: 14px;
 }
 
+/* Override oversized mobile Gemini corner radii (24-32px) on Windows Desktop
+   so popovers, cards, and panels keep crisp Fluent desktop geometry. */
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body[data-agy-theme] {
+  --nux-radius-md: 8px !important;
+  --nux-radius-lg: 10px !important;
+  --nux-radius-xl: 12px !important;
+  --nux-radius-2xl: 12px !important;
+  --radius-md: 8px !important;
+  --radius-lg: 10px !important;
+  --radius-xl: 12px !important;
+  --radius-2xl: 12px !important;
+  --radius-3xl: 14px !important;
+}
+
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-popover-popup],
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-select-popup],
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-gem-popover-card {
+  border-radius: 10px !important;
+}
+
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-hover-card-popup] {
+  border-radius: 10px !important;
+}
+
 /* Integrated 38px Win11 titlebar mode (Option A default when !NativeTitlebar) */
 html[data-agy-desktop-platform="windows"]:not([data-agy-native-titlebar="true"]) {
   --pane-titlebar-height: 38px !important;

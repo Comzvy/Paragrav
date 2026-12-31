@@ -1,12 +1,14 @@
 {
-  "version": "v1.1.6-rc.16",
-  "version_code": 66,
+  "version": "v1.1.6-rc.17",
+  "version_code": 67,
   "core_version": "v2.43.1",
   "build_id": "2.43.1-4643048328658944",
   "android_bridge_methods": 130,
   "remote_bridge_methods": 19,
   "splash_bridge_methods": 3,
   "highlights": [
-    "Settings Header Close Button Fix (web/src/patches/web_optimizations/taps.js): Removed the position: relative override from .settings-modal-container > button[aria-label=\"Close\"] and button[aria-label=\"Close (Esc)\"] inside @media (pointer: coarse) so the Tailwind absolute positioning stays intact in the top-right corner of the Settings header while preserving the 36px visual size and expanded ::after tap target."
+    "Automatic HTTPS Tunnel (Cloudflare Quick Tunnel & Tailscale Serve) on Desktop (a1a1947): Added built-in desktop/internal/tunnel manager with opt-in 1-click Cloudflare Quick Tunnel (auto-downloads official cloudflared on first run, hidden window + kill-on-close job object, zero account required) and read-only Tailscale Serve auto-detection via /__paragrav_remote_tunnel/{status,detect,start,stop}.",
+    "Drawer Header Remote Switcher Icon (f2258e4): Moved the remote switcher pill into the drawer header as a compact icon button (web/src/patches/gemini_ui/dom-hooks.js, drawer.js).",
+    "Desktop File-Picker Crash Fix & OpenCode SPA Parity (9735ac2): Fixed a Windows file-picker crash and aligned the Desktop OpenCode SPA proxy/boot flow with Android."
   ]
 }

@@ -2110,6 +2110,15 @@ function buildMainViewShell(doc, panel, families, oState) {
 
   var hRight = doc.createElement('div');
   hRight.className = 'agy-hm-header-right';
+  if (typeof window !== 'undefined' && window.__agAiTelemetry && typeof window.__agAiTelemetry.createHeaderButton === 'function') {
+    var telBtn = window.__agAiTelemetry.createHeaderButton(doc, function () {
+      agyHmState.effortMenuOpen = false;
+      agyHmState.view = 'telemetry';
+      agyHmState.lastRenderSig = '';
+      syncHmPanel(doc);
+    });
+    hRight.appendChild(telBtn);
+  }
   var usageBtn = doc.createElement('button');
   usageBtn.type = 'button';
   usageBtn.className = 'agy-hm-icon-btn';
@@ -2940,7 +2949,22 @@ function syncHmPanel(doc) {
   resetShellRefs();
   agyHmState.lastRenderSig = sig;
 
-  if (agyHmState.view === 'modes') {
+  if (agyHmState.view !== 'telemetry' && typeof window !== 'undefined' && window.__agAiTelemetry && typeof window.__agAiTelemetry.closeSheet === 'function') {
+    window.__agAiTelemetry.closeSheet();
+  }
+  if (agyHmState.view === 'telemetry' && typeof window !== 'undefined' && window.__agAiTelemetry && typeof window.__agAiTelemetry.renderSheet === 'function') {
+    var telShell = doc.createElement('div');
+    telShell.className = 'agy-hm-shell';
+    telShell.setAttribute('data-agy-hm-root', 'shell');
+    telShell.setAttribute('data-agy-hm-view', 'telemetry');
+    panel.appendChild(telShell);
+    agyHmState.shellEl = telShell;
+    window.__agAiTelemetry.renderSheet(doc, telShell, function () {
+      agyHmState.view = 'model';
+      agyHmState.lastRenderSig = '';
+      syncHmPanel(doc);
+    });
+  } else if (agyHmState.view === 'modes') {
     buildModesCustomizeShell(doc, panel, families, oState);
   } else if (agyHmState.view === 'hybrid') {
     buildHybridShell(doc, panel, families, oState);

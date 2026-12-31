@@ -604,6 +604,12 @@ object OpenCodeAiModelsDialog {
         fun getAiProfileHealth(token: String?): String = delegate.getAiProfileHealth(token)
 
         @JavascriptInterface
+        fun getAiTelemetry(token: String?, queryJson: String?): String = delegate.getAiTelemetry(token, queryJson)
+
+        @JavascriptInterface
+        fun resetAiTelemetry(token: String?): Boolean = delegate.resetAiTelemetry(token)
+
+        @JavascriptInterface
         fun resetAiProfileHealth(token: String?, profileId: String?): Boolean =
             delegate.resetAiProfileHealth(token, profileId)
 

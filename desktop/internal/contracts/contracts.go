@@ -231,6 +231,8 @@ type GatewayService interface {
 	SaveAIConfigJSON(rawJSON string) (bool, error)
 	GetAIProfileHealthJSON() string
 	ResetAIProfileHealth(profileID string)
+	GetAITelemetryJSON(queryJSON string) string
+	ResetAITelemetry()
 	FetchAIModelsJSON(ctx context.Context, providerID, baseURL, apiKey, wireProtocol string) string
 	TestAIProfileJSON(ctx context.Context, profileID, providerID, baseURL, apiKey, wireProtocol string) string
 	SyncLocalAIProfile(localBaseURL string, models []LocalModelSummary) error

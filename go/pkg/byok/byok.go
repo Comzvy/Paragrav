@@ -109,6 +109,10 @@ type (
 	Logger                = ib.Logger
 	PlainBundle           = ib.PlainBundle
 	ProfileHealthState    = ib.ProfileHealthState
+	TelemetryStore        = ib.TelemetryStore
+	TelemetryQuery        = ib.TelemetryQuery
+	TelemetryRecord       = ib.TelemetryRecord
+	TelemetrySnapshot     = ib.TelemetrySnapshot
 	ProfileSpec           = ib.ProfileSpec
 	ProfileStatusSnapshot = ib.ProfileStatusSnapshot
 	SaveResult            = ib.SaveResult
@@ -239,6 +243,8 @@ func ResolveModelForProfile(target *ProfileSpec, requestedModelID, originProvide
 // ---------------------------------------------------------------------------
 
 func NewAiProfileHealth() *AiProfileHealth { return ib.NewAiProfileHealth() }
+
+func NewTelemetryStore(filePath string) *TelemetryStore { return ib.NewTelemetryStore(filePath) }
 func ClassifyHTTPFailure(
 	statusCode int,
 	responseBody string,

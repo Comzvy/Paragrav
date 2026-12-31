@@ -192,6 +192,8 @@ func (g *fakeGateway) GetAIConfigJSON() string               { return "{}" }
 func (g *fakeGateway) SaveAIConfigJSON(string) (bool, error) { return true, nil }
 func (g *fakeGateway) GetAIProfileHealthJSON() string        { return "{}" }
 func (g *fakeGateway) ResetAIProfileHealth(string)           {}
+func (g *fakeGateway) GetAITelemetryJSON(string) string      { return "{}" }
+func (g *fakeGateway) ResetAITelemetry()                     {}
 func (g *fakeGateway) FetchAIModelsJSON(context.Context, string, string, string, string) string {
 	return "{}"
 }

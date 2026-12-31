@@ -84,6 +84,8 @@ func (g *stubGatewaySync) GetAIConfigJSON() string                              
 func (g *stubGatewaySync) SaveAIConfigJSON(string) (bool, error)                              { return true, nil }
 func (g *stubGatewaySync) GetAIProfileHealthJSON() string                                     { return "{}" }
 func (g *stubGatewaySync) ResetAIProfileHealth(string)                                        {}
+func (g *stubGatewaySync) GetAITelemetryJSON(string) string                                   { return "{}" }
+func (g *stubGatewaySync) ResetAITelemetry()                                                  {}
 func (g *stubGatewaySync) FetchAIModelsJSON(context.Context, string, string, string, string) string {
 	return "{}"
 }

@@ -82,6 +82,7 @@ func TestDesktopBridgeContainsAll108MethodsAnd18Callbacks(t *testing.T) {
 		"setTheme", "setThemeByUser", "onVisualThemeChanged",
 		"isHybridAiMode", "enterLocalByokMode", "getAiConfig", "saveAiConfig", "getAiSlotMap", "saveAiSlotMap", "fetchAiModels",
 		"testAiProfile", "testAiProfileAsync", "fetchAiProfileUsageAsync", "getAiProfileHealth", "resetAiProfileHealth",
+		"getAiTelemetry", "resetAiTelemetry",
 		"getLocalLlmState", "installLocalLlmRuntime", "installLiteRtRuntime", "searchHuggingFaceModels",
 		"searchHuggingFaceModelsWithFormat", "openLocalModelFilePicker", "scanExternalLocalModels",
 		"importLocalModelPath", "listHuggingFaceRepoFiles", "downloadLocalLlmModel", "cancelLocalLlmDownload",
@@ -117,8 +118,8 @@ func TestDesktopBridgeContainsAll108MethodsAnd18Callbacks(t *testing.T) {
 		"getEngineStatus", "switchEngine", "installOpenCodeBinary",
 		"cancelOpenCodeInstall", "importOpenCodeBinary", "syncOpenCodeConfig",
 	}
-	if len(methods) != 132 {
-		t.Fatalf("expected 132 methods in test list, got %d", len(methods))
+	if len(methods) != 134 {
+		t.Fatalf("expected 134 methods in test list, got %d", len(methods))
 	}
 	for _, m := range methods {
 		if !strings.Contains(src, m+":") {

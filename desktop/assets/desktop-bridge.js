@@ -76,6 +76,8 @@
     fetchAiProfileUsageAsync: { kind: 'void' },
     getAiProfileHealth: { kind: 'json', fallback: UNAUTHORIZED_JSON, unauth: UNAUTHORIZED_JSON },
     resetAiProfileHealth: { kind: 'bool', fallback: false },
+    getAiTelemetry: { kind: 'json', fallback: UNAUTHORIZED_JSON, unauth: UNAUTHORIZED_JSON },
+    resetAiTelemetry: { kind: 'bool', fallback: false },
 
     // --- Local LLM / Hugging Face / LiteRT-LM ---
     getLocalLlmState: { kind: 'json', fallback: UNAUTHORIZED_JSON, unauth: UNAUTHORIZED_JSON },

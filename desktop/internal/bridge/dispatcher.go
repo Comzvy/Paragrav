@@ -630,6 +630,8 @@ func (d *Dispatcher) registerAllMethods() {
 	d.register("testAiProfileAsync", true, "void", nil, d.handleTestAIProfileAsync)
 	d.register("getAiProfileHealth", true, "json", UnauthorizedJSON, d.handleGetAIProfileHealth)
 	d.register("resetAiProfileHealth", true, "bool", false, d.handleResetAIProfileHealth)
+	d.register("getAiTelemetry", true, "json", UnauthorizedJSON, d.handleGetAITelemetry)
+	d.register("resetAiTelemetry", true, "bool", false, d.handleResetAITelemetry)
 	d.register("fetchAiProfileUsageAsync", true, "void", nil, d.handleFetchAIProfileUsageAsync)
 	d.register("checkEngineReady", true, "bool", false, d.handleCheckEngineReady)
 
@@ -1458,6 +1460,22 @@ func (d *Dispatcher) handleResetAIProfileHealth(_ context.Context, args []json.R
 		d.byokHealth.ClearProfile(strings.TrimSpace(profileID))
 	}
 	return okBool(true)
+}
+
+func (d *Dispatcher) handleGetAITelemetry(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	queryJSON, _ := decodeStringArg(args, 1)
+	if d.gateway != nil {
+		return okJSON(d.gateway.GetAITelemetryJSON(queryJSON))
+	}
+	return okJSON(`{"ok":true,"range":"day","live":{"activeStreams":0,"liveTokPerSec":0,"status":"ok"},"summary":{"requestCount":0,"totalTokens":0,"serviceStatus":"operational"},"filters":{"models":[],"accounts":[]},"series":[],"heatmap":[],"recent":[],"models":[],"accounts":[]}`)
+}
+
+func (d *Dispatcher) handleResetAITelemetry(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	if d.gateway != nil {
+		d.gateway.ResetAITelemetry()
+		return okBool(true)
+	}
+	return okBool(false)
 }
 
 func (d *Dispatcher) handleFetchAIProfileUsageAsync(_ context.Context, args []json.RawMessage) contracts.BridgeResult {

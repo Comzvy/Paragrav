@@ -329,6 +329,15 @@ object AiModelManager {
             .toString()
     }
 
+    @JvmStatic
+    fun getTelemetryJson(context: Context?, queryJson: String?): String =
+        AiTelemetryStore.queryJson(context, queryJson)
+
+    @JvmStatic
+    fun resetTelemetry(context: Context?) {
+        AiTelemetryStore.reset(context)
+    }
+
     private fun invalidateCapabilityCacheForSpec(spec: AiProfileStore.ProfileSpec) {
         if (spec.id.isNotEmpty()) {
             CAPABILITY_SYNCED_PROFILES.remove(spec.id)

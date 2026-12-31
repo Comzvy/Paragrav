@@ -2228,10 +2228,35 @@ object CloudCodeHybridProxy {
             val candEfforts = findModelSupportedEfforts(cand, actualModelId)
             val effectiveEffort = AiProfileStore.clampEffortForSupported(requestedEffort, candEfforts)
 
+            val poolName = if (explicitLocalHf || AiProfileStore.isLocalProfile(cand)) "local" else "byok"
+            val acctLabel = cand.name.ifBlank { cand.providerId.ifBlank { "Custom API Key" } }
+            val telCap = AiTelemetryStore.CaptureOutputStream(clientOut, isStream)
+            val attemptOut = CommitTrackingOutputStream(telCap)
             val res = executeByokAttempt(
                 app, cand, actualModelId, effectiveEffort, innerGeminiReq, isStream, cooldownMs,
-                clientOut, activeUpstream, clientCancelled, streamMetrics,
+                attemptOut, activeUpstream, clientCancelled, streamMetrics,
                 isTitleReq = isTitleReq
+            )
+            val recStatus = if (res.outcome == AttemptOutcome.SUCCEEDED) 200 else res.httpStatus
+            val errSnip = if (res.outcome != AttemptOutcome.SUCCEEDED) {
+                res.decision?.shortReason ?: res.errorBody
+            } else {
+                ""
+            }
+            telCap.finish(
+                app,
+                AiTelemetryStore.Record(
+                    modelId = actualModelId,
+                    modelLabel = actualModelId,
+                    provider = cand.providerId,
+                    accountId = "$poolName:${cand.id}",
+                    accountLabel = acctLabel,
+                    pool = poolName,
+                    isHybrid = AiModelManager.isOrchestratorModelId(byokModelKey),
+                    status = recStatus,
+                    retryCount = i,
+                    errorSnippet = errSnip,
+                ),
             )
             if (res.outcome == AttemptOutcome.SUCCEEDED) {
                 health.recordSuccess(cand.id, System.currentTimeMillis())
@@ -3229,11 +3254,44 @@ object CloudCodeHybridProxy {
         strictOAuthPassthrough: Boolean,
         isTitleReq: Boolean = false
     ) {
+        val trackTelemetry = subPath.startsWith("/v1internal:generateContent") ||
+            subPath.startsWith("/v1internal:streamGenerateContent")
+        val dnsStartMs = if (trackTelemetry) System.currentTimeMillis() else 0L
+        val reqModel = if (trackTelemetry) {
+            try {
+                val root = JSONObject(bodyStr)
+                root.optString("model").ifBlank {
+                    root.optJSONObject("request")?.optString("model") ?: ""
+                }
+            } catch (_: Exception) {
+                ""
+            }
+        } else {
+            ""
+        }
         val up = openGoogleUpstream(
             app, method, subPath, headers, bodyStr, activeUpstream, clientCancelled, strictOAuthPassthrough
         )
+        val dnsAuthMs = if (trackTelemetry) (System.currentTimeMillis() - dnsStartMs).coerceAtLeast(0L) else 0L
         val conn = up.conn
         if (conn == null) {
+            if (trackTelemetry) {
+                AiTelemetryStore.record(
+                    app,
+                    AiTelemetryStore.Record(
+                        modelId = reqModel.ifBlank { "unknown" },
+                        modelLabel = reqModel.ifBlank { "Google Model" },
+                        provider = "google",
+                        accountId = "google:${up.activeAccount?.id ?: "active"}",
+                        accountLabel = up.activeAccount?.email?.ifBlank { null } ?: "Google Account",
+                        pool = "google",
+                        status = up.status,
+                        dnsAuthMs = dnsAuthMs,
+                        totalLatencyMs = dnsAuthMs,
+                        errorSnippet = up.errorMessage,
+                    ),
+                )
+            }
             writeHttpJsonError(clientOut, up.status, up.errorMessage)
             return
         }
@@ -3299,7 +3357,28 @@ object CloudCodeHybridProxy {
                 return
             }
             if (isStream && !isLoadCodeAssist) {
-                writeChunkedStreamResponse(status, ct, ce, streamIn, clientOut, streamMetrics)
+                if (trackTelemetry) {
+                    val telCap = AiTelemetryStore.CaptureOutputStream(clientOut, true)
+                    try {
+                        writeChunkedStreamResponse(status, ct, ce, streamIn, telCap, streamMetrics)
+                    } finally {
+                        telCap.finish(
+                            app,
+                            AiTelemetryStore.Record(
+                                modelId = reqModel.ifBlank { "unknown" },
+                                modelLabel = reqModel,
+                                provider = "google",
+                                accountId = "google:${active?.id ?: "active"}",
+                                accountLabel = active?.email?.ifBlank { null } ?: "Google Account",
+                                pool = "google",
+                                status = status,
+                                dnsAuthMs = dnsAuthMs,
+                            ),
+                        )
+                    }
+                } else {
+                    writeChunkedStreamResponse(status, ct, ce, streamIn, clientOut, streamMetrics)
+                }
                 return
             }
 
@@ -3320,7 +3399,39 @@ object CloudCodeHybridProxy {
                 } catch (_: Exception) {
                 }
             }
-            writeRawResponseWithEncoding(clientOut, status, ct, ce, respBytes)
+            if (trackTelemetry) {
+                val telCap = AiTelemetryStore.CaptureOutputStream(clientOut, false)
+                try {
+                    writeRawResponseWithEncoding(telCap, status, ct, ce, respBytes)
+                } finally {
+                    val plainErr = if (status >= 400) {
+                        try {
+                            val b = if (isGzipped(ce)) gunzip(respBytes) else respBytes
+                            String(b, StandardCharsets.UTF_8)
+                        } catch (_: Exception) {
+                            ""
+                        }
+                    } else {
+                        ""
+                    }
+                    telCap.finish(
+                        app,
+                        AiTelemetryStore.Record(
+                            modelId = reqModel.ifBlank { "unknown" },
+                            modelLabel = reqModel,
+                            provider = "google",
+                            accountId = "google:${active?.id ?: "active"}",
+                            accountLabel = active?.email?.ifBlank { null } ?: "Google Account",
+                            pool = "google",
+                            status = status,
+                            dnsAuthMs = dnsAuthMs,
+                            errorSnippet = plainErr,
+                        ),
+                    )
+                }
+            } else {
+                writeRawResponseWithEncoding(clientOut, status, ct, ce, respBytes)
+            }
         } finally {
             activeUpstream.compareAndSet(conn, null)
             conn.disconnect()

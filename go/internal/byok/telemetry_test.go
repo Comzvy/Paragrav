@@ -1,0 +1,173 @@
+package byok
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestTelemetryStoreRecordQueryPersistAndReset(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, telemetryFileName)
+	store := NewTelemetryStore(path)
+
+	now := time.Now().UTC().UnixMilli()
+	store.Record(TelemetryRecord{
+		TsMs:           now - 2*60*1000,
+		ModelID:        "gemini-helium",
+		ModelLabel:     "Gemini Helium",
+		Provider:       "google",
+		AccountID:      "google:main",
+		AccountLabel:   "Google Main",
+		Pool:           "google",
+		Status:         200,
+		InputTokens:    1200,
+		OutputTokens:   400,
+		CachedTokens:   3000,
+		TotalTokens:    1600,
+		DNSAuthMs:      20,
+		TTFTMs:         250,
+		StreamMs:       5000,
+		TotalLatencyMs: 5250,
+		TokPerSec:      80.0,
+	})
+	store.Record(TelemetryRecord{
+		TsMs:           now - 1*60*1000,
+		ModelID:        "grok-4.7",
+		ModelLabel:     "grok-4.7",
+		Provider:       "xai",
+		AccountID:      "byok:xai-1",
+		AccountLabel:   "Custom Key xAI",
+		Pool:           "byok",
+		Status:         429,
+		InputTokens:    500,
+		OutputTokens:   0,
+		TotalTokens:    500,
+		TotalLatencyMs: 900,
+		ErrorSnippet:   "Rate limit exceeded Bearer sk-secret-should-redact-1234567890",
+	})
+	store.Flush()
+
+	// Ensure persistence file exists and secrets were redacted
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read persisted telemetry: %v", err)
+	}
+	if strings.Contains(string(raw), "sk-secret-should-redact") {
+		t.Fatalf("secret leaked into persisted telemetry JSON")
+	}
+
+	// Reload in a fresh store to verify 30-day persistence across restarts
+	reloaded := NewTelemetryStore(path)
+	snapHour := reloaded.Query(TelemetryQuery{Range: "hour"})
+	if !snapHour.OK || snapHour.Summary.RequestCount != 2 {
+		t.Fatalf("expected 2 requests in hour snapshot, got %+v", snapHour.Summary)
+	}
+	if snapHour.Summary.RateLimitCount != 1 || snapHour.Summary.ErrorCount != 1 {
+		t.Fatalf("expected 1 rate limit & error, got %+v", snapHour.Summary)
+	}
+	if len(snapHour.Heatmap) != 30 {
+		t.Fatalf("expected 30 heatmap days, got %d", len(snapHour.Heatmap))
+	}
+	if snapHour.Summary.CachedTokens != 3000 || snapHour.Summary.InputTokens != 1700 || snapHour.Summary.OutputTokens != 400 {
+		t.Fatalf("unexpected token totals: %+v", snapHour.Summary)
+	}
+
+	// Filter by model
+	snapModel := reloaded.Query(TelemetryQuery{Range: "day", Model: "gemini-helium"})
+	if snapModel.Summary.RequestCount != 1 || snapModel.Summary.TokPerSec != 80.0 {
+		t.Fatalf("unexpected model-filtered snapshot: %+v", snapModel.Summary)
+	}
+
+	// Filter by account/status
+	snapRL := reloaded.Query(TelemetryQuery{Range: "month", Account: "byok", Status: "rate_limit"})
+	if snapRL.Summary.RequestCount != 1 || snapRL.Accounts[0].AccountID != "byok:xai-1" {
+		t.Fatalf("unexpected status-filtered snapshot: %+v", snapRL.Summary)
+	}
+
+	// Active stream status flips live status to streaming
+	endStream := reloaded.BeginStream()
+	reloaded.UpdateLiveTPS(64.5)
+	liveSnap := reloaded.Query(TelemetryQuery{Range: "hour"})
+	if liveSnap.Live.Status != "streaming" || liveSnap.Live.ActiveStreams != 1 || liveSnap.Live.LiveTokPerSec != 64.5 {
+		t.Fatalf("unexpected live streaming state: %+v", liveSnap.Live)
+	}
+	endStream()
+
+	// Reset clears everything
+	reloaded.Reset()
+	afterReset := reloaded.Query(TelemetryQuery{Range: "month"})
+	if afterReset.Summary.RequestCount != 0 || len(afterReset.Recent) != 0 {
+		t.Fatalf("expected empty telemetry after reset, got %+v", afterReset.Summary)
+	}
+}
+
+func TestTelemetryHTTPRoutesAndUsageParsing(t *testing.T) {
+	srv, err := NewHybridProxyServer(ServerOptions{
+		Host: "127.0.0.1",
+		Port: 0,
+		ConfigPath: filepath.Join(t.TempDir(), "ai_config.json"),
+	})
+	if err != nil {
+		t.Fatalf("NewHybridProxyServer: %v", err)
+	}
+	defer srv.Stop(100 * time.Millisecond)
+
+	srv.Telemetry().Record(TelemetryRecord{
+		ModelID:        "gemini-carbon",
+		AccountID:      "google:active",
+		Pool:           "google",
+		Status:         200,
+		InputTokens:    100,
+		OutputTokens:   50,
+		CachedTokens:   20,
+		TotalLatencyMs: 1000,
+		TTFTMs:         200,
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/telemetry?range=day", nil)
+	req.Header.Set(HeaderByokToken, srv.AuthToken())
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /telemetry status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var snap TelemetrySnapshot
+	if err := json.Unmarshal(rec.Body.Bytes(), &snap); err != nil {
+		t.Fatalf("unmarshal telemetry response: %v", err)
+	}
+	if snap.Summary.RequestCount != 1 || snap.Summary.TotalTokens != 150 {
+		t.Fatalf("unexpected HTTP telemetry summary: %+v", snap.Summary)
+	}
+
+	// Verify SSE usage parsing
+	u, ok := ExtractUsageFromSSELine([]byte(`data: {"response":{"modelVersion":"gemini-2.5-flash","usageMetadata":{"promptTokenCount":80,"candidatesTokenCount":40,"cachedContentTokenCount":10,"totalTokenCount":120}}}`))
+	if !ok || u.InputTokens != 80 || u.OutputTokens != 40 || u.CachedTokens != 10 || u.ModelVersion != "gemini-2.5-flash" {
+		t.Fatalf("unexpected SSE usage: ok=%v u=%+v", ok, u)
+	}
+
+	// Unauthorized request must be rejected
+	unauthReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/telemetry", nil)
+	unauthRec := httptest.NewRecorder()
+	srv.ServeHTTP(unauthRec, unauthReq)
+	if unauthRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for unauthenticated /telemetry, got %d", unauthRec.Code)
+	}
+
+	// Reset endpoint
+	rstReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/telemetry/reset", nil)
+	rstReq.Header.Set(HeaderByokToken, srv.AuthToken())
+	rstRec := httptest.NewRecorder()
+	srv.ServeHTTP(rstRec, rstReq)
+	if rstRec.Code != http.StatusOK {
+		t.Fatalf("POST /telemetry/reset status=%d", rstRec.Code)
+	}
+	if srv.Telemetry().Query(TelemetryQuery{Range: "month"}).Summary.RequestCount != 0 {
+		t.Fatalf("expected 0 requests after POST /telemetry/reset")
+	}
+}

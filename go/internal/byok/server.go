@@ -1398,6 +1398,7 @@ type HybridProxyServer struct {
 	persistSlots        bool
 	getExternalState    func() (map[string]any, map[string]int)
 	health              *AiProfileHealth
+	telemetry           *TelemetryStore
 	logger              Logger
 
 	ensureMu         sync.RWMutex
@@ -1496,6 +1497,7 @@ func NewHybridProxyServer(opts ServerOptions) (*HybridProxyServer, error) {
 		persistSlots:        persistSlots,
 		getExternalState:    opts.GetState,
 		health:              health,
+		telemetry:           NewTelemetryStore(DefaultTelemetryPathForConfig(opts.ConfigPath)),
 		logger:              logger,
 		ensureLocalModel:    opts.EnsureLocalModel,
 		beforeCatalogInject: opts.BeforeCatalogInject,
@@ -1537,6 +1539,11 @@ func NewHybridProxyServer(opts ServerOptions) (*HybridProxyServer, error) {
 // Health returns the proxy's AiProfileHealth tracker.
 func (s *HybridProxyServer) Health() *AiProfileHealth {
 	return s.health
+}
+
+// Telemetry returns the proxy's real-time & persistent TelemetryStore.
+func (s *HybridProxyServer) Telemetry() *TelemetryStore {
+	return s.telemetry
 }
 
 // Host returns the normalized loopback bind host (`127.0.0.1` or `::1`).
@@ -1658,6 +1665,9 @@ func (s *HybridProxyServer) Stop(forceCloseDelay time.Duration) error {
 		forceCloseDelay = 250 * time.Millisecond
 	}
 	s.shutdownCancel()
+	if s.telemetry != nil {
+		s.telemetry.Flush()
+	}
 	s.transport.CloseIdleConnections()
 
 	s.listenerMu.Lock()
@@ -2100,8 +2110,35 @@ func (s *HybridProxyServer) forwardToGoogleUpstream(
 	}
 	timeout := resolveReadTimeout(subPath, false)
 	streamLikely := isStreamingPath(subPath)
+	trackTelemetry := strings.HasPrefix(subPath, "/v1internal:generateContent") || strings.HasPrefix(subPath, "/v1internal:streamGenerateContent")
+	var telW *telemetryCaptureWriter
+	var dnsStart time.Time
+	var dnsAuthMs int64
+	reqModel := ""
+	if trackTelemetry && s.telemetry != nil {
+		reqModel = ExtractModelFromRequestJSON(plainBodyBuf)
+		telW = newTelemetryCaptureWriter(w, s.telemetry, streamLikely)
+		w = telW
+		dnsStart = time.Now()
+	}
 	resp, cancel, err := s.openGoogleUpstreamWithFallback(ctx, method, subPath, r.Header, plainBodyBuf, timeout, streamLikely, nil)
+	if telW != nil {
+		dnsAuthMs = time.Since(dnsStart).Milliseconds()
+	}
 	if err != nil {
+		if telW != nil {
+			telW.finalize(TelemetryRecord{
+				ModelID:      reqModel,
+				ModelLabel:   reqModel,
+				Provider:     "google",
+				AccountID:    "google:active",
+				AccountLabel: "Google Account",
+				Pool:         "google",
+				Status:       http.StatusBadGateway,
+				DNSAuthMs:    dnsAuthMs,
+				ErrorSnippet: err.Error(),
+			})
+		}
 		return err
 	}
 	defer cancel()
@@ -2116,6 +2153,20 @@ func (s *HybridProxyServer) forwardToGoogleUpstream(
 	bodyless := strings.EqualFold(method, http.MethodHead) || status == http.StatusNoContent || status == http.StatusNotModified
 	isLoadCodeAssist := strings.Contains(subPath, "loadCodeAssist") && status >= 200 && status < 300
 	isStream := !bodyless && !isLoadCodeAssist && (strings.Contains(strings.ToLower(ct), "text/event-stream") || isStreamingPath(subPath))
+	if telW != nil {
+		defer func() {
+			telW.finalize(TelemetryRecord{
+				ModelID:      reqModel,
+				ModelLabel:   reqModel,
+				Provider:     "google",
+				AccountID:    "google:active",
+				AccountLabel: "Google Account",
+				Pool:         "google",
+				Status:       status,
+				DNSAuthMs:    dnsAuthMs,
+			})
+		}()
+	}
 
 	if isStream {
 		hdr := w.Header()
@@ -2876,7 +2927,39 @@ func (s *HybridProxyServer) proxyByokInference(
 		candEfforts, hasEfforts := FindModelSupportedEfforts(cand, actualModelID)
 		effectiveEffort := ClampEffortForSupported(requestedEffort, candEfforts, hasEfforts)
 
-		attempt := s.executeByokAttempt(ctx, cand, actualModelID, effectiveEffort, innerGeminiReq, isStream, cooldownMs, w)
+		poolName := "byok"
+		if IsLocalProfile(cand) {
+			poolName = "local"
+		}
+		acctLabel := cand.Name
+		if acctLabel == "" {
+			acctLabel = cand.ProviderID
+		}
+		telW := newTelemetryCaptureWriter(w, s.telemetry, isStream)
+		attempt := s.executeByokAttempt(ctx, cand, actualModelID, effectiveEffort, innerGeminiReq, isStream, cooldownMs, telW)
+		errSnip := ""
+		if attempt.outcome != "SUCCEEDED" {
+			if attempt.decision != nil && attempt.decision.ShortReason != "" {
+				errSnip = attempt.decision.ShortReason
+			} else if attempt.errorBody != "" {
+				errSnip = attempt.errorBody
+			}
+		}
+		recStatus := attempt.httpStatus
+		if attempt.outcome == "SUCCEEDED" {
+			recStatus = http.StatusOK
+		}
+		telW.finalize(TelemetryRecord{
+			ModelID:      actualModelID,
+			ModelLabel:   actualModelID,
+			Provider:     cand.ProviderID,
+			AccountID:    poolName + ":" + cand.ID,
+			AccountLabel: acctLabel,
+			Pool:         poolName,
+			Status:       recStatus,
+			RetryCount:   i,
+			ErrorSnippet: errSnip,
+		})
 
 		switch attempt.outcome {
 		case "SUCCEEDED":
@@ -3258,8 +3341,26 @@ func (s *HybridProxyServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if pathname == "/telemetry" && r.Method == http.MethodGet {
+		qv := r.URL.Query()
+		snap := s.telemetry.Query(TelemetryQuery{
+			Range:   qv.Get("range"),
+			Model:   qv.Get("model"),
+			Account: qv.Get("account"),
+			Status:  qv.Get("status"),
+		})
+		writeJSONResponse(w, http.StatusOK, snap, nil)
+		return
+	}
+
+	if pathname == "/telemetry/reset" && r.Method == http.MethodPost {
+		s.telemetry.Reset()
+		writeJSONResponse(w, http.StatusOK, map[string]any{"ok": true}, nil)
+		return
+	}
+
 	if pathname != "/cloudcode" && !strings.HasPrefix(pathname, "/cloudcode/") {
-		writeHTTPJSONError(w, http.StatusNotFound, "Not found. Use /health or /cloudcode/*", nil)
+		writeHTTPJSONError(w, http.StatusNotFound, "Not found. Use /health, /telemetry, or /cloudcode/*", nil)
 		return
 	}
 

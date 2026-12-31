@@ -121,6 +121,7 @@ var tokenGatedMethodMeta = map[string]bridgeMethodMeta{
 	"cancelOpenCodeInstall":       {returnKind: "bool", unauthResult: false},
 	"importOpenCodeBinary":        {returnKind: "bool", unauthResult: false},
 	"syncOpenCodeConfig":          {returnKind: "bool", unauthResult: false},
+	"resetAiTelemetry":            {returnKind: "bool", unauthResult: false},
 
 	// Plain string (1)
 	"readClipboard": {returnKind: "string", unauthResult: ""},
@@ -131,6 +132,7 @@ var tokenGatedMethodMeta = map[string]bridgeMethodMeta{
 	"fetchAiModels":                  {returnKind: "json", unauthResult: unauthorizedJSON},
 	"testAiProfile":                  {returnKind: "json", unauthResult: unauthorizedJSON},
 	"getAiProfileHealth":             {returnKind: "json", unauthResult: unauthorizedJSON},
+	"getAiTelemetry":                 {returnKind: "json", unauthResult: unauthorizedJSON},
 	"getLocalLlmState":               {returnKind: "json", unauthResult: unauthorizedJSON},
 	"importLocalModelPath":           {returnKind: "json", unauthResult: unauthorizedJSON},
 	"deleteLocalLlmModel":            {returnKind: "json", unauthResult: unauthorizedJSON},

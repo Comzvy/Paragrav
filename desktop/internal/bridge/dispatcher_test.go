@@ -324,6 +324,8 @@ func TestAll86MethodsRegisteredAndUnauthorizedShapes(t *testing.T) {
 		"testAiProfileAsync":   {"void", nil},
 		"getAiProfileHealth":   {"json", UnauthorizedJSON},
 		"resetAiProfileHealth": {"bool", false},
+		"getAiTelemetry":       {"json", UnauthorizedJSON},
+		"resetAiTelemetry":     {"bool", false},
 		"fetchAiProfileUsageAsync": {"void", nil},
 		"checkEngineReady":     {"bool", false},
 		// Local AI (16 token-gated)
@@ -446,10 +448,10 @@ func TestAll86MethodsRegisteredAndUnauthorizedShapes(t *testing.T) {
 	}
 
 	registered := d.RegisteredMethods()
-	if len(registered) != 132 {
-		t.Fatalf("expected exactly 132 registered methods (96 Android + 15 Desktop + 12 OpenCode + 9 xAI/CommandCode), got %d", len(registered))
+	if len(registered) != 134 {
+		t.Fatalf("expected exactly 134 registered methods (96 Android + 15 Desktop + 12 OpenCode + 9 xAI/CommandCode + 2 AI Telemetry), got %d", len(registered))
 	}
-	if len(expectedNoToken)+len(expectedTokenGated) != 132 {
+	if len(expectedNoToken)+len(expectedTokenGated) != 134 {
 		t.Fatalf("test table mismatch: %d", len(expectedNoToken)+len(expectedTokenGated))
 	}
 
@@ -949,6 +951,8 @@ func (g *mockGatewayService) ResetAIProfileHealth(pid string) {
 	g.resetProfile = pid
 	g.mu.Unlock()
 }
+func (g *mockGatewayService) GetAITelemetryJSON(string) string { return `{"ok":true,"range":"day"}` }
+func (g *mockGatewayService) ResetAITelemetry()                {}
 func (g *mockGatewayService) FetchAIModelsJSON(context.Context, string, string, string, string) string {
 	return `{"ok":true,"models":[]}`
 }

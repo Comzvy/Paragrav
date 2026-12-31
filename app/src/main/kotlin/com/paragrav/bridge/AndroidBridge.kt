@@ -90,7 +90,8 @@ import java.util.concurrent.atomic.AtomicReference
  * + 6 OpenCode Multi-Account methods
  * + 8 xAI / Grok Build Multi-Account & Quota methods
  * + 1 BYOK profile usage method (`fetchAiProfileUsageAsync`)
- * + 10 Dual-Engine OpenCode Switcher methods (130 total, 0 overloads).
+ * + 2 AI Telemetry methods (`getAiTelemetry`, `resetAiTelemetry`)
+ * + 10 Dual-Engine OpenCode Switcher methods (132 total, 0 overloads).
  */
 class AndroidBridge {
 
@@ -637,6 +638,23 @@ class AndroidBridge {
         val ctx = appContext
         if (!matchesNativeBridgeToken(token) || ctx == null) return UNAUTHORIZED_JSON
         return AiModelManager.getProfileHealthJson(ctx)
+    }
+
+    /** Returns real-time and 30-day persistent AI telemetry JSON matching optional queryJson filters. */
+    @JavascriptInterface
+    fun getAiTelemetry(token: String?, queryJson: String?): String {
+        val ctx = appContext
+        if (!matchesNativeBridgeToken(token) || ctx == null) return UNAUTHORIZED_JSON
+        return AiModelManager.getTelemetryJson(ctx, queryJson)
+    }
+
+    /** Clears all recorded AI telemetry history and resets live counters. */
+    @JavascriptInterface
+    fun resetAiTelemetry(token: String?): Boolean {
+        val ctx = appContext
+        if (!matchesNativeBridgeToken(token) || ctx == null) return false
+        AiModelManager.resetTelemetry(ctx)
+        return true
     }
 
     /** Clears cooldown/error state for a single BYOK profile or all profiles if profileId is empty. */

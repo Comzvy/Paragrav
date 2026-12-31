@@ -371,6 +371,34 @@ func (s *Server) ResetAIProfileHealth(profileID string) {
 	s.health.ClearProfile(pid)
 }
 
+// GetAITelemetryJSON returns the filtered real-time and 30-day persistent telemetry snapshot.
+func (s *Server) GetAITelemetryJSON(queryJSON string) string {
+	var q byok.TelemetryQuery
+	if strings.TrimSpace(queryJSON) != "" {
+		_ = json.Unmarshal([]byte(queryJSON), &q)
+	}
+	var store *byok.TelemetryStore
+	if s.hybridProxy != nil {
+		store = s.hybridProxy.Telemetry()
+	}
+	if store == nil {
+		store = byok.NewTelemetryStore("")
+	}
+	snap := store.Query(q)
+	b, err := json.Marshal(snap)
+	if err != nil {
+		return `{"ok":false,"error":"failed to serialize telemetry"}`
+	}
+	return string(b)
+}
+
+// ResetAITelemetry clears recorded AI telemetry history and live counters.
+func (s *Server) ResetAITelemetry() {
+	if s.hybridProxy != nil && s.hybridProxy.Telemetry() != nil {
+		s.hybridProxy.Telemetry().Reset()
+	}
+}
+
 // FetchAIModelsJSON discovers models from an AI provider endpoint.
 func (s *Server) FetchAIModelsJSON(ctx context.Context, providerID, baseURL, apiKey, wireProtocol string) string {
 	res := byok.FetchModelsFromProvider(ctx, providerID, baseURL, apiKey, wireProtocol)

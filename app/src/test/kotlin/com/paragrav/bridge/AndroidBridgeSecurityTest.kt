@@ -139,6 +139,13 @@ class AndroidBridgeSecurityTest {
         assertMethodAbsent("openNativeSheet")
         assertMethodAbsent("openNativeSheet", String::class.java)
 
+        // AI Telemetry bridge contracts (token-gated, non-overloaded)
+        assertMethodContract("getAiTelemetry", String::class.java, String::class.java, String::class.java)
+        assertMethodContract("resetAiTelemetry", Boolean::class.javaPrimitiveType!!, String::class.java)
+        assertMethodAbsent("getAiTelemetry")
+        assertMethodAbsent("getAiTelemetry", String::class.java)
+        assertMethodAbsent("resetAiTelemetry")
+
         // Safe WebView reload bridge contract (token-gated, non-overloaded)
         assertMethodContract("reloadApp", Boolean::class.javaPrimitiveType!!, String::class.java)
         assertMethodAbsent("reloadApp")
@@ -338,8 +345,8 @@ class AndroidBridgeSecurityTest {
             }
         }
         assertTrue(
-            "exact 130 @JavascriptInterface methods exposed (80 stock + 1 performTouchHaptic + 1 reloadApp + 5 LiteRT/storage Local AI + 6 In-App Updater + 2 Native Sheets + 2 Persistent Client Storage + 1 Full-Screen Account + 6 CommandCode Account + 1 CommandCode Quota + 6 OpenCode Account + 6 xAI Account + 2 xAI Quota + 1 BYOK profile usage + 10 Dual-Engine OpenCode Switcher)",
-            seenJsMethodNames.size == 130,
+            "exact 132 @JavascriptInterface methods exposed (80 stock + 1 performTouchHaptic + 1 reloadApp + 5 LiteRT/storage Local AI + 6 In-App Updater + 2 Native Sheets + 2 Persistent Client Storage + 1 Full-Screen Account + 6 CommandCode Account + 1 CommandCode Quota + 6 OpenCode Account + 6 xAI Account + 2 xAI Quota + 1 BYOK profile usage + 10 Dual-Engine OpenCode Switcher + 2 AI Telemetry)",
+            seenJsMethodNames.size == 132,
         )
     }
 

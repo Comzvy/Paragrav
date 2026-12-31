@@ -46,6 +46,8 @@ func TestHeaderComposerRedesignStaticContracts(t *testing.T) {
 		"width: 16px !important;",
 		"[data-agy-model-trunc=\"1\"] .agy-model-trigger-short",
 		"width: 22px !important;",
+		"max-width: 96px !important;",
+		"min-width: 0 !important;",
 		"width: 56px !important;",
 		"height: 56px !important;",
 		"[data-testid=\"input-attachment\"] > button.absolute",
@@ -58,6 +60,9 @@ func TestHeaderComposerRedesignStaticContracts(t *testing.T) {
 		if !strings.Contains(composer, needle) {
 			t.Fatalf("composer.js missing expected redesign contract %q", needle)
 		}
+	}
+	if strings.Contains(composer, "max-width: 68px !important;") {
+		t.Fatal("composer.js must not clamp short model trigger label to 68px (truncates DeepSeek)")
 	}
 	if strings.Contains(composer, "[data-testid=\"voice-live-pill\"]::after") {
 		t.Fatal("composer.js must not put ::after overlay on voice-live-pill wrapper (blocks taps on voice-start-button/voice-end-button)")
@@ -490,6 +495,20 @@ async function runTests() {
     btn2.removeAttribute("data-agy-model-trunc-key");
     api.syncState();
     assert.strictEqual(btn2.getAttribute("data-agy-model-trunc"), null, "fitting label must not set data-agy-model-trunc");
+
+    // 1px subpixel rounding must not trigger icon-only truncation on DeepSeek
+    const btn3 = makeEl("button", { "data-testid": "model-selector-trigger", "data-model-label": "DeepSeek V4.1 Flash" });
+    const lbl3 = makeEl("span", { "data-testid": "model-selector-trigger-label" });
+    lbl3.textContent = "DeepSeek V4.1 Flash";
+    btn3.appendChild(lbl3);
+    box.appendChild(btn3);
+    api.syncState();
+    const shortEl3 = btn3.querySelector(".agy-model-trigger-short");
+    shortEl3.clientWidth = 60;
+    shortEl3.scrollWidth = 61;
+    btn3.removeAttribute("data-agy-model-trunc-key");
+    api.syncState();
+    assert.strictEqual(btn3.getAttribute("data-agy-model-trunc"), null, "1px subpixel rounding must not hide DeepSeek label");
     body.removeChild(box);
   }
 

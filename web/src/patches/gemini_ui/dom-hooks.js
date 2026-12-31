@@ -1806,7 +1806,7 @@ function syncModelTriggerIcons(doc) {
       if (btn.getAttribute('data-agy-model-trunc-key') !== truncKey) {
         btn.removeAttribute('data-agy-model-trunc');
         if (shortEl.clientWidth > 0) {
-          var isTrunc = shortEl.scrollWidth > shortEl.clientWidth;
+          var isTrunc = shortEl.scrollWidth > shortEl.clientWidth + 1;
           if (isTrunc) {
             btn.setAttribute('data-agy-model-trunc', '1');
           } else {

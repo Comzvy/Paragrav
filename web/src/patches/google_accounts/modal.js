@@ -381,9 +381,14 @@ var activeGaEscFallback = null;
 
 function closeGoogleAccountsModal() {
   modalState.isOpen = false;
+  modalState.isUnifiedModal = false;
   modalState.isActionPending = false;
   modalState.pendingRemoveId = '';
+  modalState.pendingRemoveProvider = '';
   lastRenderedModalSig = '';
+  if (typeof unifiedModalState === 'object' && unifiedModalState) {
+    unifiedModalState = { root: null, tab: 'google', body: null, footer: null, providerSlotHost: null };
+  }
   closeGaAccountPicker({ force: true });
   if (activeGaModalA11y) {
     try { activeGaModalA11y.detach(); } catch (_) {}
@@ -434,11 +439,14 @@ function tryOpenNativeGoogleAccountsSheet() {
   }
 }
 
-function openGoogleAccountsModal() {
-  if (tryOpenNativeGoogleAccountsSheet()) {
+function openGoogleAccountsModal(opts) {
+  var options = (opts && typeof opts === 'object') ? opts : {};
+  var preferWeb = !!options.preferWeb;
+  if (!preferWeb && tryOpenNativeGoogleAccountsSheet()) {
     return true;
   }
   ensureGaStyles();
+  if (typeof ensureAccountCallbacksInstalled === 'function') ensureAccountCallbacksInstalled();
   closeGoogleAccountsModal();
   try {
     var ae = document.activeElement;
@@ -447,8 +455,18 @@ function openGoogleAccountsModal() {
     }
   } catch (_) {}
   modalState.isOpen = true;
+  modalState.isUnifiedModal = true;
   modalState.statusMsg = '';
   modalState.statusKind = '';
+  modalState.ccStatusMsg = '';
+  modalState.ccStatusKind = '';
+  modalState.ocStatusMsg = '';
+  modalState.ocStatusKind = '';
+  modalState.xaiStatusMsg = '';
+  modalState.xaiStatusKind = '';
+  modalState.xaiStatusTarget = '';
+  modalState.showOcAddForm = false;
+  modalState.showXaiAddForm = false;
 
   var backdrop = document.createElement('div');
   backdrop.id = MODAL_ID;
@@ -461,10 +479,11 @@ function openGoogleAccountsModal() {
   });
 
   var modal = document.createElement('div');
-  modal.className = 'agy-ga-modal';
+  modal.className = 'agy-ga-modal unified';
   modal.setAttribute('role', 'dialog');
   modal.setAttribute('aria-modal', 'true');
   modal.setAttribute('aria-label', 'Account');
+  modal.setAttribute('data-agy-ga-unified', '1');
 
   var handle = document.createElement('div');
   handle.className = 'agy-sheet-handle';
@@ -475,23 +494,56 @@ function openGoogleAccountsModal() {
   modal.appendChild(handle);
 
   var header = document.createElement('div');
-  header.className = 'agy-ga-header';
+  header.className = 'agy-ga-header-unified';
 
   var titleWrap = document.createElement('div');
   var title = document.createElement('div');
-  title.className = 'agy-ga-title';
+  title.className = 'agy-ga-title-lg';
   title.textContent = 'Account';
   var sub = document.createElement('div');
   sub.className = 'agy-ga-subtitle';
-  sub.textContent = 'Manage Google, CommandCode & OpenCode accounts, credentials, and quota.';
+  sub.textContent = 'Manage your plan, credentials, and account connections.';
   titleWrap.appendChild(title);
   titleWrap.appendChild(sub);
 
+  var closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.className = 'agy-ga-close-btn';
+  closeBtn.setAttribute('aria-label', 'Close Account');
+  closeBtn.title = 'Close';
+  closeBtn.innerHTML = typeof createGaCloseSvg === 'function' ? createGaCloseSvg() : '\u00d7';
+  closeBtn.addEventListener('click', function () {
+    if (activeGaSwipeCtrl) activeGaSwipeCtrl.dismissAnimated();
+    else closeGoogleAccountsModal();
+  });
+
   header.appendChild(titleWrap);
+  header.appendChild(closeBtn);
   modal.appendChild(header);
 
   var body = document.createElement('div');
   body.className = 'agy-ga-body';
+
+  var shell = document.createElement('div');
+  shell.className = 'agy-ga-embedded';
+  shell.setAttribute('data-agy-account-embedded', '1');
+  shell.style.display = 'flex';
+  shell.style.flexDirection = 'column';
+  shell.style.gap = '12px';
+  shell.style.width = '100%';
+
+  var providerSlotHost = document.createElement('div');
+  providerSlotHost.className = 'agy-ga-provider-slot-host';
+
+  var innerBody = document.createElement('div');
+  innerBody.className = 'agy-ga-embedded-body';
+  var innerFooter = document.createElement('div');
+  innerFooter.className = 'agy-ga-embedded-footer';
+
+  shell.appendChild(providerSlotHost);
+  shell.appendChild(innerBody);
+  shell.appendChild(innerFooter);
+  body.appendChild(shell);
   modal.appendChild(body);
 
   var footer = document.createElement('div');
@@ -524,9 +576,26 @@ function openGoogleAccountsModal() {
     });
   }
 
+  var initialTab = (typeof options.initialTab === 'string' && options.initialTab)
+    ? options.initialTab
+    : ((typeof embeddedAccountState === 'object' && embeddedAccountState && embeddedAccountState.tab) || 'google');
+
+  unifiedModalState = {
+    root: shell,
+    tab: initialTab,
+    body: innerBody,
+    footer: innerFooter,
+    providerSlotHost: providerSlotHost
+  };
+
   invalidateAccountsCache();
-  renderModalContent(body, footer, true);
-  refreshLiveQuota(true);
+  if (typeof renderProviderStateActive === 'function') {
+    renderProviderStateActive(unifiedModalState, true);
+  } else {
+    renderModalContent(innerBody, innerFooter, true);
+    refreshLiveQuota(true);
+  }
+  return true;
 }
 
 function buildModalRenderSignature(data) {
@@ -556,6 +625,7 @@ function removeGoogleAccountById(acct, body, footer, onDone) {
   }
   if (modalState.pendingRemoveId === acct.id) {
     modalState.pendingRemoveId = '';
+    modalState.pendingRemoveProvider = '';
   }
   modalState.statusMsg = 'Removed account ' + (acct.email || acct.id);
   modalState.statusKind = 'ok';
@@ -563,6 +633,14 @@ function removeGoogleAccountById(acct, body, footer, onDone) {
     onDone();
   } else {
     renderModalContent(body, footer, true);
+  }
+  if (typeof updateProviderToolbarForState === 'function') {
+    if (typeof embeddedAccountState === 'object' && embeddedAccountState && embeddedAccountState.body === body) {
+      updateProviderToolbarForState(embeddedAccountState);
+    }
+    if (typeof unifiedModalState === 'object' && unifiedModalState && unifiedModalState.body === body) {
+      updateProviderToolbarForState(unifiedModalState);
+    }
   }
 }
 
@@ -650,6 +728,7 @@ function openHeroMoreActionPicker(acct, allAccounts, body, footer, isFocusedView
         modalState.pendingRemoveId = '';
         if (typeof onRerender === 'function') onRerender();
       } else if (val === '__remove_account__') {
+        modalState.pendingRemoveProvider = 'google';
         modalState.pendingRemoveId = acct.id;
         if (typeof onRerender === 'function') onRerender();
       }
@@ -1055,6 +1134,14 @@ function buildByokBannerCard(body, footer, isEmbedded, onRerender) {
       modalState.statusKind = 'ok';
       if (typeof onRerender === 'function') onRerender();
       else renderModalContent(body, footer, true);
+      if (typeof updateProviderToolbarForState === 'function') {
+        if (typeof embeddedAccountState === 'object' && embeddedAccountState && embeddedAccountState.body === body) {
+          updateProviderToolbarForState(embeddedAccountState);
+        }
+        if (typeof unifiedModalState === 'object' && unifiedModalState && unifiedModalState.body === body) {
+          updateProviderToolbarForState(unifiedModalState);
+        }
+      }
     }
   });
   return banner;
@@ -1074,6 +1161,7 @@ function appendRemoveConfirmBar(parent, acct, body, footer, rerender) {
   cancelRm.textContent = 'Cancel';
   cancelRm.addEventListener('click', function () {
     modalState.pendingRemoveId = '';
+    modalState.pendingRemoveProvider = '';
     rerender();
   });
   var doRm = document.createElement('button');
@@ -1187,7 +1275,7 @@ function renderModalContent(body, footer, force) {
       body.appendChild(buildHeroAccountCard(selectedAcct, accounts, body, footer, true, rerender));
       body.appendChild(buildQuotaBentoGrid(selectedAcct));
 
-      if (modalState.pendingRemoveId === selectedAcct.id) {
+      if (modalState.pendingRemoveId === selectedAcct.id && (!modalState.pendingRemoveProvider || modalState.pendingRemoveProvider === 'google')) {
         appendRemoveConfirmBar(body, selectedAcct, body, footer, rerender);
       }
 
@@ -1222,7 +1310,7 @@ function renderModalContent(body, footer, force) {
           acctBlock.style.width = '100%';
           acctBlock.appendChild(buildHeroAccountCard(acctItem, accounts, body, footer, false, rerender));
           acctBlock.appendChild(buildQuotaBentoGrid(acctItem));
-          if (modalState.pendingRemoveId === acctItem.id) {
+          if (modalState.pendingRemoveId === acctItem.id && (!modalState.pendingRemoveProvider || modalState.pendingRemoveProvider === 'google')) {
             appendRemoveConfirmBar(acctBlock, acctItem, body, footer, rerender);
           }
           body.appendChild(acctBlock);
@@ -1483,11 +1571,110 @@ function buildCommandCodeRenderSignature(st) {
       hasLocalAuthFile: !!(st && st.hasLocalAuthFile),
       loginInProgress: !!(st && st.loginInProgress),
       selectedCcId: modalState.selectedCcId || '',
+      pendingRemoveId: modalState.pendingRemoveProvider === 'commandcode' ? (modalState.pendingRemoveId || '') : '',
+      statusMsg: modalState.ccStatusMsg || '',
+      statusKind: modalState.ccStatusKind || '',
       accounts: normalizeCommandCodeAccounts(st)
     });
   } catch (_) {
     return '';
   }
+}
+
+function buildCommandCodeQuotaTiles(acct) {
+  var q = acct && acct.quota;
+  if (!q) return [];
+  if (!q.ok) {
+    return [{
+      group: 'QUOTA',
+      message: q.error || 'Unable to load CommandCode quota.',
+      fullSpan: true
+    }];
+  }
+  var tiles = [];
+  if (q.fiveHour) {
+    var w5 = q.fiveHour;
+    var p5 = w5.exceeded ? 0 : (typeof w5.remainingPercent === 'number' ? Math.max(0, Math.min(100, w5.remainingPercent)) : 0);
+    var r5 = w5.resetRemainingMs || 0;
+    tiles.push({
+      group: 'COMMANDCODE',
+      windowLabel: '5-Hour',
+      valueText: p5 + '%',
+      percent: p5,
+      barTone: w5.exceeded || p5 <= 0 ? 'low' : (p5 < 50 ? 'mid' : 'high'),
+      footText: w5.exceeded
+        ? (r5 > 0 ? ('Resets in ' + formatDurationMs(r5)) : 'Limit reached')
+        : (p5 === 100 ? (r5 > 0 ? ('Full • ' + formatDurationMs(r5)) : 'Full quota') : (r5 > 0 ? ('Resets in ' + formatDurationMs(r5)) : 'Available'))
+    });
+  }
+  if (q.weekly) {
+    var ww = q.weekly;
+    var pw = ww.exceeded ? 0 : (typeof ww.remainingPercent === 'number' ? Math.max(0, Math.min(100, ww.remainingPercent)) : 0);
+    var rw = ww.resetRemainingMs || 0;
+    tiles.push({
+      group: 'COMMANDCODE',
+      windowLabel: 'Weekly',
+      valueText: pw + '%',
+      percent: pw,
+      barTone: ww.exceeded || pw <= 0 ? 'low' : (pw < 50 ? 'mid' : 'high'),
+      footText: ww.exceeded
+        ? (rw > 0 ? ('Resets in ' + formatDurationMs(rw)) : 'Limit reached')
+        : (pw === 100 ? (rw > 0 ? ('Full • ' + formatDurationMs(rw)) : 'Full quota') : (rw > 0 ? ('Resets in ' + formatDurationMs(rw)) : 'Available'))
+    });
+  }
+  if (typeof q.monthlyCredits === 'number') {
+    tiles.push({
+      group: 'CREDITS',
+      windowLabel: 'Monthly',
+      valueText: formatUsdValue(q.monthlyCredits),
+      valueTone: q.monthlyCredits > 0 ? 'ok' : 'err',
+      footText: 'Included plan credits'
+    });
+  }
+  if (q.purchasedCredits) {
+    tiles.push({
+      group: 'CREDITS',
+      windowLabel: 'Purchased',
+      valueText: formatUsdValue(q.purchasedCredits),
+      valueTone: q.purchasedCredits > 0 ? 'ok' : '',
+      footText: 'Top-up balance'
+    });
+  }
+  if (q.freeCredits) {
+    tiles.push({
+      group: 'CREDITS',
+      windowLabel: 'Free',
+      valueText: formatUsdValue(q.freeCredits),
+      valueTone: q.freeCredits > 0 ? 'ok' : '',
+      footText: 'Bonus credits'
+    });
+  }
+  return tiles;
+}
+
+function getCommandCodeHeroSummary(acct) {
+  var q = acct && acct.quota;
+  if (q && q.ok) {
+    var avail = 0;
+    var total = 0;
+    if (q.fiveHour) { total++; if (!q.fiveHour.exceeded && (q.fiveHour.remainingPercent == null || q.fiveHour.remainingPercent > 0)) avail++; }
+    if (q.weekly) { total++; if (!q.weekly.exceeded && (q.weekly.remainingPercent == null || q.weekly.remainingPercent > 0)) avail++; }
+    if (total > 0) return avail + '/' + total + ' available';
+    return 'Monthly ' + formatUsdValue(q.monthlyCredits || 0);
+  }
+  return acct.active ? 'CommandCode session active' : 'CommandCode account saved';
+}
+
+function syncCommandCodeQuotaNow(acct, rerender) {
+  modalState.ccStatusMsg = 'Syncing CommandCode quota...';
+  modalState.ccStatusKind = 'ok';
+  try {
+    if (window.Android && typeof window.Android.syncCommandCodeQuota === 'function') {
+      window.Android.syncCommandCodeQuota(getBridgeToken(), acct.id);
+    }
+  } catch (_) {}
+  lastRenderedCcSig = '';
+  if (typeof rerender === 'function') rerender();
 }
 
 function renderCommandCodeContent(body, footer, onAfterChange, force) {
@@ -1501,290 +1688,171 @@ function renderCommandCodeContent(body, footer, onAfterChange, force) {
     lastRenderedCcSig = buildCommandCodeRenderSignature(st);
   }
   var list = normalizeCommandCodeAccounts(st);
-  body.innerHTML = '';
-  footer.innerHTML = '';
-
-  if (st && st.ok === false) {
-    var errCard = document.createElement('div');
-    errCard.className = 'agy-ga-status err';
-    errCard.textContent = (st.error ? (st.error + ' — ') : '') +
-      'Unable to read CommandCode accounts. Force-close and reopen Paragrav to reconnect the native bridge.';
-    body.appendChild(errCard);
-  } else if (list.length === 0) {
-    modalState.selectedCcId = '';
-    var empty = document.createElement('div');
-    empty.className = 'agy-ga-section agy-ga-hint';
-    empty.textContent = 'No CommandCode accounts saved. Tap "+ Add CommandCode" below to sign in with browser.';
-    body.appendChild(empty);
-  } else {
-    var activeCcId = '';
-    for (var ai = 0; ai < list.length; ai++) {
-      if (list[ai] && list[ai].active) { activeCcId = list[ai].id || ''; break; }
-    }
-    var selectedCcId = resolveDisplayedAccountId(modalState.selectedCcId, list, activeCcId);
-    modalState.selectedCcId = selectedCcId;
-    var selectedCcAcct = null;
-    var ccPickerItems = [];
-    for (var ci = 0; ci < list.length; ci++) {
-      var ccItem = list[ci];
-      if (!ccItem) continue;
-      if (ccItem.id === selectedCcId) selectedCcAcct = ccItem;
-      var ccSubParts = [ccItem.active ? 'Active' : 'Saved'];
-      var ccMeta = ccItem.email || (ccItem.userId ? ('ID: ' + ccItem.userId) : '');
-      if (ccMeta) ccSubParts.push(ccMeta);
-      ccPickerItems.push({
-        value: ccItem.id,
-        label: ccItem.name || ccItem.email || ccItem.id,
-        sub: ccSubParts.join(' • '),
-        badge: ccItem.active ? 'Active' : 'Saved',
-        badgeCls: ccItem.active ? 'agy-ga-pill active' : 'agy-ga-pill ok'
-      });
-    }
-    var ccSelectedLabel = selectedCcId === ALL_ACCOUNTS_OPTION
-      ? ('All Accounts (' + list.length + ')')
-      : (selectedCcAcct ? (selectedCcAcct.name || selectedCcAcct.email || selectedCcAcct.id) : 'Select account');
-    var ccGroups = [
-      {
-        label: 'View',
-        items: [{
-          value: ALL_ACCOUNTS_OPTION,
-          label: 'Show All Accounts (' + list.length + ')',
-          sub: 'Display all saved accounts below'
-        }]
-      },
-      {
-        label: 'CommandCode',
-        items: ccPickerItems
-      }
-    ];
-    body.appendChild(createGaAccountPickerSlot({
-      title: 'Account — View & Switch',
-      badgeText: 'CommandCode',
-      badgeCls: 'cc',
-      selectedLabel: ccSelectedLabel,
-      onClick: function () {
-        openGaAccountPicker({
-          title: 'Select CommandCode Account',
-          subtitle: 'View or switch which saved CommandCode account is displayed',
-          value: selectedCcId,
-          groups: ccGroups,
-          searchPlaceholder: 'Search CommandCode accounts...',
-          onSelect: function (val) {
-            modalState.selectedCcId = String(val || '');
-            renderCommandCodeContent(body, footer, onAfterChange, true);
-          }
-        });
-      }
-    }));
-
-    var listEl = document.createElement('div');
-    listEl.className = 'agy-ga-list';
-    var renderList = selectedCcId === ALL_ACCOUNTS_OPTION
-      ? list
-      : list.filter(function (item) { return item && item.id === selectedCcId; });
-    if (renderList.length === 0) renderList = list;
-    renderList.forEach(function (a) {
-      var card = document.createElement('div');
-      card.className = 'agy-ga-card' + (a.active ? ' active-bento' : '');
-
-      var top = document.createElement('div');
-      top.className = 'agy-ga-row';
-
-      var left = document.createElement('div');
-      left.style.display = 'flex';
-      left.style.alignItems = 'center';
-      left.style.gap = '10px';
-      left.style.minWidth = '0';
-      left.style.flex = '1 1 200px';
-
-      var avatar = document.createElement('div');
-      avatar.className = 'agy-ga-avatar sm ' + getAvatarToneClass(a);
-      avatar.textContent = getAccountInitial(a);
-
-      var info = document.createElement('div');
-      info.style.minWidth = '0';
-      info.style.flex = '1 1 auto';
-      var nameEl = document.createElement('div');
-      nameEl.className = 'agy-ga-email';
-      nameEl.textContent = a.name || a.email || a.id;
-      var metaEl = document.createElement('div');
-      metaEl.className = 'agy-ga-meta';
-      var ccMetaParts = [];
-      if (a.email) ccMetaParts.push(a.email);
-      else if (a.userId) ccMetaParts.push('ID: ' + a.userId);
-      var ccPlan = (a.planId || (a.quota && a.quota.planId) || '').trim();
-      if (ccPlan) ccMetaParts.push('Plan ' + formatCommandCodePlanLabel(ccPlan));
-      metaEl.textContent = ccMetaParts.length ? ccMetaParts.join(' • ') : 'CommandCode account';
-      info.appendChild(nameEl);
-      info.appendChild(metaEl);
-      left.appendChild(avatar);
-      left.appendChild(info);
-      top.appendChild(left);
-
-      var pills = document.createElement('div');
-      pills.className = 'agy-ga-pills';
-      if (ccPlan) {
-        var planPill = document.createElement('span');
-        planPill.className = 'agy-ga-pill ok';
-        planPill.textContent = formatCommandCodePlanLabel(ccPlan);
-        pills.appendChild(planPill);
-      }
-      var pill = document.createElement('span');
-      if (a.active) {
-        pill.className = 'agy-ga-pill active';
-        pill.textContent = 'Active';
-      } else {
-        pill.className = 'agy-ga-pill ok';
-        pill.textContent = 'Saved';
-      }
-      pills.appendChild(pill);
-      top.appendChild(pills);
-      card.appendChild(top);
-
-      if (a.quota) {
-        var q = a.quota;
-        var qBox = document.createElement('div');
-        qBox.className = 'agy-ga-quota-box';
-        if (q.ok) {
-          var credLine = document.createElement('div');
-          credLine.className = 'agy-ga-credits-line';
-          var cParts = ['Monthly ' + formatUsdValue(q.monthlyCredits)];
-          if (q.purchasedCredits) cParts.push('Purchased ' + formatUsdValue(q.purchasedCredits));
-          if (q.freeCredits) cParts.push('Free ' + formatUsdValue(q.freeCredits));
-          credLine.textContent = cParts.join(' • ');
-          qBox.appendChild(credLine);
-
-          var ccWindows = [];
-          if (q.fiveHour) ccWindows.push({ label: '5-Hour', win: q.fiveHour });
-          if (q.weekly) ccWindows.push({ label: 'Weekly', win: q.weekly });
-          ccWindows.forEach(function (entry) {
-            var w = entry.win;
-            var qRow = document.createElement('div');
-            qRow.className = 'agy-ga-quota-row';
-            var nm = document.createElement('div');
-            nm.className = 'agy-ga-quota-name';
-            nm.textContent = entry.label;
-            var bar = document.createElement('div');
-            bar.className = 'agy-ga-quota-bar';
-            var pct = w.exceeded ? 0 : (typeof w.remainingPercent === 'number' ? Math.max(0, Math.min(100, w.remainingPercent)) : 0);
-            var fill = document.createElement('div');
-            fill.className = 'agy-ga-quota-fill ' + (w.exceeded || pct <= 0 ? 'low' : (pct < 50 ? 'mid' : 'high'));
-            fill.style.width = pct + '%';
-            bar.appendChild(fill);
-            var val = document.createElement('div');
-            val.className = 'agy-ga-quota-val';
-            var remMs = w.resetRemainingMs || 0;
-            if (w.exceeded) {
-              val.textContent = remMs > 0 ? ('0% • ' + formatDurationMs(remMs)) : '0%';
-            } else if (w.remainingPercent >= 0) {
-              val.textContent = pct + '%';
-            } else {
-              val.textContent = 'Ready';
-            }
-            qRow.appendChild(nm);
-            qRow.appendChild(bar);
-            qRow.appendChild(val);
-            qBox.appendChild(qRow);
-          });
-        } else {
-          var qErr = document.createElement('div');
-          qErr.className = 'agy-ga-hint';
-          qErr.textContent = q.error || 'Unable to load CommandCode quota.';
-          qBox.appendChild(qErr);
-        }
-        card.appendChild(qBox);
-      }
-
-      var actions = document.createElement('div');
-      actions.className = 'agy-ga-actions';
-      var syncCCBtn = document.createElement('button');
-      syncCCBtn.type = 'button';
-      syncCCBtn.className = 'agy-ga-btn agy-ga-btn-sm';
-      syncCCBtn.textContent = 'Sync Quota';
-      syncCCBtn.addEventListener('click', function () {
-        syncCCBtn.disabled = true;
-        syncCCBtn.textContent = 'Syncing...';
-        try {
-          if (window.Android && typeof window.Android.syncCommandCodeQuota === 'function') {
-            window.Android.syncCommandCodeQuota(getBridgeToken(), a.id);
-          }
-        } catch (_) {}
-        setTimeout(function () { syncCCBtn.disabled = false; syncCCBtn.textContent = 'Sync Quota'; }, 3000);
-      });
-      actions.appendChild(syncCCBtn);
-      if (!a.active) {
-        var useBtn = document.createElement('button');
-        useBtn.type = 'button';
-        useBtn.className = 'agy-ga-btn agy-ga-btn-primary agy-ga-btn-sm';
-        useBtn.textContent = 'Use Now';
-        useBtn.addEventListener('click', function () {
-          useBtn.disabled = true;
-          useBtn.textContent = 'Switching...';
-          try {
-            if (window.Android && typeof window.Android.switchCommandCodeAccount === 'function') {
-              window.Android.switchCommandCodeAccount(getBridgeToken(), a.id);
-            }
-          } catch (_) {}
-          lastRenderedCcSig = '';
-          if (typeof onAfterChange === 'function') onAfterChange();
-        });
-        actions.appendChild(useBtn);
-      }
-      var rmBtn = document.createElement('button');
-      rmBtn.type = 'button';
-      rmBtn.className = 'agy-ga-btn agy-ga-btn-danger agy-ga-btn-sm';
-      rmBtn.textContent = 'Remove';
-      rmBtn.addEventListener('click', function () {
-        rmBtn.disabled = true;
-        try {
-          if (window.Android && typeof window.Android.removeCommandCodeAccount === 'function') {
-            window.Android.removeCommandCodeAccount(getBridgeToken(), a.id);
-          }
-        } catch (_) {}
-        if (modalState.selectedCcId === a.id) {
-          modalState.selectedCcId = '';
-        }
-        lastRenderedCcSig = '';
-        if (typeof onAfterChange === 'function') onAfterChange();
-      });
-      actions.appendChild(rmBtn);
-      card.appendChild(actions);
-      listEl.appendChild(card);
-    });
-    body.appendChild(listEl);
-  }
-
-  var footerLeft = document.createElement('div');
-  footerLeft.className = 'agy-ga-actions';
-
-  var addBtn = document.createElement('button');
-  addBtn.type = 'button';
-  addBtn.className = 'agy-ga-btn agy-ga-btn-primary';
-  addBtn.textContent = st && st.loginInProgress ? 'Signing in...' : '+ Add CommandCode';
-  addBtn.disabled = !!(st && st.loginInProgress);
-  addBtn.addEventListener('click', function () {
-    addBtn.disabled = true;
-    addBtn.textContent = 'Starting...';
+  var isEmbedded = !!(body.closest && body.closest('[data-agy-account-embedded]'));
+  var rerender = function () {
+    lastRenderedCcSig = '';
+    if (typeof onAfterChange === 'function') onAfterChange();
+    else renderCommandCodeContent(body, footer, onAfterChange, true);
+  };
+  var startCcLogin = function () {
+    if (st && st.loginInProgress) return;
     try {
       if (window.Android && typeof window.Android.beginCommandCodeLogin === 'function') {
         window.Android.beginCommandCodeLogin(getBridgeToken());
         if (activeCommandCodeModal) closeCommandCodeModal();
-        if (typeof onAfterChange === 'function') onAfterChange();
+        rerender();
       }
     } catch (_) {}
-  });
-  if (st && st.loginInProgress) {
-      footerLeft.appendChild(addBtn);
-    }
+  };
 
-    var footerRight = document.createElement('div');
-    footerRight.className = 'agy-ga-hint';
-    footerRight.textContent = (st && st.ok === false)
+  renderBentoProviderDashboard({
+    providerId: 'commandcode',
+    providerLabel: 'CommandCode',
+    body: body,
+    footer: footer,
+    accounts: list,
+    selectedId: modalState.selectedCcId || '',
+    onSyncSelectedId: function (val) { modalState.selectedCcId = val; },
+    onSelectId: function (val) { modalState.selectedCcId = String(val || ''); rerender(); },
+    statusMsg: modalState.ccStatusMsg || '',
+    statusKind: modalState.ccStatusKind || 'ok',
+    noticeText: (st && st.loginInProgress) ? 'Signing in to CommandCode in browser...' : '',
+    errorText: (st && st.ok === false)
+      ? ((st.error ? (st.error + ' — ') : '') + 'Unable to read CommandCode accounts. Force-close and reopen Paragrav to reconnect the native bridge.')
+      : '',
+    emptyTitle: 'No CommandCode accounts signed in',
+    emptySubtitle: 'Sign in with your CommandCode browser account to view credits, 5-Hour & Weekly quotas, and switch accounts seamlessly.',
+    emptyActionLabel: (st && st.loginInProgress) ? 'Signing in...' : '+ Sign in with Browser',
+    emptyActionDisabled: !!(st && (st.loginInProgress || st.ok === false)),
+    onEmptyAction: startCcLogin,
+    switchAvatarCls: 'provider-cc',
+    getTitle: function (a) { return a.name || a.email || a.id; },
+    getSwitchSub: function (a) {
+      var parts = [a.active ? 'Active' : 'Saved'];
+      var ccPlan = (a.planId || (a.quota && a.quota.planId) || '').trim();
+      if (ccPlan) parts.push(formatCommandCodePlanLabel(ccPlan));
+      else if (a.email && a.name) parts.push(a.email);
+      return parts.join(' • ');
+    },
+    buildHeroProps: function (acct, allAccounts, isFocused) {
+      var ccPlan = (acct.planId || (acct.quota && acct.quota.planId) || '').trim();
+      var subParts = [];
+      if (ccPlan) subParts.push(formatCommandCodePlanLabel(ccPlan));
+      else subParts.push('CommandCode');
+      if (acct.email && acct.name && acct.email !== acct.name) subParts.push(acct.email);
+      else if (acct.userId && !acct.email) subParts.push('ID: ' + acct.userId);
+
+      var actions = [
+        {
+          id: '__sync__',
+          label: 'Refresh Quota',
+          sub: 'Sync latest credits, 5-Hour & Weekly quota',
+          onSelect: function () { syncCommandCodeQuotaNow(acct, rerender); }
+        }
+      ];
+      if (!acct.active) {
+        actions.push({
+          id: '__use__',
+          label: 'Use This Account Now',
+          sub: 'Switch active CommandCode account',
+          onSelect: function () {
+            try {
+              if (window.Android && typeof window.Android.switchCommandCodeAccount === 'function') {
+                window.Android.switchCommandCodeAccount(getBridgeToken(), acct.id);
+              }
+            } catch (_) {}
+            modalState.ccStatusMsg = 'Switched to ' + (acct.name || acct.email || acct.id);
+            modalState.ccStatusKind = 'ok';
+            rerender();
+          }
+        });
+      }
+      if (isFocused && allAccounts.length > 1) {
+        actions.push({
+          id: ALL_ACCOUNTS_OPTION,
+          label: 'View All Accounts (' + allAccounts.length + ')',
+          sub: 'Show every saved CommandCode account card',
+          onSelect: function () {
+            modalState.selectedCcId = ALL_ACCOUNTS_OPTION;
+            modalState.pendingRemoveId = '';
+            modalState.pendingRemoveProvider = '';
+            rerender();
+          }
+        });
+      }
+      actions.push({
+        id: '__remove__',
+        label: 'Remove Account',
+        sub: 'Disconnect and delete saved token for ' + (acct.name || acct.email || acct.id),
+        badge: 'Danger',
+        badgeCls: 'agy-ga-pill err',
+        onSelect: function () {
+          modalState.pendingRemoveProvider = 'commandcode';
+          modalState.pendingRemoveId = acct.id;
+          rerender();
+        }
+      });
+
+      return {
+        account: acct,
+        avatarCls: 'provider-cc',
+        title: acct.name || acct.email || acct.id,
+        subtitle: subParts.join(' • '),
+        footText: getCommandCodeHeroSummary(acct),
+        syncLabel: (acct.quota && acct.quota.ok) ? 'Quota synced' : 'Sync quota',
+        syncTitle: 'Refresh CommandCode quota now',
+        onSync: function () { syncCommandCodeQuotaNow(acct, rerender); },
+        actions: actions
+      };
+    },
+    getQuotaTiles: buildCommandCodeQuotaTiles,
+    getEmptyQuotaConfig: function (acct) {
+      return {
+        group: 'QUOTA',
+        text: acct.active
+          ? 'Tap "Sync quota" above to check monthly credits and rolling limits.'
+          : 'Switch or tap "Sync quota" to load credit & rolling limit details.',
+        onClick: function () { syncCommandCodeQuotaNow(acct, rerender); }
+      };
+    },
+    onUseNow: function (acct) {
+      try {
+        if (window.Android && typeof window.Android.switchCommandCodeAccount === 'function') {
+          window.Android.switchCommandCodeAccount(getBridgeToken(), acct.id);
+        }
+      } catch (_) {}
+      modalState.ccStatusMsg = 'Switched to ' + (acct.name || acct.email || acct.id);
+      modalState.ccStatusKind = 'ok';
+      rerender();
+    },
+    onConfirmRemove: function (acct) {
+      try {
+        if (window.Android && typeof window.Android.removeCommandCodeAccount === 'function') {
+          window.Android.removeCommandCodeAccount(getBridgeToken(), acct.id);
+        }
+      } catch (_) {}
+      if (modalState.selectedCcId === acct.id) modalState.selectedCcId = '';
+      modalState.pendingRemoveId = '';
+      modalState.pendingRemoveProvider = '';
+      modalState.ccStatusMsg = 'Removed account ' + (acct.name || acct.email || acct.id);
+      modalState.ccStatusKind = 'ok';
+      rerender();
+    },
+    addDisabled: !!(st && (st.loginInProgress || st.ok === false)),
+    onAdd: startCcLogin,
+    banners: list.length > 0 ? [{
+      iconSvg: createGaGlobeSvg(),
+      title: (st && st.loginInProgress) ? 'Browser Sign-In Active' : 'Sign In via Browser',
+      subtitle: 'Add another CommandCode account using OAuth',
+      disabled: !!(st && (st.loginInProgress || st.ok === false)),
+      onClick: startCcLogin
+    }] : [],
+    hideFooterCount: isEmbedded,
+    footerText: (st && st.ok === false)
       ? 'Bridge unavailable'
-      : (list.length === 1 ? '1 CommandCode account' : (list.length + ' CommandCode accounts'));
-
-    footer.appendChild(footerLeft);
-    footer.appendChild(footerRight);
+      : (list.length === 1 ? '1 CommandCode account' : (list.length + ' CommandCode accounts')),
+    onRerender: rerender
+  });
 }
 
 function openCommandCodeModal() {
@@ -1812,8 +1880,9 @@ function openCommandCodeModal() {
   header.appendChild(tw);
   var closeBtn = document.createElement('button');
   closeBtn.type = 'button';
-  closeBtn.className = 'agy-ga-btn agy-ga-btn-sm';
-  closeBtn.textContent = 'Close';
+  closeBtn.className = 'agy-ga-close-btn';
+  closeBtn.setAttribute('aria-label', 'Close CommandCode Accounts');
+  closeBtn.innerHTML = typeof createGaCloseSvg === 'function' ? createGaCloseSvg() : '\u00d7';
   closeBtn.addEventListener('click', closeCommandCodeModal);
   header.appendChild(closeBtn);
   modal.appendChild(header);
@@ -1856,6 +1925,10 @@ function buildOpenCodeRenderSignature(st) {
       hasLocalAuthFile: !!(st && st.hasLocalAuthFile),
       loginInProgress: !!(st && st.loginInProgress),
       selectedOcId: modalState.selectedOcId || '',
+      showOcAddForm: !!modalState.showOcAddForm,
+      pendingRemoveId: modalState.pendingRemoveProvider === 'opencode' ? (modalState.pendingRemoveId || '') : '',
+      statusMsg: modalState.ocStatusMsg || '',
+      statusKind: modalState.ocStatusKind || '',
       accounts: normalizeOpenCodeAccounts(st)
     });
   } catch (_) {
@@ -1863,196 +1936,33 @@ function buildOpenCodeRenderSignature(st) {
   }
 }
 
-function renderOpenCodeContent(body, footer, onAfterChange, force) {
-  if (!body || !footer) return;
-  var st = fetchOpenCodeState(true);
-  if (!force) {
-    var sig = buildOpenCodeRenderSignature(st);
-    if (sig && sig === lastRenderedOcSig) return;
-    lastRenderedOcSig = sig;
-  } else {
-    lastRenderedOcSig = buildOpenCodeRenderSignature(st);
-  }
-  var list = normalizeOpenCodeAccounts(st);
-  body.innerHTML = '';
-  footer.innerHTML = '';
-
-  if (st && st.ok === false) {
-    var errCard = document.createElement('div');
-    errCard.className = 'agy-ga-status err';
-    errCard.textContent = (st.error ? (st.error + ' — ') : '') +
-      'Unable to read OpenCode accounts. Force-close and reopen Paragrav to reconnect the native bridge.';
-    body.appendChild(errCard);
-  } else if (list.length === 0) {
-    modalState.selectedOcId = '';
-    var empty = document.createElement('div');
-    empty.className = 'agy-ga-section agy-ga-hint';
-    empty.textContent = 'No OpenCode accounts saved. Enter an OpenCode Console API key below, open Console to create one, or import ~/.local/share/opencode/auth.json.';
-    body.appendChild(empty);
-  } else {
-    var activeOcId = '';
-    for (var oi = 0; oi < list.length; oi++) {
-      if (list[oi] && list[oi].active) { activeOcId = list[oi].id || ''; break; }
-    }
-    var selectedOcId = resolveDisplayedAccountId(modalState.selectedOcId, list, activeOcId);
-    modalState.selectedOcId = selectedOcId;
-    var selectedOcAcct = null;
-    var ocPickerItems = [];
-    for (var oci = 0; oci < list.length; oci++) {
-      var ocItem = list[oci];
-      if (!ocItem) continue;
-      if (ocItem.id === selectedOcId) selectedOcAcct = ocItem;
-      var ocSubParts = [ocItem.active ? 'Active' : 'Saved'];
-      var ocMeta = ocItem.email || (ocItem.userId ? ('ID: ' + ocItem.userId) : '');
-      if (ocMeta) ocSubParts.push(ocMeta);
-      ocPickerItems.push({
-        value: ocItem.id,
-        label: ocItem.name || ocItem.email || ocItem.id,
-        sub: ocSubParts.join(' • '),
-        badge: ocItem.active ? 'Active' : 'Saved',
-        badgeCls: ocItem.active ? 'agy-ga-pill active' : 'agy-ga-pill ok'
-      });
-    }
-    var ocSelectedLabel = selectedOcId === ALL_ACCOUNTS_OPTION
-      ? ('All Accounts (' + list.length + ')')
-      : (selectedOcAcct ? (selectedOcAcct.name || selectedOcAcct.email || selectedOcAcct.id) : 'Select account');
-    var ocGroups = [
-      {
-        label: 'View',
-        items: [{
-          value: ALL_ACCOUNTS_OPTION,
-          label: 'Show All Accounts (' + list.length + ')',
-          sub: 'Display all saved accounts below'
-        }]
-      },
-      {
-        label: 'OpenCode',
-        items: ocPickerItems
-      }
-    ];
-    body.appendChild(createGaAccountPickerSlot({
-      title: 'Account — View & Switch',
-      badgeText: 'OpenCode',
-      badgeCls: 'oc',
-      selectedLabel: ocSelectedLabel,
-      onClick: function () {
-        openGaAccountPicker({
-          title: 'Select OpenCode Account',
-          subtitle: 'View or switch which saved OpenCode account is displayed',
-          value: selectedOcId,
-          groups: ocGroups,
-          searchPlaceholder: 'Search OpenCode accounts...',
-          onSelect: function (val) {
-            modalState.selectedOcId = String(val || '');
-            renderOpenCodeContent(body, footer, onAfterChange, true);
-          }
-        });
-      }
-    }));
-
-    var listEl = document.createElement('div');
-    listEl.className = 'agy-ga-list';
-    var renderOcList = selectedOcId === ALL_ACCOUNTS_OPTION
-      ? list
-      : list.filter(function (item) { return item && item.id === selectedOcId; });
-    if (renderOcList.length === 0) renderOcList = list;
-    renderOcList.forEach(function (a) {
-      var card = document.createElement('div');
-      card.className = 'agy-ga-card' + (a.active ? ' active-bento' : '');
-
-      var top = document.createElement('div');
-      top.className = 'agy-ga-card-top';
-
-      var left = document.createElement('div');
-      left.style.display = 'flex';
-      left.style.alignItems = 'center';
-      left.style.gap = '10px';
-      left.style.minWidth = '0';
-      left.style.flex = '1 1 auto';
-
-      var avatar = document.createElement('div');
-      avatar.className = 'agy-ga-avatar sm ' + getAvatarToneClass(a);
-      avatar.textContent = getAccountInitial(a);
-
-      var info = document.createElement('div');
-      info.style.minWidth = '0';
-      info.style.flex = '1 1 auto';
-      var nameEl = document.createElement('div');
-      nameEl.className = 'agy-ga-email';
-      nameEl.textContent = a.name || a.email || a.id;
-      var metaEl = document.createElement('div');
-      metaEl.className = 'agy-ga-meta';
-      metaEl.textContent = a.email || (a.userId ? ('ID: ' + a.userId) : 'OpenCode account');
-      info.appendChild(nameEl);
-      info.appendChild(metaEl);
-      left.appendChild(avatar);
-      left.appendChild(info);
-      top.appendChild(left);
-
-      var pills = document.createElement('div');
-      pills.className = 'agy-ga-pills';
-      pills.style.flexShrink = '0';
-      var pill = document.createElement('span');
-      if (a.active) {
-        pill.className = 'agy-ga-pill active';
-        pill.textContent = 'Active';
-      } else {
-        pill.className = 'agy-ga-pill ok';
-        pill.textContent = 'Saved';
-      }
-      pills.appendChild(pill);
-      top.appendChild(pills);
-      card.appendChild(top);
-
-      var actions = document.createElement('div');
-      actions.className = 'agy-ga-actions';
-      if (!a.active) {
-        var useBtn = document.createElement('button');
-        useBtn.type = 'button';
-        useBtn.className = 'agy-ga-btn agy-ga-btn-primary agy-ga-btn-sm';
-        useBtn.textContent = 'Use Now';
-        useBtn.addEventListener('click', function () {
-          useBtn.disabled = true;
-          useBtn.textContent = 'Switching...';
-          try {
-            if (window.Android && typeof window.Android.switchOpenCodeAccount === 'function') {
-              window.Android.switchOpenCodeAccount(getBridgeToken(), a.id);
-            }
-          } catch (_) {}
-          lastRenderedOcSig = '';
-          if (typeof onAfterChange === 'function') onAfterChange();
-        });
-        actions.appendChild(useBtn);
-      }
-      var rmBtn = document.createElement('button');
-      rmBtn.type = 'button';
-      rmBtn.className = 'agy-ga-btn agy-ga-btn-danger agy-ga-btn-sm';
-      rmBtn.textContent = 'Remove';
-      rmBtn.addEventListener('click', function () {
-        rmBtn.disabled = true;
-        try {
-          if (window.Android && typeof window.Android.removeOpenCodeAccount === 'function') {
-            window.Android.removeOpenCodeAccount(getBridgeToken(), a.id);
-          }
-        } catch (_) {}
-        if (modalState.selectedOcId === a.id) {
-          modalState.selectedOcId = '';
-        }
-        lastRenderedOcSig = '';
-        if (typeof onAfterChange === 'function') onAfterChange();
-      });
-      actions.appendChild(rmBtn);
-      card.appendChild(actions);
-      listEl.appendChild(card);
-    });
-    body.appendChild(listEl);
-  }
-
+function buildOpenCodeAddFormCard(st, isEmpty, rerender) {
   var formCard = document.createElement('div');
-  formCard.className = 'agy-ga-card';
+  formCard.className = 'agy-ga-form-card';
+
+  var head = document.createElement('div');
+  head.className = 'agy-ga-form-head';
+  var title = document.createElement('div');
+  title.className = 'agy-ga-form-title';
+  title.textContent = isEmpty ? 'Connect OpenCode Account' : 'Add OpenCode Account';
+  head.appendChild(title);
+  if (!isEmpty) {
+    var hideBtn = document.createElement('button');
+    hideBtn.type = 'button';
+    hideBtn.className = 'agy-ga-section-link';
+    hideBtn.textContent = 'Hide';
+    hideBtn.addEventListener('click', function () {
+      modalState.showOcAddForm = false;
+      rerender();
+    });
+    head.appendChild(hideBtn);
+  }
+  formCard.appendChild(head);
+
   var keyInput = document.createElement('input');
   keyInput.type = 'password';
   keyInput.className = 'agy-ga-input';
+  keyInput.setAttribute('data-agy-oc-input', 'key');
   keyInput.placeholder = 'OPENCODE_API_KEY (sk-...)';
   keyInput.autocomplete = 'off';
   var labelInput = document.createElement('input');
@@ -2103,29 +2013,216 @@ function renderOpenCodeContent(body, footer, onAfterChange, force) {
   formCard.appendChild(labelInput);
   formCard.appendChild(formStatus);
   formCard.appendChild(formActions);
-  if (st && st.hasLocalAuthFile && window.Android && typeof window.Android.importOpenCodeAuthFile === 'function') {
-    var importBtn = document.createElement('button');
-    importBtn.type = 'button';
-    importBtn.className = 'agy-ga-btn agy-ga-btn-sm';
-    importBtn.style.width = '100%';
-    importBtn.textContent = 'Import auth.json';
-    importBtn.addEventListener('click', function () {
-      importBtn.disabled = true;
-      importBtn.textContent = 'Importing...';
-      try {
-        window.Android.importOpenCodeAuthFile(getBridgeToken());
-      } catch (_) {}
-    });
-    formCard.appendChild(importBtn);
-  }
-  body.appendChild(formCard);
+  return formCard;
+}
 
-  var footerRight = document.createElement('div');
-  footerRight.className = 'agy-ga-hint';
-  footerRight.textContent = (st && st.ok === false)
-    ? 'Bridge unavailable'
-    : (list.length === 1 ? '1 account' : (list.length + ' accounts'));
-  footer.appendChild(footerRight);
+function renderOpenCodeContent(body, footer, onAfterChange, force) {
+  if (!body || !footer) return;
+  var st = fetchOpenCodeState(true);
+  if (!force) {
+    var sig = buildOpenCodeRenderSignature(st);
+    if (sig && sig === lastRenderedOcSig) return;
+    lastRenderedOcSig = sig;
+  } else {
+    lastRenderedOcSig = buildOpenCodeRenderSignature(st);
+  }
+  var list = normalizeOpenCodeAccounts(st);
+  var isEmbedded = !!(body.closest && body.closest('[data-agy-account-embedded]'));
+  var rerender = function () {
+    lastRenderedOcSig = '';
+    if (typeof onAfterChange === 'function') onAfterChange();
+    else renderOpenCodeContent(body, footer, onAfterChange, true);
+  };
+  var showAddForm = list.length === 0 || !!modalState.showOcAddForm;
+  var openAddForm = function () {
+    modalState.showOcAddForm = true;
+    modalState.ocStatusMsg = '';
+    modalState.ocStatusKind = '';
+    rerender();
+    setTimeout(function () {
+      var input = body.querySelector('[data-agy-oc-input="key"]') || body.querySelector('.agy-ga-input');
+      if (input && typeof input.focus === 'function') {
+        try { input.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (_) {}
+        input.focus();
+      }
+    }, 20);
+  };
+
+  var banners = [];
+  if (st && st.hasLocalAuthFile && window.Android && typeof window.Android.importOpenCodeAuthFile === 'function') {
+    banners.push({
+      iconSvg: createGaUploadSvg(),
+      title: 'Import auth.json',
+      subtitle: 'Load saved credentials from ~/.local/share/opencode/auth.json',
+      onClick: function (btn) {
+        btn.disabled = true;
+        try { window.Android.importOpenCodeAuthFile(getBridgeToken()); } catch (_) {}
+      }
+    });
+  }
+  banners.push({
+    iconSvg: createGaExternalSvg(),
+    title: 'Open OpenCode Console',
+    subtitle: 'Create or manage API keys at opencode.ai/console',
+    onClick: function () {
+      try {
+        if (window.Android && typeof window.Android.beginOpenCodeLogin === 'function') {
+          window.Android.beginOpenCodeLogin(getBridgeToken());
+        }
+      } catch (_) {}
+    }
+  });
+
+  renderBentoProviderDashboard({
+    providerId: 'opencode',
+    providerLabel: 'OpenCode',
+    body: body,
+    footer: footer,
+    accounts: list,
+    selectedId: modalState.selectedOcId || '',
+    onSyncSelectedId: function (val) { modalState.selectedOcId = val; },
+    onSelectId: function (val) { modalState.selectedOcId = String(val || ''); rerender(); },
+    statusMsg: modalState.ocStatusMsg || '',
+    statusKind: modalState.ocStatusKind || 'ok',
+    noticeText: (st && st.loginInProgress) ? 'Opening OpenCode Console...' : '',
+    errorText: (st && st.ok === false)
+      ? ((st.error ? (st.error + ' — ') : '') + 'Unable to read OpenCode accounts. Force-close and reopen Paragrav to reconnect the native bridge.')
+      : '',
+    emptyTitle: 'No OpenCode accounts saved',
+    emptySubtitle: 'Paste an OpenCode Console API key below or import auth.json to connect.',
+    switchAvatarCls: 'provider-oc',
+    getTitle: function (a) { return a.name || a.email || a.id; },
+    getSwitchSub: function (a) {
+      var parts = [a.active ? 'Active' : 'Saved', 'API Key'];
+      if (a.email && a.name) parts.push(a.email);
+      return parts.join(' • ');
+    },
+    buildHeroProps: function (acct, allAccounts, isFocused) {
+      var subParts = ['OpenCode Console'];
+      if (acct.email && acct.name && acct.email !== acct.name) subParts.push(acct.email);
+      else if (acct.userId && !acct.email) subParts.push('ID: ' + acct.userId);
+      var actions = [
+        {
+          id: '__add__',
+          label: 'Add Another Account',
+          sub: 'Save another OpenCode Console API key',
+          onSelect: openAddForm
+        }
+      ];
+      if (!acct.active) {
+        actions.push({
+          id: '__use__',
+          label: 'Use This Account Now',
+          sub: 'Switch active OpenCode API key',
+          onSelect: function () {
+            try {
+              if (window.Android && typeof window.Android.switchOpenCodeAccount === 'function') {
+                window.Android.switchOpenCodeAccount(getBridgeToken(), acct.id);
+              }
+            } catch (_) {}
+            modalState.ocStatusMsg = 'Switched to ' + (acct.name || acct.email || acct.id);
+            modalState.ocStatusKind = 'ok';
+            rerender();
+          }
+        });
+      }
+      if (isFocused && allAccounts.length > 1) {
+        actions.push({
+          id: ALL_ACCOUNTS_OPTION,
+          label: 'View All Accounts (' + allAccounts.length + ')',
+          sub: 'Show every saved OpenCode account card',
+          onSelect: function () {
+            modalState.selectedOcId = ALL_ACCOUNTS_OPTION;
+            modalState.pendingRemoveId = '';
+            modalState.pendingRemoveProvider = '';
+            rerender();
+          }
+        });
+      }
+      actions.push({
+        id: '__remove__',
+        label: 'Remove Account',
+        sub: 'Delete saved API key for ' + (acct.name || acct.email || acct.id),
+        badge: 'Danger',
+        badgeCls: 'agy-ga-pill err',
+        onSelect: function () {
+          modalState.pendingRemoveProvider = 'opencode';
+          modalState.pendingRemoveId = acct.id;
+          rerender();
+        }
+      });
+      return {
+        account: acct,
+        avatarCls: 'provider-oc',
+        title: acct.name || acct.email || acct.id,
+        subtitle: subParts.join(' • '),
+        footText: acct.active ? 'Console API key active' : 'Console API key saved',
+        syncLabel: 'API Key',
+        syncTitle: 'OpenCode Console',
+        onSync: function () {
+          try {
+            if (window.Android && typeof window.Android.beginOpenCodeLogin === 'function') {
+              window.Android.beginOpenCodeLogin(getBridgeToken());
+            }
+          } catch (_) {}
+        },
+        actions: actions
+      };
+    },
+    getQuotaTiles: function (acct) {
+      if (Array.isArray(acct.quotaModels) && acct.quotaModels.length > 0 && typeof buildQuotaTilesFromModels === 'function') {
+        return buildQuotaTilesFromModels(acct.quotaModels);
+      }
+      return [
+        {
+          group: 'CONNECTION',
+          windowLabel: 'Auth',
+          valueText: 'API Key',
+          valueTone: 'ok',
+          footText: 'opencode.ai/console'
+        },
+        {
+          group: 'STATUS',
+          windowLabel: 'Access',
+          valueText: acct.active ? 'Active' : 'Saved',
+          valueTone: acct.active ? 'ok' : '',
+          footText: acct.active ? 'Ready for requests' : 'Tap Use Now to activate'
+        }
+      ];
+    },
+    onUseNow: function (acct) {
+      try {
+        if (window.Android && typeof window.Android.switchOpenCodeAccount === 'function') {
+          window.Android.switchOpenCodeAccount(getBridgeToken(), acct.id);
+        }
+      } catch (_) {}
+      modalState.ocStatusMsg = 'Switched to ' + (acct.name || acct.email || acct.id);
+      modalState.ocStatusKind = 'ok';
+      rerender();
+    },
+    onConfirmRemove: function (acct) {
+      try {
+        if (window.Android && typeof window.Android.removeOpenCodeAccount === 'function') {
+          window.Android.removeOpenCodeAccount(getBridgeToken(), acct.id);
+        }
+      } catch (_) {}
+      if (modalState.selectedOcId === acct.id) modalState.selectedOcId = '';
+      modalState.pendingRemoveId = '';
+      modalState.pendingRemoveProvider = '';
+      modalState.ocStatusMsg = 'Removed account ' + (acct.name || acct.email || acct.id);
+      modalState.ocStatusKind = 'ok';
+      rerender();
+    },
+    addDisabled: !!(st && (st.loginInProgress || st.ok === false)),
+    onAdd: openAddForm,
+    addFormEl: showAddForm ? buildOpenCodeAddFormCard(st, list.length === 0, rerender) : null,
+    banners: banners,
+    hideFooterCount: isEmbedded,
+    footerText: (st && st.ok === false)
+      ? 'Bridge unavailable'
+      : (list.length === 1 ? '1 OpenCode account' : (list.length + ' OpenCode accounts')),
+    onRerender: rerender
+  });
 }
 
 function openOpenCodeModal() {
@@ -2153,8 +2250,9 @@ function openOpenCodeModal() {
   header.appendChild(tw);
   var closeBtn = document.createElement('button');
   closeBtn.type = 'button';
-  closeBtn.className = 'agy-ga-btn agy-ga-btn-sm';
-  closeBtn.textContent = 'Close';
+  closeBtn.className = 'agy-ga-close-btn';
+  closeBtn.setAttribute('aria-label', 'Close OpenCode Accounts');
+  closeBtn.innerHTML = typeof createGaCloseSvg === 'function' ? createGaCloseSvg() : '\u00d7';
   closeBtn.addEventListener('click', closeOpenCodeModal);
   header.appendChild(closeBtn);
   modal.appendChild(header);
@@ -2217,6 +2315,8 @@ function handleXaiLoginResult(result) {
     modalState.xaiStatusMsg = msg;
     modalState.xaiStatusKind = 'err';
     modalState.xaiStatusTarget = target;
+    modalState.xaiAddMode = target;
+    modalState.showXaiAddForm = true;
     var modalRoot = activeXaiModal ? (activeXaiModal.querySelector('.agy-ga-modal') || activeXaiModal) : null;
     var updated = false;
     if (updateXaiFormStatusInPlace(modalRoot, target, 'err', msg)) {
@@ -2227,12 +2327,23 @@ function handleXaiLoginResult(result) {
         updateXaiFormStatusInPlace(embeddedAccountState.root, target, 'err', msg)) {
       updated = true;
     }
+    if (typeof unifiedModalState === 'object' && unifiedModalState &&
+        unifiedModalState.tab === 'xai' &&
+        updateXaiFormStatusInPlace(unifiedModalState.root, target, 'err', msg)) {
+      updated = true;
+    }
     if (!updated) {
       if (typeof lastRenderedXaiSig !== 'undefined') lastRenderedXaiSig = '';
       if (typeof embeddedAccountState === 'object' && embeddedAccountState &&
           embeddedAccountState.root && embeddedAccountState.root.isConnected &&
           embeddedAccountState.tab === 'xai') {
         renderEmbeddedAccountActive(false);
+      }
+      if (typeof unifiedModalState === 'object' && unifiedModalState &&
+          unifiedModalState.root && unifiedModalState.root.isConnected &&
+          unifiedModalState.tab === 'xai' &&
+          typeof renderProviderStateActive === 'function') {
+        renderProviderStateActive(unifiedModalState, false);
       }
       if (typeof activeXaiModalRender === 'function') activeXaiModalRender();
     }
@@ -2241,11 +2352,17 @@ function handleXaiLoginResult(result) {
   modalState.xaiStatusMsg = (target === 'oauth') ? 'xAI OAuth account connected.' : 'xAI account validated and saved.';
   modalState.xaiStatusKind = 'ok';
   modalState.xaiStatusTarget = target;
+  modalState.showXaiAddForm = false;
   invalidateAccountsCache();
   if (typeof lastRenderedXaiSig !== 'undefined') lastRenderedXaiSig = '';
   if (typeof embeddedAccountState === 'object' && embeddedAccountState &&
       embeddedAccountState.root && embeddedAccountState.root.isConnected) {
     renderEmbeddedAccountActive(false);
+  }
+  if (typeof unifiedModalState === 'object' && unifiedModalState &&
+      unifiedModalState.root && unifiedModalState.root.isConnected &&
+      typeof renderProviderStateActive === 'function') {
+    renderProviderStateActive(unifiedModalState, false);
   }
   if (typeof activeXaiModalRender === 'function') activeXaiModalRender();
   refreshGoogleAccountsUi(true);
@@ -2272,11 +2389,377 @@ function buildXaiRenderSignature(st) {
       loginInProgress: !!(st && st.loginInProgress),
       selectedXaiId: modalState.selectedXaiId || '',
       xaiBillingEditId: modalState.xaiBillingEditId || '',
+      showXaiAddForm: !!modalState.showXaiAddForm,
+      xaiAddMode: modalState.xaiAddMode || 'api_key',
+      pendingRemoveId: modalState.pendingRemoveProvider === 'xai' ? (modalState.pendingRemoveId || '') : '',
+      xaiStatusMsg: modalState.xaiStatusMsg || '',
+      xaiStatusKind: modalState.xaiStatusKind || '',
+      xaiStatusTarget: modalState.xaiStatusTarget || '',
       accounts: normalizeXaiAccounts(st)
     });
   } catch (_) {
     return '';
   }
+}
+
+function buildXaiQuotaTiles(acct, openBilling) {
+  var xq = acct && acct.quota;
+  if (!xq) {
+    if (!acct.teamId || !acct.hasManagementKey) {
+      return [];
+    }
+    return [];
+  }
+  if (!xq.ok) {
+    return [{
+      group: 'BILLING & QUOTA',
+      message: xq.error || 'Unable to load xAI balance.',
+      fullSpan: true
+    }];
+  }
+  var balUsd = typeof xq.prepaidBalanceUsd === 'number' ? xq.prepaidBalanceUsd : 0;
+  var tiles = [{
+    group: 'XAI BILLING',
+    windowLabel: 'Prepaid',
+    valueText: formatUsdValue(balUsd),
+    valueTone: balUsd <= 0 ? 'err' : (balUsd < 5 ? 'warn' : 'ok'),
+    footText: balUsd <= 0 ? 'Empty balance' : (balUsd < 5 ? 'Low balance' : 'Available credit'),
+    onClick: openBilling
+  }];
+  if (xq.hasMonthSpend) {
+    tiles.push({
+      group: 'USAGE',
+      windowLabel: 'Spend',
+      valueText: formatUsdValue(xq.monthSpendUsd),
+      footText: xq.periodLabel || 'This Month'
+    });
+  }
+  if (xq.usageError) {
+    tiles.push({
+      group: 'USAGE',
+      message: xq.usageError,
+      fullSpan: true
+    });
+  }
+  return tiles;
+}
+
+function buildXaiBillingEditorCard(acct, rerender) {
+  var xEd = document.createElement('div');
+  xEd.className = 'agy-ga-form-card';
+
+  var head = document.createElement('div');
+  head.className = 'agy-ga-form-head';
+  var title = document.createElement('div');
+  title.className = 'agy-ga-form-title';
+  title.textContent = 'Billing & Balance Settings';
+  var closeEd = document.createElement('button');
+  closeEd.type = 'button';
+  closeEd.className = 'agy-ga-section-link';
+  closeEd.textContent = 'Close';
+  closeEd.addEventListener('click', function () {
+    modalState.xaiBillingEditId = '';
+    rerender();
+  });
+  head.appendChild(title);
+  head.appendChild(closeEd);
+  xEd.appendChild(head);
+
+  var xTeamIn = document.createElement('input');
+  xTeamIn.type = 'text';
+  xTeamIn.className = 'agy-ga-input';
+  xTeamIn.placeholder = 'xAI Team ID (from console.x.ai)';
+  xTeamIn.value = acct.teamId || '';
+  xTeamIn.autocomplete = 'off';
+
+  var xKeyIn = document.createElement('input');
+  xKeyIn.type = 'password';
+  xKeyIn.className = 'agy-ga-input';
+  xKeyIn.placeholder = acct.hasManagementKey ? 'Management API Key (leave blank to keep saved)' : 'Management API Key';
+  xKeyIn.autocomplete = 'off';
+
+  var xEdHint = document.createElement('div');
+  xEdHint.className = 'agy-ga-hint';
+  xEdHint.textContent = 'Uses the official xAI Management API (management-api.x.ai) only. Tap Clear to remove saved billing settings.';
+
+  var xEdActions = document.createElement('div');
+  xEdActions.className = 'agy-ga-form-actions';
+
+  var xSaveBill = document.createElement('button');
+  xSaveBill.type = 'button';
+  xSaveBill.className = 'agy-ga-btn agy-ga-btn-primary agy-ga-btn-sm';
+  xSaveBill.textContent = 'Save Billing';
+  xSaveBill.addEventListener('click', function () {
+    var tv = xTeamIn.value.trim();
+    var kv = xKeyIn.value.trim();
+    xKeyIn.value = '';
+    if (!tv || (!kv && !acct.hasManagementKey)) {
+      xEdHint.textContent = 'Enter both Team ID and Management API Key first.';
+      return;
+    }
+    try {
+      if (window.Android && typeof window.Android.saveXaiBillingConfig === 'function') {
+        var ok = window.Android.saveXaiBillingConfig(getBridgeToken(), acct.id, kv, tv);
+        if (ok && (kv || acct.hasManagementKey) && window.Android && typeof window.Android.syncXaiQuota === 'function') {
+          window.Android.syncXaiQuota(getBridgeToken(), acct.id);
+        }
+      }
+    } catch (_) {}
+    modalState.xaiBillingEditId = '';
+    rerender();
+  });
+
+  var xClearBill = document.createElement('button');
+  xClearBill.type = 'button';
+  xClearBill.className = 'agy-ga-btn agy-ga-btn-danger agy-ga-btn-sm';
+  xClearBill.textContent = 'Clear';
+  xClearBill.addEventListener('click', function () {
+    xKeyIn.value = '';
+    try {
+      if (window.Android && typeof window.Android.saveXaiBillingConfig === 'function') {
+        window.Android.saveXaiBillingConfig(getBridgeToken(), acct.id, '', '');
+      }
+    } catch (_) {}
+    modalState.xaiBillingEditId = '';
+    rerender();
+  });
+
+  xEdActions.appendChild(xSaveBill);
+  xEdActions.appendChild(xClearBill);
+  xEd.appendChild(xTeamIn);
+  xEd.appendChild(xKeyIn);
+  xEd.appendChild(xEdHint);
+  xEd.appendChild(xEdActions);
+  return xEd;
+}
+
+function buildXaiAddFormCard(isEmpty, rerender) {
+  var mode = modalState.xaiAddMode === 'oauth' ? 'oauth' : 'api_key';
+  var card = document.createElement('div');
+  card.className = 'agy-ga-form-card';
+
+  var head = document.createElement('div');
+  head.className = 'agy-ga-form-head';
+  var title = document.createElement('div');
+  title.className = 'agy-ga-form-title';
+  title.textContent = isEmpty ? 'Connect xAI / Grok Account' : 'Add xAI / Grok Account';
+  head.appendChild(title);
+  if (!isEmpty) {
+    var hideBtn = document.createElement('button');
+    hideBtn.type = 'button';
+    hideBtn.className = 'agy-ga-section-link';
+    hideBtn.textContent = 'Hide';
+    hideBtn.addEventListener('click', function () {
+      modalState.showXaiAddForm = false;
+      modalState.xaiStatusMsg = '';
+      modalState.xaiStatusKind = '';
+      rerender();
+    });
+    head.appendChild(hideBtn);
+  }
+  card.appendChild(head);
+
+  var seg = document.createElement('div');
+  seg.className = 'agy-ga-seg-tabs';
+  var apiTab = document.createElement('button');
+  apiTab.type = 'button';
+  apiTab.className = 'agy-ga-seg-tab' + (mode === 'api_key' ? ' active' : '');
+  apiTab.textContent = 'API Key';
+  apiTab.addEventListener('click', function () {
+    modalState.xaiAddMode = 'api_key';
+    rerender();
+  });
+  var oauthTab = document.createElement('button');
+  oauthTab.type = 'button';
+  oauthTab.className = 'agy-ga-seg-tab' + (mode === 'oauth' ? ' active' : '');
+  oauthTab.textContent = 'OAuth 2.0 PKCE';
+  oauthTab.addEventListener('click', function () {
+    modalState.xaiAddMode = 'oauth';
+    rerender();
+  });
+  seg.appendChild(apiTab);
+  seg.appendChild(oauthTab);
+  card.appendChild(seg);
+
+  if (mode === 'api_key') {
+    var keyInput = document.createElement('input');
+    keyInput.type = 'password';
+    keyInput.className = 'agy-ga-input';
+    keyInput.setAttribute('data-agy-xai-input', 'primary');
+    keyInput.placeholder = 'xAI API key (xai-...)';
+    keyInput.autocomplete = 'off';
+    var labelInput = document.createElement('input');
+    labelInput.type = 'text';
+    labelInput.className = 'agy-ga-input';
+    labelInput.placeholder = 'Optional label (e.g. Work / Personal)';
+    labelInput.autocomplete = 'off';
+    var formStatus = document.createElement('div');
+    formStatus.className = 'agy-ga-status err';
+    formStatus.setAttribute('data-agy-xai-status', 'api_key');
+    formStatus.style.display = 'none';
+    var formActions = document.createElement('div');
+    formActions.className = 'agy-ga-form-actions';
+    var saveBtn = document.createElement('button');
+    saveBtn.type = 'button';
+    saveBtn.className = 'agy-ga-btn agy-ga-btn-primary agy-ga-btn-sm';
+    saveBtn.setAttribute('data-agy-xai-btn', 'api_key');
+    saveBtn.textContent = 'Validate & Save';
+    saveBtn.addEventListener('click', function () {
+      var key = keyInput.value.trim();
+      if (!key) {
+        formStatus.className = 'agy-ga-status err';
+        formStatus.textContent = 'Enter an xAI API key first.';
+        formStatus.style.display = 'block';
+        keyInput.focus();
+        return;
+      }
+      ensureXaiLoginCallbackInstalled();
+      modalState.xaiStatusMsg = '';
+      modalState.xaiStatusKind = '';
+      modalState.xaiStatusTarget = '';
+      formStatus.className = 'agy-ga-status err';
+      formStatus.textContent = '';
+      formStatus.style.display = 'none';
+      var bridge = (window && window.Android) ? window.Android : null;
+      if (!bridge || typeof bridge.addXaiApiKey !== 'function') {
+        formStatus.className = 'agy-ga-status err';
+        formStatus.textContent = 'xAI bridge unavailable. Reopen Paragrav and try again.';
+        formStatus.style.display = 'block';
+        return;
+      }
+      saveBtn.disabled = true;
+      saveBtn.textContent = 'Validating...';
+      var started = false;
+      try {
+        started = bridge.addXaiApiKey(getBridgeToken(), key, labelInput.value.trim());
+      } catch (_) {
+        started = false;
+      }
+      if (started === false) {
+        saveBtn.disabled = false;
+        saveBtn.textContent = 'Validate & Save';
+        formStatus.className = 'agy-ga-status err';
+        formStatus.textContent = 'Could not start xAI API key validation (invalid session or bridge error).';
+        formStatus.style.display = 'block';
+      }
+    });
+    var consoleBtn = document.createElement('button');
+    consoleBtn.type = 'button';
+    consoleBtn.className = 'agy-ga-btn agy-ga-btn-sm';
+    consoleBtn.textContent = 'Open console.x.ai';
+    consoleBtn.addEventListener('click', function () {
+      try {
+        if (window.Android && typeof window.Android.openXaiConsole === 'function') {
+          window.Android.openXaiConsole(getBridgeToken());
+        }
+      } catch (_) {}
+    });
+    formActions.appendChild(saveBtn);
+    formActions.appendChild(consoleBtn);
+    if (modalState.xaiStatusMsg && modalState.xaiStatusTarget !== 'oauth') {
+      formStatus.className = 'agy-ga-status ' + (modalState.xaiStatusKind === 'ok' ? 'ok' : 'err');
+      formStatus.textContent = String(modalState.xaiStatusMsg);
+      formStatus.style.display = 'block';
+    }
+    card.appendChild(keyInput);
+    card.appendChild(labelInput);
+    card.appendChild(formStatus);
+    card.appendChild(formActions);
+  } else {
+    var optTitle = document.createElement('div');
+    optTitle.className = 'agy-ga-hint';
+    optTitle.textContent = 'Official OAuth 2.0 + PKCE using your registered xAI OAuth App.';
+    var cidInput = document.createElement('input');
+    cidInput.type = 'text';
+    cidInput.className = 'agy-ga-input';
+    cidInput.setAttribute('data-agy-xai-input', 'primary');
+    cidInput.placeholder = 'OAuth Client ID (oauth_client_...)';
+    cidInput.autocomplete = 'off';
+    var csecInput = document.createElement('input');
+    csecInput.type = 'password';
+    csecInput.className = 'agy-ga-input';
+    csecInput.placeholder = 'Optional Client Secret (public PKCE leave blank)';
+    csecInput.autocomplete = 'off';
+    var scopesInput = document.createElement('input');
+    scopesInput.type = 'text';
+    scopesInput.className = 'agy-ga-input';
+    scopesInput.placeholder = 'Scopes (default: openid profile email offline_access)';
+    scopesInput.value = 'openid profile email offline_access';
+    scopesInput.autocomplete = 'off';
+    var portInput = document.createElement('input');
+    portInput.type = 'text';
+    portInput.className = 'agy-ga-input';
+    portInput.placeholder = 'Optional callback port (blank/0 = ephemeral; avoid 45257-45272)';
+    portInput.autocomplete = 'off';
+    var oauthStatus = document.createElement('div');
+    oauthStatus.className = 'agy-ga-status err';
+    oauthStatus.setAttribute('data-agy-xai-status', 'oauth');
+    oauthStatus.style.display = 'none';
+    var oauthBtn = document.createElement('button');
+    oauthBtn.type = 'button';
+    oauthBtn.className = 'agy-ga-btn agy-ga-btn-primary agy-ga-btn-sm';
+    oauthBtn.setAttribute('data-agy-xai-btn', 'oauth');
+    oauthBtn.style.width = '100%';
+    oauthBtn.textContent = 'Sign in with xAI OAuth';
+    oauthBtn.addEventListener('click', function () {
+      var cid = cidInput.value.trim();
+      if (!cid) {
+        oauthStatus.className = 'agy-ga-status err';
+        oauthStatus.textContent = 'Enter your registered xAI OAuth Client ID first.';
+        oauthStatus.style.display = 'block';
+        cidInput.focus();
+        return;
+      }
+      ensureXaiLoginCallbackInstalled();
+      modalState.xaiStatusMsg = '';
+      modalState.xaiStatusKind = '';
+      modalState.xaiStatusTarget = '';
+      oauthStatus.className = 'agy-ga-status err';
+      oauthStatus.textContent = '';
+      oauthStatus.style.display = 'none';
+      var bridge = (window && window.Android) ? window.Android : null;
+      if (!bridge || typeof bridge.beginXaiOAuthLogin !== 'function') {
+        oauthStatus.className = 'agy-ga-status err';
+        oauthStatus.textContent = 'xAI bridge unavailable. Reopen Paragrav and try again.';
+        oauthStatus.style.display = 'block';
+        return;
+      }
+      oauthBtn.disabled = true;
+      oauthBtn.textContent = 'Opening browser...';
+      var started = false;
+      try {
+        started = bridge.beginXaiOAuthLogin(
+          getBridgeToken(),
+          cid,
+          csecInput.value.trim(),
+          scopesInput.value.trim(),
+          portInput.value.trim()
+        );
+      } catch (_) {
+        started = false;
+      }
+      if (started === false) {
+        oauthBtn.disabled = false;
+        oauthBtn.textContent = 'Sign in with xAI OAuth';
+        oauthStatus.className = 'agy-ga-status err';
+        oauthStatus.textContent = 'Could not start xAI OAuth sign-in (invalid session or bridge error).';
+        oauthStatus.style.display = 'block';
+      }
+    });
+    if (modalState.xaiStatusMsg && modalState.xaiStatusTarget === 'oauth') {
+      oauthStatus.className = 'agy-ga-status ' + (modalState.xaiStatusKind === 'ok' ? 'ok' : 'err');
+      oauthStatus.textContent = String(modalState.xaiStatusMsg);
+      oauthStatus.style.display = 'block';
+    }
+    card.appendChild(optTitle);
+    card.appendChild(cidInput);
+    card.appendChild(csecInput);
+    card.appendChild(scopesInput);
+    card.appendChild(portInput);
+    card.appendChild(oauthStatus);
+    card.appendChild(oauthBtn);
+  }
+  return card;
 }
 
 function renderXaiContent(body, footer, onAfterChange, force) {
@@ -2290,493 +2773,226 @@ function renderXaiContent(body, footer, onAfterChange, force) {
     lastRenderedXaiSig = buildXaiRenderSignature(st);
   }
   var list = normalizeXaiAccounts(st);
-  body.innerHTML = '';
-  footer.innerHTML = '';
-
-  if (st && st.ok === false) {
-    var errCard = document.createElement('div');
-    errCard.className = 'agy-ga-status err';
-    errCard.textContent = (st.error ? (st.error + ' — ') : '') +
-      'Unable to read xAI accounts. Force-close and reopen Paragrav to reconnect the native bridge.';
-    body.appendChild(errCard);
-  } else if (list.length === 0) {
-    modalState.selectedXaiId = '';
-    var empty = document.createElement('div');
-    empty.className = 'agy-ga-section agy-ga-hint';
-    empty.textContent = 'No xAI accounts saved. Add your official xAI API key (xai-...) below, open console.x.ai, or sign in with a registered OAuth 2.0 + PKCE application.';
-    body.appendChild(empty);
-  } else {
-    var activeXaiId = '';
-    for (var xi = 0; xi < list.length; xi++) {
-      if (list[xi] && list[xi].active) { activeXaiId = list[xi].id || ''; break; }
-    }
-    var selectedXaiId = resolveDisplayedAccountId(modalState.selectedXaiId, list, activeXaiId);
-    modalState.selectedXaiId = selectedXaiId;
-    var selectedXaiAcct = null;
-    var xaiPickerItems = [];
-    for (var xj = 0; xj < list.length; xj++) {
-      var xItem = list[xj];
-      if (!xItem) continue;
-      if (xItem.id === selectedXaiId) selectedXaiAcct = xItem;
-      var xSubParts = [xItem.active ? 'Active' : 'Saved', xItem.authMode === 'oauth' ? 'OAuth' : 'API Key'];
-      var xMeta = xItem.email || (xItem.userId ? ('ID: ' + xItem.userId) : '');
-      if (xMeta) xSubParts.push(xMeta);
-      xaiPickerItems.push({
-        value: xItem.id,
-        label: xItem.name || xItem.email || xItem.id,
-        sub: xSubParts.join(' • '),
-        badge: xItem.active ? 'Active' : 'Saved',
-        badgeCls: xItem.active ? 'agy-ga-pill active' : 'agy-ga-pill ok'
-      });
-    }
-    var xaiSelectedLabel = selectedXaiId === ALL_ACCOUNTS_OPTION
-      ? ('All Accounts (' + list.length + ')')
-      : (selectedXaiAcct ? (selectedXaiAcct.name || selectedXaiAcct.email || selectedXaiAcct.id) : 'Select account');
-    var xaiGroups = [
-      { label: 'View', items: [{ value: ALL_ACCOUNTS_OPTION, label: 'Show All Accounts (' + list.length + ')', sub: 'Display all saved accounts below' }] },
-      { label: 'xAI', items: xaiPickerItems }
-    ];
-    body.appendChild(createGaAccountPickerSlot({
-      title: 'Account — View & Switch',
-      badgeText: 'xAI',
-      badgeCls: 'xai',
-      selectedLabel: xaiSelectedLabel,
-      onClick: function () {
-        openGaAccountPicker({
-          title: 'Select xAI Account',
-          subtitle: 'View or switch which saved xAI account is displayed',
-          value: selectedXaiId,
-          groups: xaiGroups,
-          searchPlaceholder: 'Search xAI accounts...',
-          onSelect: function (val) {
-            modalState.selectedXaiId = String(val || '');
-            renderXaiContent(body, footer, onAfterChange, true);
-          }
-        });
-      }
-    }));
-
-    var listEl = document.createElement('div');
-    listEl.className = 'agy-ga-list';
-    var renderXaiList = selectedXaiId === ALL_ACCOUNTS_OPTION
-      ? list
-      : list.filter(function (item) { return item && item.id === selectedXaiId; });
-    if (renderXaiList.length === 0) renderXaiList = list;
-    renderXaiList.forEach(function (a) {
-      var card = document.createElement('div');
-      card.className = 'agy-ga-card' + (a.active ? ' active-bento' : '');
-      var top = document.createElement('div');
-      top.className = 'agy-ga-card-top';
-      var left = document.createElement('div');
-      left.style.display = 'flex';
-      left.style.alignItems = 'center';
-      left.style.gap = '10px';
-      left.style.minWidth = '0';
-      left.style.flex = '1 1 auto';
-      var avatar = document.createElement('div');
-      avatar.className = 'agy-ga-avatar sm ' + getAvatarToneClass(a);
-      avatar.textContent = getAccountInitial(a);
-      var info = document.createElement('div');
-      info.style.minWidth = '0';
-      info.style.flex = '1 1 auto';
-      var nameEl = document.createElement('div');
-      nameEl.className = 'agy-ga-email';
-      nameEl.textContent = a.name || a.email || a.id;
-      var metaEl = document.createElement('div');
-      metaEl.className = 'agy-ga-meta';
-      var metaBits = [a.authMode === 'oauth' ? 'OAuth 2.0' : 'API Key'];
-      if (a.email) metaBits.push(a.email);
-      if (a.authMode === 'oauth' && a.tokenExpiresAt) metaBits.push('Expires ' + String(a.tokenExpiresAt).slice(0, 16).replace('T', ' '));
-      metaEl.textContent = metaBits.join(' • ');
-      info.appendChild(nameEl);
-      info.appendChild(metaEl);
-      left.appendChild(avatar);
-      left.appendChild(info);
-      top.appendChild(left);
-
-      var pills = document.createElement('div');
-      pills.className = 'agy-ga-pills';
-      pills.style.flexShrink = '0';
-      var pill = document.createElement('span');
-      pill.className = a.active ? 'agy-ga-pill active' : 'agy-ga-pill ok';
-      pill.textContent = a.active ? 'Active' : 'Saved';
-      pills.appendChild(pill);
-      top.appendChild(pills);
-      card.appendChild(top);
-
-      var xq = a.quota;
-      if (xq) {
-        var xqBox = document.createElement('div');
-        xqBox.className = 'agy-ga-quota-box';
-        if (xq.ok) {
-          var xqRow = document.createElement('div');
-          xqRow.className = 'agy-ga-row';
-          var xqLbl = document.createElement('span');
-          xqLbl.className = 'agy-ga-hint';
-          xqLbl.textContent = 'Prepaid Balance';
-          var xqBal = document.createElement('span');
-          var balUsd = typeof xq.prepaidBalanceUsd === 'number' ? xq.prepaidBalanceUsd : 0;
-          xqBal.className = 'agy-ga-balance-val ' + (balUsd <= 0 ? 'err' : (balUsd < 5 ? 'warn' : 'ok'));
-          xqBal.textContent = formatUsdValue(balUsd);
-          xqRow.appendChild(xqLbl);
-          xqRow.appendChild(xqBal);
-          xqBox.appendChild(xqRow);
-          if (xq.hasMonthSpend) {
-            var xqSpend = document.createElement('div');
-            xqSpend.className = 'agy-ga-hint';
-            xqSpend.textContent = (xq.periodLabel || 'This Month') + ': ' + formatUsdValue(xq.monthSpendUsd);
-            xqBox.appendChild(xqSpend);
-          }
-          if (xq.usageError) {
-            var xqUErr = document.createElement('div');
-            xqUErr.className = 'agy-ga-hint';
-            xqUErr.textContent = xq.usageError;
-            xqBox.appendChild(xqUErr);
-          }
-        } else {
-          var xqErr = document.createElement('div');
-          xqErr.className = 'agy-ga-hint';
-          xqErr.textContent = xq.error || 'Unable to load xAI balance.';
-          xqBox.appendChild(xqErr);
-        }
-        card.appendChild(xqBox);
-      } else if (!a.teamId || !a.hasManagementKey) {
-        var xqHint = document.createElement('div');
-        xqHint.className = 'agy-ga-hint';
-        xqHint.textContent = 'Optional: add Team ID & Management API Key (management-api.x.ai) to display prepaid balance.';
-        card.appendChild(xqHint);
-      }
-
-      if (modalState.xaiBillingEditId === a.id) {
-        var xEd = document.createElement('div');
-        xEd.className = 'agy-ga-quota-box';
-        var xTeamIn = document.createElement('input');
-        xTeamIn.type = 'text';
-        xTeamIn.className = 'agy-ga-input';
-        xTeamIn.placeholder = 'xAI Team ID (from console.x.ai)';
-        xTeamIn.value = a.teamId || '';
-        xTeamIn.autocomplete = 'off';
-        var xKeyIn = document.createElement('input');
-        xKeyIn.type = 'password';
-        xKeyIn.className = 'agy-ga-input';
-        xKeyIn.placeholder = a.hasManagementKey ? 'Management API Key (leave blank to keep saved)' : 'Management API Key';
-        xKeyIn.autocomplete = 'off';
-        var xEdHint = document.createElement('div');
-        xEdHint.className = 'agy-ga-hint';
-        xEdHint.textContent = 'Uses the official xAI Management API (management-api.x.ai) only. Tap Clear to remove saved billing settings.';
-        var xEdActions = document.createElement('div');
-        xEdActions.className = 'agy-ga-actions';
-        var xSaveBill = document.createElement('button');
-        xSaveBill.type = 'button';
-        xSaveBill.className = 'agy-ga-btn agy-ga-btn-primary agy-ga-btn-sm';
-        xSaveBill.textContent = 'Save Billing';
-        xSaveBill.addEventListener('click', function () {
-          var tv = xTeamIn.value.trim();
-          var kv = xKeyIn.value.trim();
-          xKeyIn.value = '';
-          if (!tv || (!kv && !a.hasManagementKey)) {
-            xEdHint.textContent = 'Enter both Team ID and Management API Key first.';
-            return;
-          }
-          try {
-            if (window.Android && typeof window.Android.saveXaiBillingConfig === 'function') {
-              var ok = window.Android.saveXaiBillingConfig(getBridgeToken(), a.id, kv, tv);
-              if (ok && (kv || a.hasManagementKey) && window.Android && typeof window.Android.syncXaiQuota === 'function') {
-                window.Android.syncXaiQuota(getBridgeToken(), a.id);
-              }
-            }
-          } catch (_) {}
-          modalState.xaiBillingEditId = '';
-          lastRenderedXaiSig = '';
-          if (typeof onAfterChange === 'function') onAfterChange();
-        });
-        var xClearBill = document.createElement('button');
-        xClearBill.type = 'button';
-        xClearBill.className = 'agy-ga-btn agy-ga-btn-danger agy-ga-btn-sm';
-        xClearBill.textContent = 'Clear';
-        xClearBill.addEventListener('click', function () {
-          xKeyIn.value = '';
-          try {
-            if (window.Android && typeof window.Android.saveXaiBillingConfig === 'function') {
-              window.Android.saveXaiBillingConfig(getBridgeToken(), a.id, '', '');
-            }
-          } catch (_) {}
-          modalState.xaiBillingEditId = '';
-          lastRenderedXaiSig = '';
-          if (typeof onAfterChange === 'function') onAfterChange();
-        });
-        xEdActions.appendChild(xSaveBill);
-        xEdActions.appendChild(xClearBill);
-        xEd.appendChild(xTeamIn);
-        xEd.appendChild(xKeyIn);
-        xEd.appendChild(xEdHint);
-        xEd.appendChild(xEdActions);
-        card.appendChild(xEd);
-      }
-
-      var actions = document.createElement('div');
-      actions.className = 'agy-ga-actions';
-      if (a.teamId || a.hasManagementKey) {
-        var syncXaiBtn = document.createElement('button');
-        syncXaiBtn.type = 'button';
-        syncXaiBtn.className = 'agy-ga-btn agy-ga-btn-sm';
-        syncXaiBtn.textContent = 'Sync Balance';
-        syncXaiBtn.addEventListener('click', function () {
-          syncXaiBtn.disabled = true;
-          syncXaiBtn.textContent = 'Syncing...';
-          try {
-            if (window.Android && typeof window.Android.syncXaiQuota === 'function') {
-              window.Android.syncXaiQuota(getBridgeToken(), a.id);
-            }
-          } catch (_) {}
-          setTimeout(function () { syncXaiBtn.disabled = false; syncXaiBtn.textContent = 'Sync Balance'; }, 3000);
-        });
-        actions.appendChild(syncXaiBtn);
-      }
-      var billToggleBtn = document.createElement('button');
-      billToggleBtn.type = 'button';
-      billToggleBtn.className = 'agy-ga-btn agy-ga-btn-sm';
-      billToggleBtn.textContent = modalState.xaiBillingEditId === a.id ? 'Close Billing' : 'Billing & Quota';
-      billToggleBtn.addEventListener('click', function () {
-        modalState.xaiBillingEditId = modalState.xaiBillingEditId === a.id ? '' : a.id;
-        lastRenderedXaiSig = '';
-        if (typeof onAfterChange === 'function') onAfterChange();
-      });
-      actions.appendChild(billToggleBtn);
-      if (!a.active) {
-        var useBtn = document.createElement('button');
-        useBtn.type = 'button';
-        useBtn.className = 'agy-ga-btn agy-ga-btn-primary agy-ga-btn-sm';
-        useBtn.textContent = 'Use Now';
-        useBtn.addEventListener('click', function () {
-          useBtn.disabled = true;
-          useBtn.textContent = 'Switching...';
-          try {
-            if (window.Android && typeof window.Android.switchXaiAccount === 'function') {
-              window.Android.switchXaiAccount(getBridgeToken(), a.id);
-            }
-          } catch (_) {}
-          lastRenderedXaiSig = '';
-          if (typeof onAfterChange === 'function') onAfterChange();
-        });
-        actions.appendChild(useBtn);
-      }
-      var rmBtn = document.createElement('button');
-      rmBtn.type = 'button';
-      rmBtn.className = 'agy-ga-btn agy-ga-btn-danger agy-ga-btn-sm';
-      rmBtn.textContent = 'Remove';
-      rmBtn.addEventListener('click', function () {
-        rmBtn.disabled = true;
-        try {
-          if (window.Android && typeof window.Android.removeXaiAccount === 'function') {
-            window.Android.removeXaiAccount(getBridgeToken(), a.id);
-          }
-        } catch (_) {}
-        if (modalState.selectedXaiId === a.id) modalState.selectedXaiId = '';
-        lastRenderedXaiSig = '';
-        if (typeof onAfterChange === 'function') onAfterChange();
-      });
-      actions.appendChild(rmBtn);
-      card.appendChild(actions);
-      listEl.appendChild(card);
-    });
-    body.appendChild(listEl);
-  }
-
-  // API Key form
-  var formCard = document.createElement('div');
-  formCard.className = 'agy-ga-card';
-  var keyInput = document.createElement('input');
-  keyInput.type = 'password';
-  keyInput.className = 'agy-ga-input';
-  keyInput.placeholder = 'xAI API key (xai-...)';
-  keyInput.autocomplete = 'off';
-  var labelInput = document.createElement('input');
-  labelInput.type = 'text';
-  labelInput.className = 'agy-ga-input';
-  labelInput.placeholder = 'Optional label (e.g. Work / Personal)';
-  labelInput.autocomplete = 'off';
-  var formStatus = document.createElement('div');
-  formStatus.className = 'agy-ga-status err';
-  formStatus.setAttribute('data-agy-xai-status', 'api_key');
-  formStatus.style.display = 'none';
-  var formActions = document.createElement('div');
-  formActions.className = 'agy-ga-form-actions';
-  var saveBtn = document.createElement('button');
-  saveBtn.type = 'button';
-  saveBtn.className = 'agy-ga-btn agy-ga-btn-primary agy-ga-btn-sm';
-  saveBtn.setAttribute('data-agy-xai-btn', 'api_key');
-  saveBtn.textContent = 'Validate & Save';
-  saveBtn.addEventListener('click', function () {
-    var key = keyInput.value.trim();
-    if (!key) {
-      formStatus.className = 'agy-ga-status err';
-      formStatus.textContent = 'Enter an xAI API key first.';
-      formStatus.style.display = 'block';
-      keyInput.focus();
-      return;
-    }
-    ensureXaiLoginCallbackInstalled();
+  var isEmbedded = !!(body.closest && body.closest('[data-agy-account-embedded]'));
+  var rerender = function () {
+    lastRenderedXaiSig = '';
+    if (typeof onAfterChange === 'function') onAfterChange();
+    else renderXaiContent(body, footer, onAfterChange, true);
+  };
+  var showAddForm = list.length === 0 || !!modalState.showXaiAddForm;
+  var openAddForm = function () {
+    modalState.showXaiAddForm = true;
     modalState.xaiStatusMsg = '';
     modalState.xaiStatusKind = '';
+    rerender();
+    setTimeout(function () {
+      var input = body.querySelector('[data-agy-xai-input="primary"]') || body.querySelector('.agy-ga-input');
+      if (input && typeof input.focus === 'function') {
+        try { input.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (_) {}
+        input.focus();
+      }
+    }, 20);
+  };
+  var syncXaiNow = function (acct) {
+    modalState.xaiStatusMsg = 'Syncing xAI balance...';
+    modalState.xaiStatusKind = 'ok';
     modalState.xaiStatusTarget = '';
-    formStatus.className = 'agy-ga-status err';
-    formStatus.textContent = '';
-    formStatus.style.display = 'none';
-    var bridge = (window && window.Android) ? window.Android : null;
-    if (!bridge || typeof bridge.addXaiApiKey !== 'function') {
-      formStatus.className = 'agy-ga-status err';
-      formStatus.textContent = 'xAI bridge unavailable. Reopen Paragrav and try again.';
-      formStatus.style.display = 'block';
-      return;
-    }
-    saveBtn.disabled = true;
-    saveBtn.textContent = 'Validating...';
-    var started = false;
     try {
-      started = bridge.addXaiApiKey(getBridgeToken(), key, labelInput.value.trim());
-    } catch (_) {
-      started = false;
-    }
-    if (started === false) {
-      saveBtn.disabled = false;
-      saveBtn.textContent = 'Validate & Save';
-      formStatus.className = 'agy-ga-status err';
-      formStatus.textContent = 'Could not start xAI API key validation (invalid session or bridge error).';
-      formStatus.style.display = 'block';
-    }
-  });
-  var consoleBtn = document.createElement('button');
-  consoleBtn.type = 'button';
-  consoleBtn.className = 'agy-ga-btn agy-ga-btn-sm';
-  consoleBtn.textContent = 'Open console.x.ai';
-  consoleBtn.addEventListener('click', function () {
-    try {
-      if (window.Android && typeof window.Android.openXaiConsole === 'function') {
-        window.Android.openXaiConsole(getBridgeToken());
+      if (window.Android && typeof window.Android.syncXaiQuota === 'function') {
+        window.Android.syncXaiQuota(getBridgeToken(), acct.id);
       }
     } catch (_) {}
+    rerender();
+  };
+
+  renderBentoProviderDashboard({
+    providerId: 'xai',
+    providerLabel: 'xAI / Grok',
+    body: body,
+    footer: footer,
+    accounts: list,
+    selectedId: modalState.selectedXaiId || '',
+    onSyncSelectedId: function (val) { modalState.selectedXaiId = val; },
+    onSelectId: function (val) { modalState.selectedXaiId = String(val || ''); rerender(); },
+    statusMsg: (!showAddForm && modalState.xaiStatusMsg && modalState.xaiStatusKind === 'ok') ? modalState.xaiStatusMsg : '',
+    statusKind: modalState.xaiStatusKind || 'ok',
+    noticeText: (st && st.loginInProgress) ? 'Signing in to xAI...' : '',
+    errorText: (st && st.ok === false)
+      ? ((st.error ? (st.error + ' — ') : '') + 'Unable to read xAI accounts. Force-close and reopen Paragrav to reconnect the native bridge.')
+      : '',
+    emptyTitle: 'No xAI / Grok accounts saved',
+    emptySubtitle: 'Add an official xAI API key (xai-...) or sign in with your registered OAuth 2.0 + PKCE app.',
+    switchAvatarCls: 'provider-xai',
+    getTitle: function (a) { return a.name || a.email || a.id; },
+    getSwitchSub: function (a) {
+      var parts = [a.active ? 'Active' : 'Saved', a.authMode === 'oauth' ? 'OAuth 2.0' : 'API Key'];
+      if (a.email && a.name) parts.push(a.email);
+      return parts.join(' • ');
+    },
+    buildHeroProps: function (acct, allAccounts, isFocused) {
+      var metaBits = [acct.authMode === 'oauth' ? 'OAuth 2.0' : 'API Key'];
+      if (acct.email && acct.name && acct.email !== acct.name) metaBits.push(acct.email);
+      if (acct.authMode === 'oauth' && acct.tokenExpiresAt) {
+        metaBits.push('Expires ' + String(acct.tokenExpiresAt).slice(0, 16).replace('T', ' '));
+      }
+      var hasBilling = !!(acct.teamId || acct.hasManagementKey);
+      var actions = [];
+      if (hasBilling) {
+        actions.push({
+          id: '__sync__',
+          label: 'Sync Balance',
+          sub: 'Refresh prepaid balance & monthly spend',
+          onSelect: function () { syncXaiNow(acct); }
+        });
+      }
+      actions.push({
+        id: '__billing__',
+        label: modalState.xaiBillingEditId === acct.id ? 'Close Billing Settings' : 'Billing & Quota',
+        sub: 'Configure Team ID & Management API Key',
+        onSelect: function () {
+          modalState.xaiBillingEditId = modalState.xaiBillingEditId === acct.id ? '' : acct.id;
+          rerender();
+        }
+      });
+      if (!acct.active) {
+        actions.push({
+          id: '__use__',
+          label: 'Use This Account Now',
+          sub: 'Switch active xAI / Grok account',
+          onSelect: function () {
+            try {
+              if (window.Android && typeof window.Android.switchXaiAccount === 'function') {
+                window.Android.switchXaiAccount(getBridgeToken(), acct.id);
+              }
+            } catch (_) {}
+            modalState.xaiStatusMsg = 'Switched to ' + (acct.name || acct.email || acct.id);
+            modalState.xaiStatusKind = 'ok';
+            rerender();
+          }
+        });
+      }
+      if (isFocused && allAccounts.length > 1) {
+        actions.push({
+          id: ALL_ACCOUNTS_OPTION,
+          label: 'View All Accounts (' + allAccounts.length + ')',
+          sub: 'Show every saved xAI / Grok account card',
+          onSelect: function () {
+            modalState.selectedXaiId = ALL_ACCOUNTS_OPTION;
+            modalState.pendingRemoveId = '';
+            modalState.pendingRemoveProvider = '';
+            rerender();
+          }
+        });
+      }
+      actions.push({
+        id: '__remove__',
+        label: 'Remove Account',
+        sub: 'Disconnect and delete saved credentials for ' + (acct.name || acct.email || acct.id),
+        badge: 'Danger',
+        badgeCls: 'agy-ga-pill err',
+        onSelect: function () {
+          modalState.pendingRemoveProvider = 'xai';
+          modalState.pendingRemoveId = acct.id;
+          rerender();
+        }
+      });
+
+      var footText = acct.active ? (acct.authMode === 'oauth' ? 'OAuth 2.0 session active' : 'API key active') : 'Credentials saved';
+      if (acct.quota && acct.quota.ok && typeof acct.quota.prepaidBalanceUsd === 'number') {
+        footText = 'Balance ' + formatUsdValue(acct.quota.prepaidBalanceUsd);
+      }
+
+      return {
+        account: acct,
+        avatarCls: 'provider-xai',
+        title: acct.name || acct.email || acct.id,
+        subtitle: metaBits.join(' • '),
+        footText: footText,
+        syncLabel: hasBilling ? ((acct.quota && acct.quota.ok) ? 'Balance synced' : 'Sync balance') : 'Setup billing',
+        syncTitle: hasBilling ? 'Refresh xAI balance now' : 'Configure xAI Management API billing',
+        onSync: function () {
+          if (hasBilling) {
+            syncXaiNow(acct);
+          } else {
+            modalState.xaiBillingEditId = acct.id;
+            rerender();
+          }
+        },
+        actions: actions
+      };
+    },
+    getQuotaTiles: function (acct) {
+      return buildXaiQuotaTiles(acct, function () {
+        modalState.xaiBillingEditId = modalState.xaiBillingEditId === acct.id ? '' : acct.id;
+        rerender();
+      });
+    },
+    getEmptyQuotaConfig: function (acct) {
+      var hasBilling = !!(acct.teamId || acct.hasManagementKey);
+      return {
+        group: 'BILLING & QUOTA',
+        text: hasBilling
+          ? 'Tap "Sync balance" above to fetch prepaid balance & monthly spend.'
+          : 'Optional: tap to add Team ID & Management API Key (management-api.x.ai) to display prepaid balance.',
+        onClick: function () {
+          if (hasBilling) {
+            syncXaiNow(acct);
+          } else {
+            modalState.xaiBillingEditId = modalState.xaiBillingEditId === acct.id ? '' : acct.id;
+            rerender();
+          }
+        }
+      };
+    },
+    renderAccountExtra: function (acct) {
+      if (modalState.xaiBillingEditId !== acct.id) return null;
+      return buildXaiBillingEditorCard(acct, rerender);
+    },
+    onUseNow: function (acct) {
+      try {
+        if (window.Android && typeof window.Android.switchXaiAccount === 'function') {
+          window.Android.switchXaiAccount(getBridgeToken(), acct.id);
+        }
+      } catch (_) {}
+      modalState.xaiStatusMsg = 'Switched to ' + (acct.name || acct.email || acct.id);
+      modalState.xaiStatusKind = 'ok';
+      rerender();
+    },
+    onConfirmRemove: function (acct) {
+      try {
+        if (window.Android && typeof window.Android.removeXaiAccount === 'function') {
+          window.Android.removeXaiAccount(getBridgeToken(), acct.id);
+        }
+      } catch (_) {}
+      if (modalState.selectedXaiId === acct.id) modalState.selectedXaiId = '';
+      if (modalState.xaiBillingEditId === acct.id) modalState.xaiBillingEditId = '';
+      modalState.pendingRemoveId = '';
+      modalState.pendingRemoveProvider = '';
+      modalState.xaiStatusMsg = 'Removed account ' + (acct.name || acct.email || acct.id);
+      modalState.xaiStatusKind = 'ok';
+      rerender();
+    },
+    addDisabled: !!(st && (st.loginInProgress || st.ok === false)),
+    onAdd: openAddForm,
+    addFormEl: showAddForm ? buildXaiAddFormCard(list.length === 0, rerender) : null,
+    banners: [{
+      iconSvg: createGaExternalSvg(),
+      title: 'Open console.x.ai',
+      subtitle: 'Manage xAI API keys, Team ID & prepaid credits',
+      onClick: function () {
+        try {
+          if (window.Android && typeof window.Android.openXaiConsole === 'function') {
+            window.Android.openXaiConsole(getBridgeToken());
+          }
+        } catch (_) {}
+      }
+    }],
+    hideFooterCount: isEmbedded,
+    footerText: (st && st.ok === false)
+      ? 'Bridge unavailable'
+      : (list.length === 1 ? '1 xAI account' : (list.length + ' xAI accounts')),
+    onRerender: rerender
   });
-  formActions.appendChild(saveBtn);
-  formActions.appendChild(consoleBtn);
-  formCard.appendChild(keyInput);
-  formCard.appendChild(labelInput);
-  formCard.appendChild(formStatus);
-  formCard.appendChild(formActions);
-
-  // Official OAuth 2.0 + PKCE form
-  var oauthCard = document.createElement('div');
-  oauthCard.className = 'agy-ga-card';
-  var optTitle = document.createElement('div');
-  optTitle.className = 'agy-ga-meta';
-  optTitle.style.marginBottom = '6px';
-  optTitle.textContent = 'Official OAuth 2.0 + PKCE (User-Registered xAI OAuth App)';
-  var cidInput = document.createElement('input');
-  cidInput.type = 'text';
-  cidInput.className = 'agy-ga-input';
-  cidInput.placeholder = 'OAuth Client ID (oauth_client_...)';
-  cidInput.autocomplete = 'off';
-  var csecInput = document.createElement('input');
-  csecInput.type = 'password';
-  csecInput.className = 'agy-ga-input';
-  csecInput.placeholder = 'Optional Client Secret (public PKCE clients leave blank)';
-  csecInput.autocomplete = 'off';
-  var scopesInput = document.createElement('input');
-  scopesInput.type = 'text';
-  scopesInput.className = 'agy-ga-input';
-  scopesInput.placeholder = 'Scopes (default: openid profile email offline_access)';
-  scopesInput.value = 'openid profile email offline_access';
-  scopesInput.autocomplete = 'off';
-  var portInput = document.createElement('input');
-  portInput.type = 'text';
-  portInput.className = 'agy-ga-input';
-  portInput.placeholder = 'Optional callback port (blank/0 = ephemeral; avoid 45257-45272)';
-  portInput.autocomplete = 'off';
-  var oauthStatus = document.createElement('div');
-  oauthStatus.className = 'agy-ga-status err';
-  oauthStatus.setAttribute('data-agy-xai-status', 'oauth');
-  oauthStatus.style.display = 'none';
-  var oauthBtn = document.createElement('button');
-  oauthBtn.type = 'button';
-  oauthBtn.className = 'agy-ga-btn agy-ga-btn-primary agy-ga-btn-sm';
-  oauthBtn.setAttribute('data-agy-xai-btn', 'oauth');
-  oauthBtn.textContent = 'Sign in with xAI OAuth';
-  oauthBtn.addEventListener('click', function () {
-    var cid = cidInput.value.trim();
-    if (!cid) {
-      oauthStatus.className = 'agy-ga-status err';
-      oauthStatus.textContent = 'Enter your registered xAI OAuth Client ID first.';
-      oauthStatus.style.display = 'block';
-      cidInput.focus();
-      return;
-    }
-    ensureXaiLoginCallbackInstalled();
-    modalState.xaiStatusMsg = '';
-    modalState.xaiStatusKind = '';
-    modalState.xaiStatusTarget = '';
-    oauthStatus.className = 'agy-ga-status err';
-    oauthStatus.textContent = '';
-    oauthStatus.style.display = 'none';
-    var bridge = (window && window.Android) ? window.Android : null;
-    if (!bridge || typeof bridge.beginXaiOAuthLogin !== 'function') {
-      oauthStatus.className = 'agy-ga-status err';
-      oauthStatus.textContent = 'xAI bridge unavailable. Reopen Paragrav and try again.';
-      oauthStatus.style.display = 'block';
-      return;
-    }
-    oauthBtn.disabled = true;
-    oauthBtn.textContent = 'Opening browser...';
-    var started = false;
-    try {
-      started = bridge.beginXaiOAuthLogin(
-        getBridgeToken(),
-        cid,
-        csecInput.value.trim(),
-        scopesInput.value.trim(),
-        portInput.value.trim()
-      );
-    } catch (_) {
-      started = false;
-    }
-    if (started === false) {
-      oauthBtn.disabled = false;
-      oauthBtn.textContent = 'Sign in with xAI OAuth';
-      oauthStatus.className = 'agy-ga-status err';
-      oauthStatus.textContent = 'Could not start xAI OAuth sign-in (invalid session or bridge error).';
-      oauthStatus.style.display = 'block';
-    }
-  });
-  oauthCard.appendChild(optTitle);
-  oauthCard.appendChild(cidInput);
-  oauthCard.appendChild(csecInput);
-  oauthCard.appendChild(scopesInput);
-  oauthCard.appendChild(portInput);
-  oauthCard.appendChild(oauthStatus);
-  oauthCard.appendChild(oauthBtn);
-
-  if (modalState.xaiStatusMsg) {
-    var stMsg = String(modalState.xaiStatusMsg);
-    var stCls = 'agy-ga-status ' + (modalState.xaiStatusKind === 'ok' ? 'ok' : 'err');
-    if (modalState.xaiStatusTarget === 'oauth') {
-      oauthStatus.className = stCls;
-      oauthStatus.textContent = stMsg;
-      oauthStatus.style.display = 'block';
-    } else {
-      formStatus.className = stCls;
-      formStatus.textContent = stMsg;
-      formStatus.style.display = 'block';
-    }
-  }
-
-  body.appendChild(formCard);
-  body.appendChild(oauthCard);
-
-  var footerRight = document.createElement('div');
-  footerRight.className = 'agy-ga-hint';
-  footerRight.textContent = (st && st.ok === false)
-    ? 'Bridge unavailable'
-    : (list.length === 1 ? '1 account' : (list.length + ' accounts'));
-  footer.appendChild(footerRight);
 }
 
 function openXaiModal() {
@@ -2805,8 +3021,9 @@ function openXaiModal() {
   header.appendChild(tw);
   var closeBtn = document.createElement('button');
   closeBtn.type = 'button';
-  closeBtn.className = 'agy-ga-btn agy-ga-btn-sm';
-  closeBtn.textContent = 'Close';
+  closeBtn.className = 'agy-ga-close-btn';
+  closeBtn.setAttribute('aria-label', 'Close xAI / Grok Accounts');
+  closeBtn.innerHTML = typeof createGaCloseSvg === 'function' ? createGaCloseSvg() : '\u00d7';
   closeBtn.addEventListener('click', closeXaiModal);
   header.appendChild(closeBtn);
   modal.appendChild(header);

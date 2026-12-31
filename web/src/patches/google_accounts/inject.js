@@ -9,6 +9,8 @@ var GA_BANNER_ID = 'agy-google-accounts-banner';
 var GA_INLINE_STYLE_ID = 'agy-google-accounts-inline-styles';
 var pendingBannerPollTimer = 0;
 var embeddedAccountState = { root: null, tab: 'google', body: null, footer: null, providerSlotHost: null };
+var unifiedModalState = { root: null, tab: 'google', body: null, footer: null, providerSlotHost: null };
+var accountCallbacksInstalled = false;
 
 function ensureGaInlineStyles() {
   if (typeof document === 'undefined') return;
@@ -258,176 +260,187 @@ function syncLoginAccountButtons(data) {
   }
 }
 
-function updateEmbeddedAccountTabs() {
-  if (!embeddedAccountState.root || !embeddedAccountState.root.isConnected || !embeddedAccountState.providerSlotHost) return;
-  var data = fetchAccountsState();
-  var gCount = Array.isArray(data && data.accounts) ? data.accounts.length : 0;
-  var cCount = getCommandCodeCount();
-  var ocCount = getOpenCodeCount();
-  var xaiCount = getXaiCount();
-  var tab = embeddedAccountState.tab || 'google';
-  var ccState = (tab === 'commandcode' && typeof fetchCommandCodeState === 'function') ? fetchCommandCodeState() : null;
-  var ocState = (tab === 'opencode' && typeof fetchOpenCodeState === 'function') ? fetchOpenCodeState() : null;
-  var xaiState = (tab === 'xai' && typeof fetchXaiState === 'function') ? fetchXaiState() : null;
-  var activeLabel = tab === 'xai'
-    ? ('xAI / Grok (' + xaiCount + ')')
-    : (tab === 'opencode'
-      ? ('OpenCode (' + ocCount + ')')
-      : (tab === 'commandcode' ? ('CommandCode (' + cCount + ')') : ('Google (' + gCount + ')')));
-  var activeDotCls = tab === 'xai' ? 'xai' : (tab === 'opencode' ? 'oc' : (tab === 'commandcode' ? 'cc' : 'google'));
-  var metaText = '';
-  var addDisabled = false;
-  if (tab === 'google') {
-    if (data && data.pendingAddAccount) {
-      metaText = 'Adding account...';
-      addDisabled = true;
-    } else if (data && data.ok === false) {
-      metaText = 'Bridge unavailable';
-      addDisabled = true;
-    } else if (!data.hasDiskToken && gCount > 0) {
-      metaText = 'BYOK Only • ' + gCount + ' saved';
-    } else {
-      metaText = gCount > 0 ? (gCount + ' saved') : 'Not connected';
-    }
-  } else if (tab === 'commandcode') {
-    if (ccState && ccState.loginInProgress) {
-      metaText = 'Signing in...';
-      addDisabled = true;
-    } else if (ccState && ccState.ok === false) {
-      metaText = 'Bridge unavailable';
-      addDisabled = true;
-    } else {
-      metaText = cCount > 0 ? (cCount + ' saved') : 'Not connected';
-    }
-  } else if (tab === 'xai') {
-    if (xaiState && xaiState.loginInProgress) {
-      metaText = 'Signing in...';
-      addDisabled = true;
-    } else if (xaiState && xaiState.ok === false) {
-      metaText = 'Bridge unavailable';
-      addDisabled = true;
-    } else {
-      metaText = xaiCount > 0 ? (xaiCount + ' saved') : 'Not connected';
-    }
-  } else {
-    if (ocState && ocState.loginInProgress) {
-      metaText = 'Signing in...';
-      addDisabled = true;
-    } else if (ocState && ocState.ok === false) {
-      metaText = 'Bridge unavailable';
-      addDisabled = true;
-    } else {
-      metaText = ocCount > 0 ? (ocCount + ' saved') : 'Not connected';
+function isStateViewActive(st) {
+  return !!(st && st.root && (st.root.isConnected !== false) && st.body && st.footer);
+}
+
+function getActiveProviderCountsMap() {
+  var counts = Object.create(null);
+  var providers = typeof listAccountProviders === 'function' ? listAccountProviders() : [];
+  for (var i = 0; i < providers.length; i++) {
+    var p = providers[i];
+    if (!p) continue;
+    var pst = typeof p.getState === 'function' ? p.getState(false) : null;
+    var accts = typeof p.getAccounts === 'function' ? p.getAccounts(pst) : [];
+    counts[p.id] = Array.isArray(accts) ? accts.length : 0;
+  }
+  return counts;
+}
+
+function updateProviderToolbarForState(viewState) {
+  if (!isStateViewActive(viewState) || !viewState.providerSlotHost) return;
+  var providers = typeof listAccountProviders === 'function' ? listAccountProviders() : [];
+  var tab = viewState.tab || 'google';
+  var activeDesc = (typeof getAccountProvider === 'function' ? getAccountProvider(tab) : null) || providers[0] || null;
+  if (activeDesc && activeDesc.id !== tab) {
+    tab = activeDesc.id;
+    viewState.tab = tab;
+  }
+
+  var activeCount = 0;
+  var activeSt = null;
+  for (var i = 0; i < providers.length; i++) {
+    var p = providers[i];
+    if (!p) continue;
+    var pst = typeof p.getState === 'function' ? p.getState(false) : { ok: true, accounts: [] };
+    var pAccts = typeof p.getAccounts === 'function' ? p.getAccounts(pst) : [];
+    var pCount = Array.isArray(pAccts) ? pAccts.length : 0;
+    if (p.id === tab) {
+      activeCount = pCount;
+      activeSt = pst;
     }
   }
-  var providerItems = [
-    {
-      value: 'google',
-      label: 'Google (' + gCount + ')',
-      sub: 'Google OAuth accounts & model quotas',
-      badge: gCount > 0 ? (gCount + ' saved') : 'Empty',
-      badgeCls: gCount > 0 ? 'agy-ga-pill ok' : 'agy-ga-pill off'
-    },
-    {
-      value: 'commandcode',
-      label: 'CommandCode (' + cCount + ')',
-      sub: 'Multi-account CommandCode browser sign-in',
-      badge: cCount > 0 ? (cCount + ' saved') : 'Empty',
-      badgeCls: cCount > 0 ? 'agy-ga-pill ok' : 'agy-ga-pill off'
-    },
-    {
-      value: 'opencode',
-      label: 'OpenCode (' + ocCount + ')',
-      sub: 'OpenCode Console API keys & accounts',
-      badge: ocCount > 0 ? (ocCount + ' saved') : 'Empty',
-      badgeCls: ocCount > 0 ? 'agy-ga-pill ok' : 'agy-ga-pill off'
-    },
-    {
-      value: 'xai',
-      label: 'xAI / Grok (' + xaiCount + ')',
-      sub: 'Official xAI API keys & OAuth 2.0 PKCE accounts',
-      badge: xaiCount > 0 ? (xaiCount + ' saved') : 'Empty',
-      badgeCls: xaiCount > 0 ? 'agy-ga-pill ok' : 'agy-ga-pill off'
+
+  function buildCurrentProviderItems() {
+    var curProviders = typeof listAccountProviders === 'function' ? listAccountProviders() : [];
+    var items = [];
+    for (var j = 0; j < curProviders.length; j++) {
+      var cp = curProviders[j];
+      if (!cp) continue;
+      var cpst = typeof cp.getState === 'function' ? cp.getState(false) : { ok: true, accounts: [] };
+      var cpAccts = typeof cp.getAccounts === 'function' ? cp.getAccounts(cpst) : [];
+      var cpCount = Array.isArray(cpAccts) ? cpAccts.length : 0;
+      items.push({
+        value: cp.id,
+        label: cp.label + ' (' + cpCount + ')',
+        sub: cp.pickerSub || '',
+        badge: cpCount > 0 ? (cpCount + ' saved') : 'Empty',
+        badgeCls: cpCount > 0 ? 'agy-ga-pill ok' : 'agy-ga-pill off'
+      });
     }
-  ];
-  embeddedAccountState.providerSlotHost.innerHTML = '';
-  embeddedAccountState.providerSlotHost.appendChild(createGaProviderToolbar({
+    return items;
+  }
+
+  var activeLabel = activeDesc ? (activeDesc.label + ' (' + activeCount + ')') : ('Google (' + activeCount + ')');
+  var activeDotCls = activeDesc ? (activeDesc.dotCls || activeDesc.id) : 'google';
+  var metaText = (activeDesc && typeof activeDesc.getMetaText === 'function')
+    ? activeDesc.getMetaText(activeSt, activeCount)
+    : (activeCount > 0 ? (activeCount + ' saved') : 'Not connected');
+  var addDisabled = !!(activeDesc && typeof activeDesc.isAddDisabled === 'function' && activeDesc.isAddDisabled(activeSt));
+
+  viewState.providerSlotHost.innerHTML = '';
+  viewState.providerSlotHost.appendChild(createGaProviderToolbar({
     metaText: metaText,
     providerLabel: activeLabel,
     providerDotCls: activeDotCls,
     onSelectProvider: function () {
+      var liveItems = buildCurrentProviderItems();
       openGaAccountPicker({
         title: 'Select Account Provider',
         subtitle: 'Choose which account provider to manage',
         value: tab,
-        searchable: false,
-        groups: [{ label: 'Providers', items: providerItems }],
+        searchable: liveItems.length >= 6,
+        groups: [{ label: 'Providers', items: liveItems }],
         onSelect: function (val) {
-          embeddedAccountState.tab = String(val || 'google');
-          if (typeof modalState === 'object' && modalState) modalState.pendingRemoveId = '';
-          if (typeof modalState === 'object' && modalState) modalState.statusMsg = '';
-          if (typeof modalState === 'object' && modalState) modalState.statusKind = '';
-          if (typeof modalState === 'object' && modalState) modalState.xaiStatusMsg = '';
-          if (typeof modalState === 'object' && modalState) modalState.xaiStatusKind = '';
-          if (typeof modalState === 'object' && modalState) modalState.xaiStatusTarget = '';
-          renderEmbeddedAccountActive(embeddedAccountState.tab === 'google');
+          var nextTab = String(val || 'google');
+          viewState.tab = nextTab;
+          if (typeof modalState === 'object' && modalState) {
+            modalState.pendingRemoveId = '';
+            modalState.pendingRemoveProvider = '';
+            modalState.statusMsg = '';
+            modalState.statusKind = '';
+            modalState.ccStatusMsg = '';
+            modalState.ccStatusKind = '';
+            modalState.ocStatusMsg = '';
+            modalState.ocStatusKind = '';
+            modalState.xaiStatusMsg = '';
+            modalState.xaiStatusKind = '';
+            modalState.xaiStatusTarget = '';
+          }
+          renderProviderStateActive(viewState, nextTab === 'google');
         }
       });
     },
     addDisabled: addDisabled,
     onAdd: function () {
-      if (tab === 'google') {
-        if (data && (data.pendingAddAccount || data.ok === false)) return;
-        if (typeof modalState === 'object' && modalState) modalState.isActionPending = true;
-        callBridge('beginAddGoogleAccount');
-      } else if (tab === 'commandcode') {
-        if (ccState && ccState.loginInProgress) return;
-        try {
-          if (window.Android && typeof window.Android.beginCommandCodeLogin === 'function') {
-            window.Android.beginCommandCodeLogin(getBridgeToken());
+      if (activeDesc && typeof activeDesc.onAdd === 'function') {
+        activeDesc.onAdd({
+          state: activeSt,
+          body: viewState.body,
+          footer: viewState.footer,
+          rerender: function () {
+            invalidateAccountsCache();
+            renderProviderStateActive(viewState, false);
           }
-        } catch (_) {}
-      } else {
-        var body = embeddedAccountState.body;
-        if (!body) return;
-        var input = body.querySelector('input[type="password"]') || body.querySelector('.agy-ga-input');
-        if (input && typeof input.focus === 'function') {
-          try {
-            input.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          } catch (_) {}
-          input.focus();
-        }
+        });
       }
     }
   }));
 }
 
-function renderEmbeddedAccountActive(forceQuota) {
-  if (!embeddedAccountState.root || !embeddedAccountState.root.isConnected) return;
-  updateEmbeddedAccountTabs();
-  var body = embeddedAccountState.body;
-  var footer = embeddedAccountState.footer;
+function updateEmbeddedAccountTabs() {
+  updateProviderToolbarForState(embeddedAccountState);
+}
+
+function renderProviderStateActive(viewState, forceQuota) {
+  if (!isStateViewActive(viewState)) return;
+  updateProviderToolbarForState(viewState);
+  var body = viewState.body;
+  var footer = viewState.footer;
   if (!body || !footer) return;
-  if (embeddedAccountState.tab === 'xai') {
-    renderXaiContent(body, footer, function () {
-      invalidateAccountsCache();
-      renderEmbeddedAccountActive(false);
-    }, true);
-  } else if (embeddedAccountState.tab === 'opencode') {
-    renderOpenCodeContent(body, footer, function () {
-      invalidateAccountsCache();
-      renderEmbeddedAccountActive(false);
-    }, true);
-  } else if (embeddedAccountState.tab === 'commandcode') {
-    renderCommandCodeContent(body, footer, function () {
-      invalidateAccountsCache();
-      renderEmbeddedAccountActive(false);
-    }, true);
-  } else {
+  var tab = viewState.tab || 'google';
+  var rerenderSelf = function () {
+    invalidateAccountsCache();
+    renderProviderStateActive(viewState, false);
+  };
+  if (tab === 'xai') {
+    renderXaiContent(body, footer, rerenderSelf, true);
+  } else if (tab === 'opencode') {
+    renderOpenCodeContent(body, footer, rerenderSelf, true);
+  } else if (tab === 'commandcode') {
+    renderCommandCodeContent(body, footer, rerenderSelf, true);
+  } else if (tab === 'google') {
     renderModalContent(body, footer, true);
     if (forceQuota && typeof refreshLiveQuota === 'function') {
       refreshLiveQuota(true);
     }
+  } else {
+    var desc = typeof getAccountProvider === 'function' ? getAccountProvider(tab) : null;
+    if (desc && typeof desc.render === 'function') {
+      desc.render(body, footer, rerenderSelf, true, { body: body, footer: footer, rerender: rerenderSelf });
+    } else if (desc && typeof renderGenericRegisteredProvider === 'function') {
+      renderGenericRegisteredProvider(desc, body, footer, rerenderSelf);
+    } else {
+      viewState.tab = 'google';
+      renderModalContent(body, footer, true);
+    }
+  }
+}
+
+function renderEmbeddedAccountActive(forceQuota) {
+  renderProviderStateActive(embeddedAccountState, forceQuota);
+}
+
+function refreshViewState(viewState, force) {
+  if (!isStateViewActive(viewState)) return;
+  updateProviderToolbarForState(viewState);
+  var eb = viewState.body;
+  var ef = viewState.footer;
+  var tab = viewState.tab || 'google';
+  var rerenderSelf = function () {
+    invalidateAccountsCache();
+    renderProviderStateActive(viewState, false);
+  };
+  if (tab === 'xai') {
+    renderXaiContent(eb, ef, rerenderSelf, !!force);
+  } else if (tab === 'opencode') {
+    renderOpenCodeContent(eb, ef, rerenderSelf, !!force);
+  } else if (tab === 'commandcode') {
+    renderCommandCodeContent(eb, ef, rerenderSelf, !!force);
+  } else if (tab === 'google') {
+    renderModalContent(eb, ef, !!force);
+  } else if (force) {
+    renderProviderStateActive(viewState, false);
   }
 }
 
@@ -444,37 +457,19 @@ function refreshGoogleAccountsUi(forceRefresh) {
     syncLoginAccountButtons(data);
     updateFloatingBanner(data);
     if (modalState.isOpen && !modalState.isActionPending) {
-      var modalEl = document.getElementById(MODAL_ID);
-      if (modalEl) {
-        var b = modalEl.querySelector('.agy-ga-body');
-        var f = modalEl.querySelector('.agy-ga-footer');
-        if (b && f) renderModalContent(b, f, false);
-      }
-    }
-    if (embeddedAccountState.root && embeddedAccountState.root.isConnected && !modalState.isActionPending) {
-      updateEmbeddedAccountTabs();
-      var eb = embeddedAccountState.body;
-      var ef = embeddedAccountState.footer;
-      if (eb && ef) {
-        if (embeddedAccountState.tab === 'xai') {
-          renderXaiContent(eb, ef, function () {
-            invalidateAccountsCache();
-            renderEmbeddedAccountActive(false);
-          }, false);
-        } else if (embeddedAccountState.tab === 'opencode') {
-          renderOpenCodeContent(eb, ef, function () {
-            invalidateAccountsCache();
-            renderEmbeddedAccountActive(false);
-          }, false);
-        } else if (embeddedAccountState.tab === 'commandcode') {
-          renderCommandCodeContent(eb, ef, function () {
-            invalidateAccountsCache();
-            renderEmbeddedAccountActive(false);
-          }, false);
-        } else {
-          renderModalContent(eb, ef, false);
+      if (modalState.isUnifiedModal && isStateViewActive(unifiedModalState)) {
+        refreshViewState(unifiedModalState, false);
+      } else {
+        var modalEl = document.getElementById(MODAL_ID);
+        if (modalEl) {
+          var b = modalEl.querySelector('.agy-ga-body');
+          var f = modalEl.querySelector('.agy-ga-footer');
+          if (b && f) renderModalContent(b, f, false);
         }
       }
+    }
+    if (isStateViewActive(embeddedAccountState) && !modalState.isActionPending) {
+      refreshViewState(embeddedAccountState, false);
     }
   } catch (_) {}
 }
@@ -808,9 +803,122 @@ function openFullScreenAccountMenu() {
   return false;
 }
 
+function ensureAccountCallbacksInstalled() {
+  if (accountCallbacksInstalled || typeof window === 'undefined') return;
+  accountCallbacksInstalled = true;
+
+  function refreshAllAccountViews(force) {
+    if (isStateViewActive(embeddedAccountState)) {
+      renderProviderStateActive(embeddedAccountState, false);
+    }
+    if (isStateViewActive(unifiedModalState)) {
+      renderProviderStateActive(unifiedModalState, false);
+    }
+    if (force) refreshGoogleAccountsUi(true);
+  }
+
+  var prevCcLoginCb = typeof window.__onAgCommandCodeLoginResult === 'function'
+    ? window.__onAgCommandCodeLoginResult
+    : null;
+  window.__onAgCommandCodeLoginResult = function (result) {
+    try { if (typeof prevCcLoginCb === 'function') prevCcLoginCb(result); } catch (_) {}
+    invalidateAccountsCache();
+    lastRenderedCcSig = '';
+    if (result && result.ok === false && result.error) {
+      modalState.ccStatusMsg = String(result.error);
+      modalState.ccStatusKind = 'err';
+    } else if (result && result.ok) {
+      modalState.ccStatusMsg = 'CommandCode account connected.';
+      modalState.ccStatusKind = 'ok';
+    }
+    refreshAllAccountViews(true);
+  };
+
+  var prevCcQuotaCb = typeof window.__onAgCommandCodeQuotaResult === 'function'
+    ? window.__onAgCommandCodeQuotaResult
+    : null;
+  window.__onAgCommandCodeQuotaResult = function (result) {
+    try { if (typeof prevCcQuotaCb === 'function') prevCcQuotaCb(result); } catch (_) {}
+    try {
+      var cache = window.__agCommandCodeAccountsCache;
+      if (cache && Array.isArray(cache.accounts) && result && result.accountId) {
+        var patched = false;
+        for (var i = 0; i < cache.accounts.length; i++) {
+          var acct = cache.accounts[i];
+          if (acct && acct.id === result.accountId) {
+            if (result.quota) {
+              acct.quota = result.quota;
+              if (result.quota.planId) acct.planId = result.quota.planId;
+            } else if (result.configured === false) {
+              acct.quota = null;
+            }
+            patched = true;
+          }
+        }
+        if (!patched && result.quota) {
+          cache.accounts.push({ id: result.accountId, name: result.accountId, quota: result.quota, planId: result.quota.planId || '' });
+        }
+      }
+    } catch (_) {}
+    lastRenderedCcSig = '';
+    refreshAllAccountViews(false);
+  };
+
+  var prevOcLoginCb = typeof window.__onAgOpenCodeLoginResult === 'function'
+    ? window.__onAgOpenCodeLoginResult
+    : null;
+  window.__onAgOpenCodeLoginResult = function (result) {
+    try { if (typeof prevOcLoginCb === 'function') prevOcLoginCb(result); } catch (_) {}
+    invalidateAccountsCache();
+    lastRenderedOcSig = '';
+    if (result && result.ok === false && result.error) {
+      modalState.ocStatusMsg = String(result.error);
+      modalState.ocStatusKind = 'err';
+      modalState.showOcAddForm = true;
+    } else if (result && result.ok) {
+      modalState.ocStatusMsg = 'OpenCode account saved.';
+      modalState.ocStatusKind = 'ok';
+      modalState.showOcAddForm = false;
+    }
+    refreshAllAccountViews(true);
+  };
+
+  ensureXaiLoginCallbackInstalled();
+
+  var prevXaiQuotaCb = typeof window.__onAgXaiQuotaResult === 'function'
+    ? window.__onAgXaiQuotaResult
+    : null;
+  window.__onAgXaiQuotaResult = function (result) {
+    try { if (typeof prevXaiQuotaCb === 'function') prevXaiQuotaCb(result); } catch (_) {}
+    try {
+      var cache = window.__agXaiAccountsCache;
+      if (cache && Array.isArray(cache.accounts) && result && result.accountId) {
+        for (var i = 0; i < cache.accounts.length; i++) {
+          var acct = cache.accounts[i];
+          if (acct && acct.id === result.accountId) {
+            if (result.quota) {
+              acct.quota = result.quota;
+            } else if (result.configured === false || result.configured === true) {
+              acct.quota = null;
+            }
+            if (typeof result.configured === 'boolean') {
+              acct.hasManagementKey = result.configured;
+              if (!result.configured) acct.teamId = '';
+            }
+          }
+        }
+      }
+    } catch (_) {}
+    if (typeof lastRenderedXaiSig !== 'undefined') lastRenderedXaiSig = '';
+    refreshAllAccountViews(false);
+    if (typeof activeXaiModalRender === 'function') activeXaiModalRender();
+  };
+}
+
 function mountEmbeddedAccount(container) {
   if (!container) return function () {};
   ensureGaStyles();
+  ensureAccountCallbacksInstalled();
   container.innerHTML = '';
 
   var shell = document.createElement('div');
@@ -836,7 +944,7 @@ function mountEmbeddedAccount(container) {
 
   embeddedAccountState = {
     root: shell,
-    tab: 'google',
+    tab: embeddedAccountState.tab || 'google',
     body: body,
     footer: footer,
     providerSlotHost: providerSlotHost
@@ -854,105 +962,6 @@ function mountEmbeddedAccount(container) {
   }
   if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
     window.addEventListener('agy:native-sheet-closed', onSheetClosed);
-  }
-
-  var prevCcLoginCb = (typeof window !== 'undefined' && typeof window.__onAgCommandCodeLoginResult === 'function')
-    ? window.__onAgCommandCodeLoginResult
-    : null;
-  if (typeof window !== 'undefined') {
-    window.__onAgCommandCodeLoginResult = function (result) {
-      try { if (typeof prevCcLoginCb === 'function') prevCcLoginCb(result); } catch (_) {}
-      invalidateAccountsCache();
-      lastRenderedCcSig = '';
-      if (embeddedAccountState.root && embeddedAccountState.root.isConnected) {
-        renderEmbeddedAccountActive(false);
-      }
-      refreshGoogleAccountsUi(true);
-    };
-  }
-
-  var prevCcQuotaCb = (typeof window !== 'undefined' && typeof window.__onAgCommandCodeQuotaResult === 'function')
-    ? window.__onAgCommandCodeQuotaResult
-    : null;
-  if (typeof window !== 'undefined') {
-    window.__onAgCommandCodeQuotaResult = function (result) {
-      try { if (typeof prevCcQuotaCb === 'function') prevCcQuotaCb(result); } catch (_) {}
-      try {
-        var cache = window.__agCommandCodeAccountsCache;
-        if (cache && Array.isArray(cache.accounts) && result && result.accountId) {
-          var patched = false;
-          for (var i = 0; i < cache.accounts.length; i++) {
-            var acct = cache.accounts[i];
-            if (acct && acct.id === result.accountId) {
-              if (result.quota) {
-                acct.quota = result.quota;
-                if (result.quota.planId) acct.planId = result.quota.planId;
-              } else if (result.configured === false) {
-                acct.quota = null;
-              }
-              patched = true;
-            }
-          }
-          if (!patched && result.quota) {
-            cache.accounts.push({ id: result.accountId, name: result.accountId, quota: result.quota, planId: result.quota.planId || '' });
-          }
-        }
-      } catch (_) {}
-      lastRenderedCcSig = '';
-      if (embeddedAccountState.root && embeddedAccountState.root.isConnected) {
-        renderEmbeddedAccountActive(false);
-      }
-    };
-  }
-
-  var prevOcLoginCb = (typeof window !== 'undefined' && typeof window.__onAgOpenCodeLoginResult === 'function')
-    ? window.__onAgOpenCodeLoginResult
-    : null;
-  if (typeof window !== 'undefined') {
-    window.__onAgOpenCodeLoginResult = function (result) {
-      try { if (typeof prevOcLoginCb === 'function') prevOcLoginCb(result); } catch (_) {}
-      invalidateAccountsCache();
-      lastRenderedOcSig = '';
-      if (embeddedAccountState.root && embeddedAccountState.root.isConnected) {
-        renderEmbeddedAccountActive(false);
-      }
-      refreshGoogleAccountsUi(true);
-    };
-  }
-
-  ensureXaiLoginCallbackInstalled();
-
-  var prevXaiQuotaCb = (typeof window !== 'undefined' && typeof window.__onAgXaiQuotaResult === 'function')
-    ? window.__onAgXaiQuotaResult
-    : null;
-  if (typeof window !== 'undefined') {
-    window.__onAgXaiQuotaResult = function (result) {
-      try { if (typeof prevXaiQuotaCb === 'function') prevXaiQuotaCb(result); } catch (_) {}
-      try {
-        var cache = window.__agXaiAccountsCache;
-        if (cache && Array.isArray(cache.accounts) && result && result.accountId) {
-          for (var i = 0; i < cache.accounts.length; i++) {
-            var acct = cache.accounts[i];
-            if (acct && acct.id === result.accountId) {
-              if (result.quota) {
-                acct.quota = result.quota;
-              } else if (result.configured === false || result.configured === true) {
-                acct.quota = null;
-              }
-              if (typeof result.configured === 'boolean') {
-                acct.hasManagementKey = result.configured;
-                if (!result.configured) acct.teamId = '';
-              }
-            }
-          }
-        }
-      } catch (_) {}
-      if (typeof lastRenderedXaiSig !== 'undefined') lastRenderedXaiSig = '';
-      if (embeddedAccountState.root && embeddedAccountState.root.isConnected) {
-        renderEmbeddedAccountActive(false);
-      }
-      if (typeof activeXaiModalRender === 'function') activeXaiModalRender();
-    };
   }
 
   return function () {

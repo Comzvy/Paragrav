@@ -9,6 +9,8 @@ window.__agGoogleAccounts = {
     return openGoogleAccountsModal();
   },
   mountEmbedded: mountEmbeddedAccount,
+  registerProvider: registerAccountProvider,
+  listProviders: listAccountProviders,
   openCommandCodeModal: function () { return typeof openCommandCodeModal === 'function' ? openCommandCodeModal() : false; },
   openOpenCodeModal: function () { return typeof openOpenCodeModal === 'function' ? openOpenCodeModal() : false; },
   openXaiModal: function () { return typeof openXaiModal === 'function' ? openXaiModal() : false; },

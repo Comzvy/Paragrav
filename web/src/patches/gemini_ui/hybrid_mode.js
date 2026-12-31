@@ -1665,7 +1665,7 @@ function triggerHmRefresh(doc) {
 function openHmUsage(doc) {
   try {
     if (typeof window !== 'undefined' && window.__agGoogleAccounts && typeof window.__agGoogleAccounts.openModal === 'function') {
-      window.__agGoogleAccounts.openModal();
+      window.__agGoogleAccounts.openModal({ preferWeb: true });
       return;
     }
   } catch (_) {}

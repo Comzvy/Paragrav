@@ -84,6 +84,7 @@ var latestQuotaBuckets = [];
 var latestUserMeta = { email: '', name: '', plan: '' };
 var modalState = {
   isOpen: false,
+  isUnifiedModal: false,
   isActionPending: false,
   statusMsg: '',
   statusKind: '',
@@ -91,11 +92,22 @@ var modalState = {
   selectedCcId: '',
   selectedOcId: '',
   selectedXaiId: '',
+  selectedProviderAcctId: {},
   xaiBillingEditId: '',
   xaiStatusMsg: '',
   xaiStatusKind: '',
   xaiStatusTarget: '',
-  pendingRemoveId: ''
+  xaiAddMode: 'api_key',
+  showOcAddForm: false,
+  showXaiAddForm: false,
+  ccStatusMsg: '',
+  ccStatusKind: '',
+  ocStatusMsg: '',
+  ocStatusKind: '',
+  providerStatus: {},
+  showProviderAddForm: {},
+  pendingRemoveId: '',
+  pendingRemoveProvider: ''
 };
 
 function getAccountInitial(acct) {

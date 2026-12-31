@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"paragrav-desktop/internal/config"
@@ -438,7 +439,26 @@ func DiscoverRuntimesFull(
 	if ollamaURL == "" {
 		ollamaURL = DefaultOllamaBaseURL
 	}
-	ollamaRunning, ollamaModels := ProbeRunningOllama(ctx, client, ollamaURL)
+	strataURL := SanitizeStrataBaseURL(strataBaseURL)
+
+	var (
+		wg            sync.WaitGroup
+		ollamaRunning bool
+		ollamaModels  []OllamaModel
+		strataRunning bool
+		strataAuthReq bool
+		strataModels  []StrataModel
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		ollamaRunning, ollamaModels = ProbeRunningOllama(ctx, client, ollamaURL)
+	}()
+	go func() {
+		defer wg.Done()
+		strataRunning, strataAuthReq, strataModels = ProbeRunningStrata(ctx, client, strataURL, strataAPIKey)
+	}()
+	wg.Wait()
 
 	strataBin := DiscoverStrataBinary(strataOverride, paths)
 	strataVersion := ""
@@ -448,8 +468,6 @@ func DiscoverRuntimesFull(
 			strataVersion = strings.TrimSpace(meta.ReleaseTag)
 		}
 	}
-	strataURL := SanitizeStrataBaseURL(strataBaseURL)
-	strataRunning, strataAuthReq, strataModels := ProbeRunningStrata(ctx, client, strataURL, strataAPIKey)
 	strataShapes := DetectInstalledStrataShapes(paths)
 
 	return RuntimeDiscovery{

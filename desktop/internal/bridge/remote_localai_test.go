@@ -90,6 +90,7 @@ func setupRealRemoteLocalAIEnv(t *testing.T, hfServerURL, ollamaURL string) (*Re
 		Win32:                        host,
 		HFBaseURL:                    hfServerURL,
 		OllamaBaseURL:                ollamaURL,
+		StrataBaseURL:                ollamaURL,
 		AllowInsecureDownloadForTest: true,
 		DefaultScanDirsOverride:      []string{scanDir},
 	})

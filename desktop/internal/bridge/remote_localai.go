@@ -273,7 +273,7 @@ func extractLocalEventKind(ev contracts.BridgeEvent) string {
 }
 
 func isHighFreqLocalEvent(kind string) bool {
-	return kind == "download_progress" || kind == "install_log" || kind == "local_model_import_progress"
+	return kind == "download_progress" || kind == "install_log" || kind == "strata_install_log" || kind == "local_model_import_progress"
 }
 
 func isByokAffectingLocalEvent(kind string) bool {

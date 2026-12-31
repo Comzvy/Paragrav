@@ -4,6 +4,22 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.6-rc.20
+
+Paragrav `v1.1.6-rc.20` (`versionCode 70`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.6-rc.19`, `v1.1.6-rc.18`, `v1.1.5`, and earlier `v1.x` releases.
+
+- **AI Telemetry Throughput & TTFT Accuracy Fixes:**
+  - Fixed `TTFT` stamping in `AiTelemetryStore.kt` and `go/internal/byok/telemetry.go` so timing starts on the first actual SSE `data:` content/token chunk (`candidates[].content.parts`, `finishReason`, `choices[].delta.*`, or `candidatesTokenCount > 0`) instead of HTTP response headers.
+  - Added a `150ms` minimum stream-duration guard (`MIN_STREAM_MS_FOR_TPS` / `telemetryMinStreamMsTPS`) and non-streaming header stripping so burst/buffered or non-streaming responses fall back to `totalLatencyMs` instead of inflating `tok/s`.
+  - Switched summary, series, model, and account `tok/s` aggregation from an unweighted mean to token-weighted throughput (`sum(outputTokens) / sum(durationSeconds)`), adding optional backwards-compatible `tpsDurMs`/`tpso`/`tpsd` fields to persisted `ai_telemetry_v1.json`.
+  - Added `TestTelemetryWeightedTPSAndShortStreamGuard` covering burst fallback, weighted aggregation, non-streaming timing, and SSE token detection.
+- **AI Telemetry Scroll, Refresh & Fullscreen Filter Fixes:**
+  - Replaced full-DOM `innerHTML = ''` wipes every 2.5s in `web/src/patches/gemini_ui/telemetry.js` with persistent in-place shells, snapshot change signatures, and touch/scroll interaction guards so vertical `scrollTop` and horizontal filter `scrollLeft` are preserved without flicker.
+  - Added a `telemetry` fast-path in `web/src/patches/gemini_ui/hybrid_mode.js` (`syncHmPanel`) so background model/quota state updates no longer tear down the open telemetry sheet, and skipped header-dot background polling while telemetry is open.
+  - Replaced native `<select>` elements with an in-DOM bottom-sheet picker (`z-index: 2147482100`, explicit `pointer-events: auto`, stopped propagation outside the modal) so **All Models**, **All Accounts & Keys**, and **Status** filters work reliably in fullscreen Observatory mode and never silently reset.
+
+---
+
 ## v1.1.6-rc.19
 
 Paragrav `v1.1.6-rc.19` (`versionCode 69`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.6-rc.18`, `v1.1.6-rc.17`, `v1.1.5`, and earlier `v1.x` releases.

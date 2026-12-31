@@ -52,6 +52,13 @@ var agyTelState = {
   headerPollTimer: 0,
   modalOpen: false,
   sheetOpen: false,
+  pickerOpen: false,
+  pickerBackdropEl: null,
+  lastInteractMs: 0,
+  lastSheetSig: '',
+  lastModalSig: '',
+  sheetRefs: null,
+  modalRefs: null,
   sheetContainer: null,
   sheetDoc: null,
   onSheetBack: null,
@@ -188,6 +195,8 @@ function getAgyTelCss() {
     '  flex: 1 1 auto;',
     '  min-height: 0;',
     '  overflow-y: auto;',
+    '  overscroll-behavior-y: contain;',
+    '  touch-action: pan-y;',
     '  -webkit-overflow-scrolling: touch;',
     '  padding: 0 12px 12px 12px;',
     '  display: flex;',
@@ -253,6 +262,9 @@ function getAgyTelCss() {
     '  gap: 6px;',
     '  flex-wrap: nowrap;',
     '  overflow-x: auto;',
+    '  overscroll-behavior-x: contain;',
+    '  touch-action: pan-x;',
+    '  -webkit-overflow-scrolling: touch;',
     '  padding: 2px 12px 6px 12px;',
     '  flex: 0 0 auto;',
     '  scrollbar-width: none;',
@@ -284,8 +296,11 @@ function getAgyTelCss() {
     '  color: var(--primary, #0B57D0);',
     '  font-weight: 600;',
     '}',
-    '.agy-tel-select {',
+    '.agy-tel-filter-btn {',
     '  appearance: none;',
+    '  display: inline-flex;',
+    '  align-items: center;',
+    '  gap: 5px;',
     '  border: 1px solid var(--border, rgba(128,128,128,0.24));',
     '  border-radius: 9999px;',
     '  background: var(--card, transparent);',
@@ -293,10 +308,101 @@ function getAgyTelCss() {
     '  font-size: 12px;',
     '  font-weight: 500;',
     '  padding: 5px 10px;',
-    '  max-width: 150px;',
+    '  max-width: 170px;',
     '  flex: 0 0 auto;',
     '  outline: none;',
     '  cursor: pointer;',
+    '  white-space: nowrap;',
+    '  pointer-events: auto;',
+    '}',
+    '.agy-tel-filter-btn.is-active {',
+    '  border-color: color-mix(in srgb, var(--primary, #3185FF) 42%, transparent);',
+    '  background: color-mix(in srgb, var(--primary, #3185FF) 12%, transparent);',
+    '  color: var(--primary, #0B57D0);',
+    '  font-weight: 600;',
+    '}',
+    '.agy-tel-filter-btn-lbl {',
+    '  overflow: hidden;',
+    '  text-overflow: ellipsis;',
+    '  white-space: nowrap;',
+    '  max-width: 132px;',
+    '}',
+    '.agy-tel-filter-chev { flex: 0 0 auto; opacity: 0.7; }',
+    /* Custom In-DOM Filter Picker (safe in Android WebView & Radix modals) */
+    '.agy-tel-picker-backdrop {',
+    '  position: fixed;',
+    '  inset: 0;',
+    '  z-index: 2147482100;',
+    '  background: rgba(0, 0, 0, 0.42);',
+    '  display: flex;',
+    '  flex-direction: column;',
+    '  justify-content: flex-end;',
+    '  pointer-events: auto;',
+    '  box-sizing: border-box;',
+    '}',
+    '.agy-tel-picker-sheet {',
+    '  background: var(--card, #FFFFFF);',
+    '  color: var(--foreground, #111827);',
+    '  border-top: 1px solid var(--border, rgba(128,128,128,0.22));',
+    '  border-radius: 20px 20px 0 0;',
+    '  padding: 12px 12px calc(14px + env(safe-area-inset-bottom, 0px)) 12px;',
+    '  max-height: 62vh;',
+    '  display: flex;',
+    '  flex-direction: column;',
+    '  gap: 8px;',
+    '  pointer-events: auto;',
+    '  box-sizing: border-box;',
+    '}',
+    '.agy-tel-picker-hdr {',
+    '  display: flex;',
+    '  align-items: center;',
+    '  justify-content: space-between;',
+    '  padding: 2px 4px 4px 4px;',
+    '  flex: 0 0 auto;',
+    '}',
+    '.agy-tel-picker-title { font-size: 14px; font-weight: 700; color: var(--foreground, #111827); }',
+    '.agy-tel-picker-list {',
+    '  overflow-y: auto;',
+    '  overscroll-behavior-y: contain;',
+    '  -webkit-overflow-scrolling: touch;',
+    '  display: flex;',
+    '  flex-direction: column;',
+    '  gap: 4px;',
+    '  min-height: 0;',
+    '}',
+    '.agy-tel-picker-opt {',
+    '  appearance: none;',
+    '  width: 100%;',
+    '  display: flex;',
+    '  align-items: center;',
+    '  justify-content: space-between;',
+    '  gap: 8px;',
+    '  padding: 10px 12px;',
+    '  border-radius: 12px;',
+    '  border: 1px solid transparent;',
+    '  background: transparent;',
+    '  color: var(--foreground, #111827);',
+    '  font-size: 13px;',
+    '  font-weight: 500;',
+    '  text-align: left;',
+    '  cursor: pointer;',
+    '  box-sizing: border-box;',
+    '}',
+    '.agy-tel-picker-opt.is-selected {',
+    '  background: color-mix(in srgb, var(--primary, #3185FF) 12%, transparent);',
+    '  border-color: color-mix(in srgb, var(--primary, #3185FF) 30%, transparent);',
+    '  color: var(--primary, #0B57D0);',
+    '  font-weight: 600;',
+    '}',
+    '.agy-tel-picker-opt-main { display: flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; }',
+    '.agy-tel-picker-opt-txt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }',
+    '.agy-tel-picker-sec {',
+    '  font-size: 10px;',
+    '  font-weight: 700;',
+    '  letter-spacing: 0.05em;',
+    '  text-transform: uppercase;',
+    '  color: var(--muted-foreground, #6b7280);',
+    '  padding: 8px 6px 2px 6px;',
     '}',
     /* Status Banner */
     '.agy-tel-banner {',
@@ -516,6 +622,7 @@ function getAgyTelCss() {
     '  flex-direction: column;',
     '  padding-top: env(safe-area-inset-top, 0px);',
     '  padding-bottom: env(safe-area-inset-bottom, 0px);',
+    '  pointer-events: auto;',
     '  box-sizing: border-box;',
     '}',
     '.agy-tel-tabs {',
@@ -711,10 +818,81 @@ function startAgyTelHeaderPoll(doc) {
   agyTelState.headerPollTimer = setInterval(function () {
     try {
       if (!doc || doc.visibilityState === 'hidden') return;
+      if (agyTelState.sheetOpen || agyTelState.modalOpen || agyTelState.pickerOpen) return;
       if (!doc.querySelector('.agy-tel-hdr-dot')) return;
       fetchAgyTelSnapshot();
     } catch (_) {}
   }, AGY_TEL_HEADER_POLL_MS);
+}
+
+function markTelInteraction() {
+  agyTelState.lastInteractMs = Date.now();
+}
+
+function isTelUserInteracting() {
+  if (agyTelState.pickerOpen) return true;
+  return (Date.now() - agyTelState.lastInteractMs) < 1400;
+}
+
+function bindTelScrollGuard(el) {
+  if (!el || el.__agyTelBound) return;
+  el.__agyTelBound = true;
+  ['touchstart', 'touchmove', 'touchend', 'scroll', 'wheel', 'pointerdown'].forEach(function (evName) {
+    try {
+      el.addEventListener(evName, markTelInteraction, { passive: true });
+    } catch (_) {
+      el.addEventListener(evName, markTelInteraction, false);
+    }
+  });
+}
+
+function stopTelBubbleOutside(el) {
+  if (!el || el.__agyTelStopBound) return;
+  el.__agyTelStopBound = true;
+  ['pointerdown', 'mousedown', 'touchstart', 'click'].forEach(function (evName) {
+    el.addEventListener(evName, function (ev) {
+      ev.stopPropagation();
+    }, false);
+  });
+}
+
+function buildTelSnapSig(snap, extra) {
+  var sum = (snap && snap.summary) || {};
+  var live = (snap && snap.live) || {};
+  var rec = (snap && snap.recent) || [];
+  var flt = (snap && snap.filters) || {};
+  var firstId = rec.length ? (rec[0].id || rec[0].tsMs || '') : '';
+  return [
+    extra || '',
+    agyTelState.range,
+    agyTelState.model,
+    agyTelState.account,
+    agyTelState.status,
+    agyTelState.livePaused ? 'P' : 'L',
+    agyTelState.obsTab,
+    agyTelState.compareMode,
+    agyTelState.expandedReqId,
+    agyTelState.selectedBarIdx,
+    agyTelState.confirmReset ? 'R' : '-',
+    live.status || '',
+    live.activeStreams || 0,
+    live.liveTokPerSec || 0,
+    sum.requestCount || 0,
+    sum.totalTokens || 0,
+    sum.inputTokens || 0,
+    sum.outputTokens || 0,
+    sum.cachedTokens || 0,
+    sum.tokPerSec || 0,
+    sum.avgLatencyMs || 0,
+    sum.ttftMs || 0,
+    sum.errorCount || 0,
+    sum.rateLimitCount || 0,
+    sum.serviceStatus || '',
+    rec.length,
+    firstId,
+    (flt.models || []).length,
+    (flt.accounts || []).length
+  ].join('|');
 }
 
 function makeStackedBar(doc, inTok, outTok, caTok) {
@@ -975,12 +1153,151 @@ function makeMultiLineChartCard(doc, title, models, series) {
   return card;
 }
 
-function makeFilterBar(doc, snap, includeStatus, onChanged) {
+function telChevSvg() {
+  return '<svg class="agy-tel-filter-chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>';
+}
+
+function telCheckSvg() {
+  return '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6L9 17l-5-5"/></svg>';
+}
+
+function closeAgyTelPicker() {
+  agyTelState.pickerOpen = false;
+  if (agyTelState.pickerBackdropEl && agyTelState.pickerBackdropEl.parentNode) {
+    agyTelState.pickerBackdropEl.parentNode.removeChild(agyTelState.pickerBackdropEl);
+  }
+  agyTelState.pickerBackdropEl = null;
+}
+
+function openAgyTelPicker(doc, title, items, currentValue, onSelect) {
+  closeAgyTelPicker();
+  ensureAgyTelStyles(doc);
+  var host = (agyTelState.modalOpen && agyTelState.modalEl) ? agyTelState.modalEl : doc.body;
+  var backdrop = doc.createElement('div');
+  backdrop.className = 'agy-tel-picker-backdrop';
+  stopTelBubbleOutside(backdrop);
+  backdrop.addEventListener('click', function (ev) {
+    if (ev.target === backdrop) closeAgyTelPicker();
+  });
+
+  var sheet = doc.createElement('div');
+  sheet.className = 'agy-tel-picker-sheet';
+  sheet.setAttribute('role', 'listbox');
+  sheet.setAttribute('aria-label', title);
+
+  var hdr = doc.createElement('div');
+  hdr.className = 'agy-tel-picker-hdr';
+  var t = doc.createElement('span');
+  t.className = 'agy-tel-picker-title';
+  t.textContent = title;
+  var xBtn = doc.createElement('button');
+  xBtn.type = 'button';
+  xBtn.className = 'agy-hm-icon-btn';
+  xBtn.setAttribute('aria-label', 'Close');
+  xBtn.innerHTML = telCloseSvg();
+  xBtn.addEventListener('click', function (ev) {
+    ev.stopPropagation();
+    closeAgyTelPicker();
+  });
+  hdr.appendChild(t);
+  hdr.appendChild(xBtn);
+  sheet.appendChild(hdr);
+
+  var list = doc.createElement('div');
+  list.className = 'agy-tel-picker-list';
+  items.forEach(function (it) {
+    if (it.section) {
+      var sec = doc.createElement('div');
+      sec.className = 'agy-tel-picker-sec';
+      sec.textContent = it.section;
+      list.appendChild(sec);
+      return;
+    }
+    var selected = String(currentValue || 'all') === String(it.id);
+    var row = doc.createElement('button');
+    row.type = 'button';
+    row.className = 'agy-tel-picker-opt' + (selected ? ' is-selected' : '');
+    row.setAttribute('role', 'option');
+    row.setAttribute('aria-selected', selected ? 'true' : 'false');
+    var main = doc.createElement('span');
+    main.className = 'agy-tel-picker-opt-main';
+    var lbl = doc.createElement('span');
+    lbl.className = 'agy-tel-picker-opt-txt';
+    lbl.textContent = it.label || it.id;
+    main.appendChild(lbl);
+    if (it.badge) {
+      var b = doc.createElement('span');
+      b.className = 'agy-tel-badge is-pool';
+      b.textContent = it.badge;
+      main.appendChild(b);
+    }
+    row.appendChild(main);
+    if (selected) {
+      var ck = doc.createElement('span');
+      ck.innerHTML = telCheckSvg();
+      row.appendChild(ck);
+    }
+    // Prevent focus loss against parent modal focus traps while keeping tap reliable
+    row.addEventListener('pointerdown', function (ev) { ev.stopPropagation(); }, false);
+    row.addEventListener('mousedown', function (ev) { ev.preventDefault(); ev.stopPropagation(); }, false);
+    row.addEventListener('click', function (ev) {
+      ev.stopPropagation();
+      closeAgyTelPicker();
+      if (typeof onSelect === 'function') onSelect(it.id);
+    });
+    list.appendChild(row);
+  });
+  sheet.appendChild(list);
+  backdrop.appendChild(sheet);
+
+  agyTelState.pickerOpen = true;
+  agyTelState.pickerBackdropEl = backdrop;
+  host.appendChild(backdrop);
+}
+
+function resolveTelModelLabel(snap, id) {
+  if (!id || id === 'all') return 'All Models';
+  var list = (snap && snap.filters && snap.filters.models) || [];
+  for (var i = 0; i < list.length; i++) {
+    if (String(list[i].id) === String(id)) return list[i].label || list[i].id;
+  }
+  return id;
+}
+
+function resolveTelAccountLabel(snap, id) {
+  if (!id || id === 'all') return 'All Accounts & Keys';
+  if (id === 'google') return 'Google Accounts';
+  if (id === 'byok') return 'Custom API Keys';
+  if (id === 'local') return 'Local Models';
+  var list = (snap && snap.filters && snap.filters.accounts) || [];
+  for (var i = 0; i < list.length; i++) {
+    if (String(list[i].id) === String(id)) return list[i].label || list[i].id;
+  }
+  return id;
+}
+
+function resolveTelStatusLabel(id) {
+  if (id === 'ok') return '200 OK';
+  if (id === 'rate_limit') return '429 Limit';
+  if (id === 'error') return 'Errors';
+  return 'Status: All';
+}
+
+function poolShortLabel(pool) {
+  if (pool === 'google') return 'Google';
+  if (pool === 'local') return 'Local';
+  if (pool === 'byok') return 'Key';
+  return '';
+}
+
+function createFilterBarController(doc, includeStatus, onChanged) {
   var bar = doc.createElement('div');
   bar.className = 'agy-tel-filters';
+  bindTelScrollGuard(bar);
 
   var seg = doc.createElement('div');
   seg.className = 'agy-tel-seg';
+  var rangeBtns = {};
   [
     { id: 'hour', label: 'Hour' },
     { id: 'day', label: 'Day' },
@@ -988,87 +1305,122 @@ function makeFilterBar(doc, snap, includeStatus, onChanged) {
   ].forEach(function (opt) {
     var b = doc.createElement('button');
     b.type = 'button';
-    b.className = 'agy-tel-seg-btn' + (agyTelState.range === opt.id ? ' is-active' : '');
+    b.className = 'agy-tel-seg-btn';
     b.textContent = opt.label;
-    b.addEventListener('click', function () {
+    b.addEventListener('click', function (ev) {
+      ev.stopPropagation();
+      if (agyTelState.range === opt.id) return;
       agyTelState.range = opt.id;
       agyTelState.selectedBarIdx = -1;
-      onChanged();
+      onChanged(true);
     });
+    rangeBtns[opt.id] = b;
     seg.appendChild(b);
   });
   bar.appendChild(seg);
 
-  var mSel = doc.createElement('select');
-  mSel.className = 'agy-tel-select';
-  var mAll = doc.createElement('option');
-  mAll.value = 'all';
-  mAll.textContent = 'All Models';
-  mSel.appendChild(mAll);
-  ((snap.filters && snap.filters.models) || []).forEach(function (m) {
-    var o = doc.createElement('option');
-    o.value = m.id;
-    o.textContent = m.label || m.id;
-    mSel.appendChild(o);
-  });
-  mSel.value = agyTelState.model;
-  mSel.addEventListener('change', function () {
-    agyTelState.model = mSel.value || 'all';
-    onChanged();
-  });
-  bar.appendChild(mSel);
+  var lastSnapRef = null;
 
-  var aSel = doc.createElement('select');
-  aSel.className = 'agy-tel-select';
-  var aAll = doc.createElement('option');
-  aAll.value = 'all';
-  aAll.textContent = 'All Accounts & Keys';
-  aSel.appendChild(aAll);
-  [
-    { id: 'google', label: 'Google Accounts' },
-    { id: 'byok', label: 'Custom API Keys' },
-    { id: 'local', label: 'Local Models' }
-  ].forEach(function (grp) {
-    var o = doc.createElement('option');
-    o.value = grp.id;
-    o.textContent = grp.label;
-    aSel.appendChild(o);
+  var mBtn = doc.createElement('button');
+  mBtn.type = 'button';
+  mBtn.className = 'agy-tel-filter-btn';
+  mBtn.innerHTML = '<span class="agy-tel-filter-btn-lbl">All Models</span>' + telChevSvg();
+  var mLbl = mBtn.firstChild;
+  mBtn.addEventListener('click', function (ev) {
+    ev.stopPropagation();
+    var snap = lastSnapRef || agyTelState.lastSnap || emptyAgyTelSnapshot();
+    var items = [{ id: 'all', label: 'All Models' }];
+    var models = (snap.filters && snap.filters.models) || [];
+    if (models.length) {
+      items.push({ section: 'Models' });
+      models.forEach(function (m) {
+        items.push({ id: m.id, label: m.label || m.id, badge: poolShortLabel(m.pool) });
+      });
+    }
+    openAgyTelPicker(doc, 'Select Model', items, agyTelState.model, function (val) {
+      agyTelState.model = val || 'all';
+      agyTelState.selectedBarIdx = -1;
+      onChanged(true);
+    });
   });
-  ((snap.filters && snap.filters.accounts) || []).forEach(function (a) {
-    var o = doc.createElement('option');
-    o.value = a.id;
-    o.textContent = a.label || a.id;
-    aSel.appendChild(o);
-  });
-  aSel.value = agyTelState.account;
-  aSel.addEventListener('change', function () {
-    agyTelState.account = aSel.value || 'all';
-    onChanged();
-  });
-  bar.appendChild(aSel);
+  bar.appendChild(mBtn);
 
+  var aBtn = doc.createElement('button');
+  aBtn.type = 'button';
+  aBtn.className = 'agy-tel-filter-btn';
+  aBtn.innerHTML = '<span class="agy-tel-filter-btn-lbl">All Accounts & Keys</span>' + telChevSvg();
+  var aLbl = aBtn.firstChild;
+  aBtn.addEventListener('click', function (ev) {
+    ev.stopPropagation();
+    var snap = lastSnapRef || agyTelState.lastSnap || emptyAgyTelSnapshot();
+    var items = [
+      { id: 'all', label: 'All Accounts & Keys' },
+      { section: 'Provider Pool' },
+      { id: 'google', label: 'Google Accounts' },
+      { id: 'byok', label: 'Custom API Keys' },
+      { id: 'local', label: 'Local Models' }
+    ];
+    var accts = (snap.filters && snap.filters.accounts) || [];
+    if (accts.length) {
+      items.push({ section: 'Specific Account / Key' });
+      accts.forEach(function (a) {
+        items.push({ id: a.id, label: a.label || a.id, badge: poolShortLabel(a.pool) });
+      });
+    }
+    openAgyTelPicker(doc, 'Account or API Key', items, agyTelState.account, function (val) {
+      agyTelState.account = val || 'all';
+      agyTelState.selectedBarIdx = -1;
+      onChanged(true);
+    });
+  });
+  bar.appendChild(aBtn);
+
+  var sBtn = null;
+  var sLbl = null;
   if (includeStatus) {
-    var sSel = doc.createElement('select');
-    sSel.className = 'agy-tel-select';
-    [
-      { id: 'all', label: 'Status: All' },
-      { id: 'ok', label: '200 OK' },
-      { id: 'rate_limit', label: '429 Limit' },
-      { id: 'error', label: 'Errors' }
-    ].forEach(function (st) {
-      var o = doc.createElement('option');
-      o.value = st.id;
-      o.textContent = st.label;
-      sSel.appendChild(o);
+    sBtn = doc.createElement('button');
+    sBtn.type = 'button';
+    sBtn.className = 'agy-tel-filter-btn';
+    sBtn.innerHTML = '<span class="agy-tel-filter-btn-lbl">Status: All</span>' + telChevSvg();
+    sLbl = sBtn.firstChild;
+    sBtn.addEventListener('click', function (ev) {
+      ev.stopPropagation();
+      var items = [
+        { id: 'all', label: 'Status: All' },
+        { id: 'ok', label: '200 OK' },
+        { id: 'rate_limit', label: '429 Limit' },
+        { id: 'error', label: 'Errors' }
+      ];
+      openAgyTelPicker(doc, 'Filter Status', items, agyTelState.status, function (val) {
+        agyTelState.status = val || 'all';
+        onChanged(true);
+      });
     });
-    sSel.value = agyTelState.status;
-    sSel.addEventListener('change', function () {
-      agyTelState.status = sSel.value || 'all';
-      onChanged();
-    });
-    bar.appendChild(sSel);
+    bar.appendChild(sBtn);
   }
-  return bar;
+
+  return {
+    el: bar,
+    update: function (snap, showStatus) {
+      lastSnapRef = snap;
+      ['hour', 'day', 'month'].forEach(function (id) {
+        rangeBtns[id].className = 'agy-tel-seg-btn' + (agyTelState.range === id ? ' is-active' : '');
+      });
+      var mText = resolveTelModelLabel(snap, agyTelState.model);
+      mLbl.textContent = mText;
+      mBtn.className = 'agy-tel-filter-btn' + (agyTelState.model !== 'all' ? ' is-active' : '');
+
+      var aText = resolveTelAccountLabel(snap, agyTelState.account);
+      aLbl.textContent = aText;
+      aBtn.className = 'agy-tel-filter-btn' + (agyTelState.account !== 'all' ? ' is-active' : '');
+
+      if (sBtn && sLbl) {
+        sBtn.style.display = showStatus ? '' : 'none';
+        sLbl.textContent = resolveTelStatusLabel(agyTelState.status);
+        sBtn.className = 'agy-tel-filter-btn' + (agyTelState.status !== 'all' ? ' is-active' : '');
+      }
+    }
+  };
 }
 
 function makeStatusBanner(doc, summary, live) {
@@ -1156,29 +1508,30 @@ function escapeTelHtml(s) {
   return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
-function renderAgyTelFooter(doc, rerenderFn) {
+function createFooterController(doc, onAction) {
   var footer = doc.createElement('div');
   footer.className = 'agy-tel-footer';
 
   var resetBtn = doc.createElement('button');
   resetBtn.type = 'button';
-  resetBtn.className = 'agy-tel-pill-btn' + (agyTelState.confirmReset ? ' is-danger' : '');
-  resetBtn.textContent = agyTelState.confirmReset ? 'Confirm Reset' : 'Reset';
-  resetBtn.addEventListener('click', function () {
+  resetBtn.className = 'agy-tel-pill-btn';
+  resetBtn.textContent = 'Reset';
+  resetBtn.addEventListener('click', function (ev) {
+    ev.stopPropagation();
     if (!agyTelState.confirmReset) {
       agyTelState.confirmReset = true;
-      rerenderFn();
+      onAction(false);
       setTimeout(function () {
         if (agyTelState.confirmReset) {
           agyTelState.confirmReset = false;
-          rerenderFn();
+          onAction(false);
         }
       }, 4000);
       return;
     }
     agyTelState.confirmReset = false;
     resetAgyTelHistory();
-    rerenderFn();
+    onAction(true);
   });
 
   var exports = doc.createElement('div');
@@ -1187,22 +1540,35 @@ function renderAgyTelFooter(doc, rerenderFn) {
   csvBtn.type = 'button';
   csvBtn.className = 'agy-tel-pill-btn is-primary';
   csvBtn.textContent = 'Export CSV';
-  csvBtn.addEventListener('click', function () { exportAgyTel('csv'); });
+  csvBtn.addEventListener('click', function (ev) { ev.stopPropagation(); exportAgyTel('csv'); });
 
   var jsonBtn = doc.createElement('button');
   jsonBtn.type = 'button';
   jsonBtn.className = 'agy-tel-pill-btn';
   jsonBtn.textContent = 'JSON';
-  jsonBtn.addEventListener('click', function () { exportAgyTel('json'); });
+  jsonBtn.addEventListener('click', function (ev) { ev.stopPropagation(); exportAgyTel('json'); });
 
   exports.appendChild(jsonBtn);
   exports.appendChild(csvBtn);
   footer.appendChild(resetBtn);
   footer.appendChild(exports);
-  return footer;
+
+  return {
+    el: footer,
+    update: function () {
+      resetBtn.className = 'agy-tel-pill-btn' + (agyTelState.confirmReset ? ' is-danger' : '');
+      resetBtn.textContent = agyTelState.confirmReset ? 'Confirm Reset' : 'Reset';
+    }
+  };
 }
 
-function renderAgyTelLivePulseInto(doc, container, onBack) {
+function updateAgyTelLivePill(btn) {
+  if (!btn) return;
+  btn.className = 'agy-tel-live-pill' + (agyTelState.livePaused ? ' is-paused' : '');
+  btn.innerHTML = '<span class="agy-tel-live-dot"></span>' + (agyTelState.livePaused ? 'PAUSED' : 'LIVE');
+}
+
+function renderAgyTelLivePulseInto(doc, container, onBack, isPoll) {
   ensureAgyTelStyles(doc);
   agyTelState.sheetOpen = true;
   agyTelState.sheetContainer = container;
@@ -1210,71 +1576,115 @@ function renderAgyTelLivePulseInto(doc, container, onBack) {
   agyTelState.onSheetBack = onBack || null;
   ensureAgyTelPolling();
 
+  var refs = agyTelState.sheetRefs;
+  if (!refs || refs.container !== container || !container.contains(refs.root)) {
+    container.innerHTML = '';
+    var root = doc.createElement('div');
+    root.className = 'agy-tel-root';
+
+    var hdr = doc.createElement('div');
+    hdr.className = 'agy-tel-hdr';
+    var hl = doc.createElement('div');
+    hl.className = 'agy-tel-hdr-l';
+    var backBtn = doc.createElement('button');
+    backBtn.type = 'button';
+    backBtn.className = 'agy-hm-icon-btn';
+    backBtn.setAttribute('aria-label', 'Back');
+    backBtn.innerHTML = telBackSvg();
+    backBtn.addEventListener('click', function (ev) {
+      ev.stopPropagation();
+      closeAgyTelPicker();
+      closeAgyTelSheet();
+      if (typeof agyTelState.onSheetBack === 'function') agyTelState.onSheetBack();
+    });
+    var title = doc.createElement('span');
+    title.className = 'agy-tel-title';
+    title.textContent = 'AI Telemetry';
+    hl.appendChild(backBtn);
+    hl.appendChild(title);
+
+    var hr = doc.createElement('div');
+    hr.className = 'agy-tel-hdr-r';
+    var liveBtn = doc.createElement('button');
+    liveBtn.type = 'button';
+    liveBtn.className = 'agy-tel-live-pill';
+    liveBtn.addEventListener('click', function (ev) {
+      ev.stopPropagation();
+      agyTelState.livePaused = !agyTelState.livePaused;
+      updateAgyTelLivePill(liveBtn);
+      agyTelState.lastSheetSig = '';
+      if (!agyTelState.livePaused) updateAgyTelLivePulse(doc, false, false);
+    });
+    var expBtn = doc.createElement('button');
+    expBtn.type = 'button';
+    expBtn.className = 'agy-hm-icon-btn';
+    expBtn.setAttribute('aria-label', 'Expand Observatory');
+    expBtn.setAttribute('title', 'Expand Observatory');
+    expBtn.innerHTML = telExpandSvg();
+    expBtn.addEventListener('click', function (ev) {
+      ev.stopPropagation();
+      closeAgyTelPicker();
+      openAgyTelObservatory(doc, 'overview');
+    });
+    hr.appendChild(liveBtn);
+    hr.appendChild(expBtn);
+    hdr.appendChild(hl);
+    hdr.appendChild(hr);
+    root.appendChild(hdr);
+
+    var filterCtrl = createFilterBarController(doc, false, function (resetScroll) {
+      updateAgyTelLivePulse(doc, false, resetScroll);
+    });
+    root.appendChild(filterCtrl.el);
+
+    var scroll = doc.createElement('div');
+    scroll.className = 'agy-tel-scroll';
+    bindTelScrollGuard(scroll);
+    root.appendChild(scroll);
+
+    var footerCtrl = createFooterController(doc, function (force) {
+      updateAgyTelLivePulse(doc, false, force);
+    });
+    root.appendChild(footerCtrl.el);
+
+    container.appendChild(root);
+    refs = {
+      container: container,
+      root: root,
+      liveBtn: liveBtn,
+      filterCtrl: filterCtrl,
+      scroll: scroll,
+      footerCtrl: footerCtrl
+    };
+    agyTelState.sheetRefs = refs;
+    agyTelState.lastSheetSig = '';
+  }
+
+  updateAgyTelLivePulse(doc, !!isPoll, false);
+}
+
+function updateAgyTelLivePulse(doc, isPoll, resetScroll) {
+  var refs = agyTelState.sheetRefs;
+  if (!refs || !refs.root) return;
+  if (isPoll && isTelUserInteracting()) return;
+
   var snap = fetchAgyTelSnapshot();
+  var sig = buildTelSnapSig(snap, 'sheet');
+  updateAgyTelLivePill(refs.liveBtn);
+  refs.filterCtrl.update(snap, false);
+  refs.footerCtrl.update();
+
+  if (isPoll && sig === agyTelState.lastSheetSig) return;
+  agyTelState.lastSheetSig = sig;
+
   var sum = snap.summary || emptyAgyTelSnapshot().summary;
   var live = snap.live || { activeStreams: 0, liveTokPerSec: 0, status: 'ok' };
+  var scroll = refs.scroll;
+  var prevTop = resetScroll ? 0 : scroll.scrollTop;
 
-  container.innerHTML = '';
-  var root = doc.createElement('div');
-  root.className = 'agy-tel-root';
+  var frag = doc.createDocumentFragment();
+  frag.appendChild(makeStatusBanner(doc, sum, live));
 
-  // Header
-  var hdr = doc.createElement('div');
-  hdr.className = 'agy-tel-hdr';
-  var hl = doc.createElement('div');
-  hl.className = 'agy-tel-hdr-l';
-  var backBtn = doc.createElement('button');
-  backBtn.type = 'button';
-  backBtn.className = 'agy-hm-icon-btn';
-  backBtn.setAttribute('aria-label', 'Back');
-  backBtn.innerHTML = telBackSvg();
-  backBtn.addEventListener('click', function (ev) {
-    ev.stopPropagation();
-    closeAgyTelSheet();
-    if (typeof onBack === 'function') onBack();
-  });
-  var title = doc.createElement('span');
-  title.className = 'agy-tel-title';
-  title.textContent = 'AI Telemetry';
-  hl.appendChild(backBtn);
-  hl.appendChild(title);
-
-  var hr = doc.createElement('div');
-  hr.className = 'agy-tel-hdr-r';
-  var liveBtn = doc.createElement('button');
-  liveBtn.type = 'button';
-  liveBtn.className = 'agy-tel-live-pill' + (agyTelState.livePaused ? ' is-paused' : '');
-  liveBtn.innerHTML = '<span class="agy-tel-live-dot"></span>' + (agyTelState.livePaused ? 'PAUSED' : 'LIVE');
-  liveBtn.addEventListener('click', function () {
-    agyTelState.livePaused = !agyTelState.livePaused;
-    renderAgyTelLivePulseInto(doc, container, onBack);
-  });
-  var expBtn = doc.createElement('button');
-  expBtn.type = 'button';
-  expBtn.className = 'agy-hm-icon-btn';
-  expBtn.setAttribute('aria-label', 'Expand Observatory');
-  expBtn.setAttribute('title', 'Expand Observatory');
-  expBtn.innerHTML = telExpandSvg();
-  expBtn.addEventListener('click', function (ev) {
-    ev.stopPropagation();
-    openAgyTelObservatory(doc, 'overview');
-  });
-  hr.appendChild(liveBtn);
-  hr.appendChild(expBtn);
-  hdr.appendChild(hl);
-  hdr.appendChild(hr);
-  root.appendChild(hdr);
-
-  // Filter Bar
-  var rerender = function () { renderAgyTelLivePulseInto(doc, container, onBack); };
-  root.appendChild(makeFilterBar(doc, snap, false, rerender));
-
-  // Scrollable content
-  var scroll = doc.createElement('div');
-  scroll.className = 'agy-tel-scroll';
-  scroll.appendChild(makeStatusBanner(doc, sum, live));
-
-  // 2x2 KPI Cards
   var grid = doc.createElement('div');
   grid.className = 'agy-tel-kpi-grid';
 
@@ -1310,20 +1720,20 @@ function renderAgyTelLivePulseInto(doc, container, onBack) {
     '<span class="agy-tel-kpi-sub">TTFT ' + fmtTelLat(sum.ttftMs) + '</span>';
   grid.appendChild(kLat);
 
-  scroll.appendChild(grid);
-  scroll.appendChild(makeAreaChartCard(doc, 'Live Throughput (tok/s)', snap.series));
+  frag.appendChild(grid);
+  frag.appendChild(makeAreaChartCard(doc, 'Live Throughput (tok/s)', snap.series));
 
   if (!sum.requestCount && !(snap.recent || []).length) {
     var empty = doc.createElement('div');
     empty.className = 'agy-tel-empty';
     empty.innerHTML = '<strong>No AI traffic recorded yet</strong>Send a message with any Google, Custom API Key, or Local model to start tracking real-time speed, tokens, latency, and service status.';
-    scroll.appendChild(empty);
+    frag.appendChild(empty);
   } else {
     var rLbl = doc.createElement('div');
     rLbl.className = 'agy-tel-sec-lbl';
     rLbl.textContent = 'Recent Activity';
-    scroll.appendChild(rLbl);
-    (snap.recent || []).slice(0, 4).forEach(function (r) {
+    frag.appendChild(rLbl);
+    (snap.recent || []).slice(0, 6).forEach(function (r) {
       var row = doc.createElement('div');
       row.className = 'agy-tel-row';
       var bCls = 'agy-tel-badge' + (r.statusCategory === 'rate_limit' ? ' is-rl' : (r.statusCategory === 'error' ? ' is-err' : ''));
@@ -1333,18 +1743,21 @@ function renderAgyTelLivePulseInto(doc, container, onBack) {
         '<span class="agy-tel-kpi-sub">' + escapeTelHtml(r.accountLabel || r.pool) + ' · ' + fmtTelRelTime(r.tsMs) + '</span></div>' +
         '<div class="agy-tel-row-r"><strong>' + Number(r.tokPerSec || 0).toFixed(0) + ' tok/s · ' + fmtTelLat(r.totalLatencyMs) + '</strong>' +
         fmtTelNum(r.inputTokens) + ' in · ' + fmtTelNum(r.outputTokens) + ' out</div>';
-      scroll.appendChild(row);
+      frag.appendChild(row);
     });
   }
 
-  root.appendChild(scroll);
-  root.appendChild(renderAgyTelFooter(doc, rerender));
-  container.appendChild(root);
+  scroll.innerHTML = '';
+  scroll.appendChild(frag);
+  scroll.scrollTop = prevTop;
 }
 
 function closeAgyTelSheet() {
+  closeAgyTelPicker();
   agyTelState.sheetOpen = false;
   agyTelState.sheetContainer = null;
+  agyTelState.sheetRefs = null;
+  agyTelState.lastSheetSig = '';
   if (!agyTelState.modalOpen && agyTelState.pollTimer) {
     clearInterval(agyTelState.pollTimer);
     agyTelState.pollTimer = 0;
@@ -1353,6 +1766,7 @@ function closeAgyTelSheet() {
 
 function openAgyTelObservatory(doc, initialTab) {
   ensureAgyTelStyles(doc);
+  closeAgyTelPicker();
   if (initialTab) agyTelState.obsTab = initialTab;
   var existing = doc.getElementById(AGY_TEL_MODAL_ID);
   if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
@@ -1362,18 +1776,24 @@ function openAgyTelObservatory(doc, initialTab) {
   backdrop.className = 'agy-tel-modal-backdrop';
   backdrop.setAttribute('role', 'dialog');
   backdrop.setAttribute('aria-label', 'AI Observatory');
+  stopTelBubbleOutside(backdrop);
 
   agyTelState.modalEl = backdrop;
   agyTelState.modalOpen = true;
+  agyTelState.modalRefs = null;
+  agyTelState.lastModalSig = '';
   agyTelState.sheetDoc = doc;
   doc.body.appendChild(backdrop);
 
-  renderAgyTelObservatory(doc);
+  renderAgyTelObservatory(doc, false, true);
   ensureAgyTelPolling();
 }
 
 function closeAgyTelObservatory() {
+  closeAgyTelPicker();
   agyTelState.modalOpen = false;
+  agyTelState.modalRefs = null;
+  agyTelState.lastModalSig = '';
   if (agyTelState.modalEl && agyTelState.modalEl.parentNode) {
     agyTelState.modalEl.parentNode.removeChild(agyTelState.modalEl);
   }
@@ -1384,89 +1804,143 @@ function closeAgyTelObservatory() {
   }
 }
 
-function renderAgyTelObservatory(doc) {
+function renderAgyTelObservatory(doc, isPoll, resetScroll) {
   var el = agyTelState.modalEl;
   if (!el) return;
+
+  var refs = agyTelState.modalRefs;
+  if (!refs || refs.el !== el) {
+    el.innerHTML = '';
+
+    var hdr = doc.createElement('div');
+    hdr.className = 'agy-tel-hdr';
+    var hl = doc.createElement('div');
+    hl.className = 'agy-tel-hdr-l';
+    var backBtn = doc.createElement('button');
+    backBtn.type = 'button';
+    backBtn.className = 'agy-hm-icon-btn';
+    backBtn.setAttribute('aria-label', 'Close Observatory');
+    backBtn.innerHTML = telBackSvg();
+    backBtn.addEventListener('click', function (ev) { ev.stopPropagation(); closeAgyTelObservatory(); });
+    var title = doc.createElement('span');
+    title.className = 'agy-tel-title';
+    title.textContent = 'Observatory';
+    hl.appendChild(backBtn);
+    hl.appendChild(title);
+
+    var hr = doc.createElement('div');
+    hr.className = 'agy-tel-hdr-r';
+    var liveBtn = doc.createElement('button');
+    liveBtn.type = 'button';
+    liveBtn.className = 'agy-tel-live-pill';
+    liveBtn.addEventListener('click', function (ev) {
+      ev.stopPropagation();
+      agyTelState.livePaused = !agyTelState.livePaused;
+      updateAgyTelLivePill(liveBtn);
+      agyTelState.lastModalSig = '';
+      if (!agyTelState.livePaused) renderAgyTelObservatory(doc, false, false);
+    });
+    var refBtn = doc.createElement('button');
+    refBtn.type = 'button';
+    refBtn.className = 'agy-hm-icon-btn';
+    refBtn.setAttribute('aria-label', 'Refresh');
+    refBtn.innerHTML = telRefreshSvg();
+    refBtn.addEventListener('click', function (ev) {
+      ev.stopPropagation();
+      agyTelState.lastModalSig = '';
+      renderAgyTelObservatory(doc, false, false);
+    });
+    var closeBtn = doc.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'agy-hm-icon-btn';
+    closeBtn.setAttribute('aria-label', 'Close');
+    closeBtn.innerHTML = telCloseSvg();
+    closeBtn.addEventListener('click', function (ev) { ev.stopPropagation(); closeAgyTelObservatory(); });
+    hr.appendChild(liveBtn);
+    hr.appendChild(refBtn);
+    hr.appendChild(closeBtn);
+    hdr.appendChild(hl);
+    hdr.appendChild(hr);
+    el.appendChild(hdr);
+
+    var tabs = doc.createElement('div');
+    tabs.className = 'agy-tel-tabs';
+    var tabBtns = {};
+    [
+      { id: 'overview', label: 'Overview' },
+      { id: 'tokens', label: 'Tokens' },
+      { id: 'traffic', label: 'Traffic' },
+      { id: 'compare', label: 'Compare' },
+      { id: 'status', label: 'Status' }
+    ].forEach(function (tb) {
+      var b = doc.createElement('button');
+      b.type = 'button';
+      b.className = 'agy-tel-tab';
+      b.textContent = tb.label;
+      b.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        if (agyTelState.obsTab === tb.id) return;
+        agyTelState.obsTab = tb.id;
+        agyTelState.lastModalSig = '';
+        renderAgyTelObservatory(doc, false, true);
+      });
+      tabBtns[tb.id] = b;
+      tabs.appendChild(b);
+    });
+    el.appendChild(tabs);
+
+    var filterCtrl = createFilterBarController(doc, true, function (shouldReset) {
+      agyTelState.lastModalSig = '';
+      renderAgyTelObservatory(doc, false, shouldReset);
+    });
+    el.appendChild(filterCtrl.el);
+
+    var scroll = doc.createElement('div');
+    scroll.className = 'agy-tel-scroll';
+    bindTelScrollGuard(scroll);
+    el.appendChild(scroll);
+
+    var footerCtrl = createFooterController(doc, function (force) {
+      agyTelState.lastModalSig = '';
+      renderAgyTelObservatory(doc, false, force);
+    });
+    el.appendChild(footerCtrl.el);
+
+    refs = {
+      el: el,
+      liveBtn: liveBtn,
+      tabBtns: tabBtns,
+      filterCtrl: filterCtrl,
+      scroll: scroll,
+      footerCtrl: footerCtrl
+    };
+    agyTelState.modalRefs = refs;
+  }
+
+  if (isPoll && isTelUserInteracting()) return;
+
   var snap = fetchAgyTelSnapshot();
+  var sig = buildTelSnapSig(snap, 'modal');
+  updateAgyTelLivePill(refs.liveBtn);
+  Object.keys(refs.tabBtns).forEach(function (id) {
+    refs.tabBtns[id].className = 'agy-tel-tab' + (agyTelState.obsTab === id ? ' is-active' : '');
+  });
+  refs.filterCtrl.update(snap, agyTelState.obsTab === 'traffic');
+  refs.footerCtrl.update();
+
+  if (isPoll && sig === agyTelState.lastModalSig) return;
+  agyTelState.lastModalSig = sig;
+
   var sum = snap.summary || emptyAgyTelSnapshot().summary;
   var live = snap.live || { activeStreams: 0, liveTokPerSec: 0, status: 'ok' };
-  var rerender = function () { renderAgyTelObservatory(doc); };
+  var rerender = function () {
+    agyTelState.lastModalSig = '';
+    renderAgyTelObservatory(doc, false, false);
+  };
 
-  el.innerHTML = '';
-  // Header
-  var hdr = doc.createElement('div');
-  hdr.className = 'agy-tel-hdr';
-  var hl = doc.createElement('div');
-  hl.className = 'agy-tel-hdr-l';
-  var backBtn = doc.createElement('button');
-  backBtn.type = 'button';
-  backBtn.className = 'agy-hm-icon-btn';
-  backBtn.setAttribute('aria-label', 'Close Observatory');
-  backBtn.innerHTML = telBackSvg();
-  backBtn.addEventListener('click', closeAgyTelObservatory);
-  var title = doc.createElement('span');
-  title.className = 'agy-tel-title';
-  title.textContent = 'Observatory';
-  hl.appendChild(backBtn);
-  hl.appendChild(title);
-
-  var hr = doc.createElement('div');
-  hr.className = 'agy-tel-hdr-r';
-  var liveBtn = doc.createElement('button');
-  liveBtn.type = 'button';
-  liveBtn.className = 'agy-tel-live-pill' + (agyTelState.livePaused ? ' is-paused' : '');
-  liveBtn.innerHTML = '<span class="agy-tel-live-dot"></span>' + (agyTelState.livePaused ? 'PAUSED' : 'LIVE');
-  liveBtn.addEventListener('click', function () {
-    agyTelState.livePaused = !agyTelState.livePaused;
-    rerender();
-  });
-  var refBtn = doc.createElement('button');
-  refBtn.type = 'button';
-  refBtn.className = 'agy-hm-icon-btn';
-  refBtn.setAttribute('aria-label', 'Refresh');
-  refBtn.innerHTML = telRefreshSvg();
-  refBtn.addEventListener('click', rerender);
-  var closeBtn = doc.createElement('button');
-  closeBtn.type = 'button';
-  closeBtn.className = 'agy-hm-icon-btn';
-  closeBtn.setAttribute('aria-label', 'Close');
-  closeBtn.innerHTML = telCloseSvg();
-  closeBtn.addEventListener('click', closeAgyTelObservatory);
-  hr.appendChild(liveBtn);
-  hr.appendChild(refBtn);
-  hr.appendChild(closeBtn);
-  hdr.appendChild(hl);
-  hdr.appendChild(hr);
-  el.appendChild(hdr);
-
-  // Segmented underline tabs
-  var tabs = doc.createElement('div');
-  tabs.className = 'agy-tel-tabs';
-  [
-    { id: 'overview', label: 'Overview' },
-    { id: 'tokens', label: 'Tokens' },
-    { id: 'traffic', label: 'Traffic' },
-    { id: 'compare', label: 'Compare' },
-    { id: 'status', label: 'Status' }
-  ].forEach(function (tb) {
-    var b = doc.createElement('button');
-    b.type = 'button';
-    b.className = 'agy-tel-tab' + (agyTelState.obsTab === tb.id ? ' is-active' : '');
-    b.textContent = tb.label;
-    b.addEventListener('click', function () {
-      agyTelState.obsTab = tb.id;
-      rerender();
-    });
-    tabs.appendChild(b);
-  });
-  el.appendChild(tabs);
-
-  // Sticky Filters
-  el.appendChild(makeFilterBar(doc, snap, agyTelState.obsTab === 'traffic', rerender));
-
-  // Tab Body
-  var scroll = doc.createElement('div');
-  scroll.className = 'agy-tel-scroll';
+  var scroll = refs.scroll;
+  var prevTop = resetScroll ? 0 : scroll.scrollTop;
+  var frag = doc.createDocumentFragment();
 
   if (agyTelState.obsTab === 'overview') {
     var k3 = doc.createElement('div');
@@ -1475,11 +1949,10 @@ function renderAgyTelObservatory(doc) {
       '<div class="agy-tel-kpi"><div class="agy-tel-kpi-val">' + Number(sum.tokPerSec || 0).toFixed(1) + '</div><span class="agy-tel-kpi-lbl">tok/s</span></div>' +
       '<div class="agy-tel-kpi"><div class="agy-tel-kpi-val">' + fmtTelNum(sum.totalTokens) + '</div><span class="agy-tel-kpi-lbl">Total tok</span></div>' +
       '<div class="agy-tel-kpi"><div class="agy-tel-kpi-val">' + Number(sum.successRate || 100).toFixed(1) + '%</div><span class="agy-tel-kpi-lbl">Success</span></div>';
-    scroll.appendChild(k3);
-    scroll.appendChild(makeStatusBanner(doc, sum, live));
-    scroll.appendChild(makeStackedBarChartCard(doc, 'Token Breakdown', snap.series, rerender));
+    frag.appendChild(k3);
+    frag.appendChild(makeStatusBanner(doc, sum, live));
+    frag.appendChild(makeStackedBarChartCard(doc, 'Token Breakdown', snap.series, rerender));
 
-    // Latency Percentiles Card
     var latCard = doc.createElement('div');
     latCard.className = 'agy-tel-card';
     latCard.innerHTML = '<span class="agy-tel-card-title">Latency Percentiles</span>';
@@ -1498,7 +1971,7 @@ function renderAgyTelObservatory(doc) {
         '<span style="text-align:right;font-weight:600">' + fmtTelLat(item.val) + '</span>';
       latCard.appendChild(pr);
     });
-    scroll.appendChild(latCard);
+    frag.appendChild(latCard);
   } else if (agyTelState.obsTab === 'tokens') {
     var kg = doc.createElement('div');
     kg.className = 'agy-tel-kpi-grid';
@@ -1507,24 +1980,23 @@ function renderAgyTelObservatory(doc) {
       '<div class="agy-tel-kpi"><span class="agy-tel-kpi-lbl">Output Tokens</span><div class="agy-tel-kpi-val" style="color:#0D9488">' + fmtTelNum(sum.outputTokens) + '</div></div>' +
       '<div class="agy-tel-kpi"><span class="agy-tel-kpi-lbl">Cache Tokens</span><div class="agy-tel-kpi-val" style="color:#7C3AED">' + fmtTelNum(sum.cachedTokens) + '</div></div>' +
       '<div class="agy-tel-kpi"><span class="agy-tel-kpi-lbl">Cache Hit Rate</span><div class="agy-tel-kpi-val">' + Number(sum.cacheHitRate || 0).toFixed(1) + '%</div></div>';
-    scroll.appendChild(kg);
-    scroll.appendChild(makeStackedBarChartCard(doc, 'Input / Output / Cache History', snap.series, rerender));
+    frag.appendChild(kg);
+    frag.appendChild(makeStackedBarChartCard(doc, 'Input / Output / Cache History', snap.series, rerender));
   } else if (agyTelState.obsTab === 'traffic') {
-    // Concept 3: Live HUD strip + expandable waterfall cards
     var hud = doc.createElement('div');
     hud.className = 'agy-tel-kpi-grid-3';
     hud.innerHTML =
       '<div class="agy-tel-kpi"><div class="agy-tel-kpi-val">' + Number(sum.tokPerSec || 0).toFixed(0) + '</div><span class="agy-tel-kpi-lbl">tok/s</span></div>' +
       '<div class="agy-tel-kpi"><div class="agy-tel-kpi-val">' + fmtTelNum(sum.requestCount) + '</div><span class="agy-tel-kpi-lbl">Requests</span></div>' +
       '<div class="agy-tel-kpi"><div class="agy-tel-kpi-val">' + fmtTelLat(sum.avgLatencyMs) + '</div><span class="agy-tel-kpi-lbl">Avg lat</span></div>';
-    scroll.appendChild(hud);
+    frag.appendChild(hud);
 
     var reqs = snap.recent || [];
     if (!reqs.length) {
       var empT = doc.createElement('div');
       empT.className = 'agy-tel-empty';
       empT.innerHTML = '<strong>No matching requests</strong>Adjust filters or send a prompt to inspect real-time traffic and waterfall timing.';
-      scroll.appendChild(empT);
+      frag.appendChild(empT);
     } else {
       reqs.forEach(function (r) {
         var expanded = agyTelState.expandedReqId === r.id;
@@ -1589,11 +2061,10 @@ function renderAgyTelObservatory(doc) {
           agyTelState.expandedReqId = expanded ? '' : r.id;
           rerender();
         });
-        scroll.appendChild(card);
+        frag.appendChild(card);
       });
     }
   } else if (agyTelState.obsTab === 'compare') {
-    // Concept 4: Multi-line comparison + 30-Day Activity Heatmap + Matrix Cards
     var modeRow = doc.createElement('div');
     modeRow.className = 'agy-tel-seg';
     [
@@ -1610,10 +2081,9 @@ function renderAgyTelObservatory(doc) {
       });
       modeRow.appendChild(b);
     });
-    scroll.appendChild(modeRow);
-    scroll.appendChild(makeMultiLineChartCard(doc, 'Speed Comparison (tok/s)', snap.models, snap.series));
+    frag.appendChild(modeRow);
+    frag.appendChild(makeMultiLineChartCard(doc, 'Speed Comparison (tok/s)', snap.models, snap.series));
 
-    // 30-Day Activity Heatmap
     var hmCard = doc.createElement('div');
     hmCard.className = 'agy-tel-card';
     hmCard.innerHTML = '<div class="agy-tel-card-hdr"><span class="agy-tel-card-title">Activity Heatmap (30 Days)</span><span class="agy-tel-kpi-sub">Less → More</span></div>';
@@ -1626,7 +2096,7 @@ function renderAgyTelObservatory(doc) {
       hmGrid.appendChild(c);
     });
     hmCard.appendChild(hmGrid);
-    scroll.appendChild(hmCard);
+    frag.appendChild(hmCard);
 
     var list = agyTelState.compareMode === 'accounts' ? (snap.accounts || []) : (snap.models || []);
     list.forEach(function (item) {
@@ -1640,16 +2110,16 @@ function renderAgyTelObservatory(doc) {
         '<div class="agy-tel-card-hdr"><span class="agy-tel-kpi-sub">' + fmtTelNum(item.requestCount) + ' req · Cache ' + Number(item.cacheHitRate || 0).toFixed(0) + '% · ' + fmtTelLat(item.avgLatencyMs) + '</span>' +
         '<strong>' + fmtTelNum(item.totalTokens) + ' tok</strong></div>';
       c.appendChild(makeStackedBar(doc, item.inputTokens, item.outputTokens, item.cachedTokens));
-      scroll.appendChild(c);
+      frag.appendChild(c);
     });
   } else if (agyTelState.obsTab === 'status') {
-    scroll.appendChild(makeStatusBanner(doc, sum, live));
+    frag.appendChild(makeStatusBanner(doc, sum, live));
     var accts = snap.accounts || [];
     if (!accts.length) {
       var empS = doc.createElement('div');
       empS.className = 'agy-tel-empty';
       empS.innerHTML = '<strong>No providers tracked yet</strong>Health status per Google Account, Custom API Key, and Local model will appear automatically after your first request.';
-      scroll.appendChild(empS);
+      frag.appendChild(empS);
     } else {
       accts.forEach(function (a) {
         var row = doc.createElement('div');
@@ -1661,26 +2131,27 @@ function renderAgyTelObservatory(doc) {
           ' <span class="' + bCls + '">' + lbl + '</span></div>' +
           '<span class="agy-tel-kpi-sub">' + fmtTelNum(a.requestCount) + ' req · ' + (a.rateLimitCount || 0) + ' rl · ' + (a.errorCount || 0) + ' err' + (a.lastError ? (' · ' + escapeTelHtml(a.lastError.slice(0, 60))) : '') + '</span></div>' +
           '<div class="agy-tel-row-r"><strong>' + fmtTelLat(a.avgLatencyMs) + '</strong>' + Number(a.tokPerSec || 0).toFixed(0) + ' tok/s</div>';
-        scroll.appendChild(row);
+        frag.appendChild(row);
       });
     }
   }
 
-  el.appendChild(scroll);
-  el.appendChild(renderAgyTelFooter(doc, rerender));
+  scroll.innerHTML = '';
+  scroll.appendChild(frag);
+  scroll.scrollTop = prevTop;
 }
 
 function ensureAgyTelPolling() {
   if (agyTelState.pollTimer) return;
   agyTelState.pollTimer = setInterval(function () {
     try {
-      if (agyTelState.livePaused) return;
+      if (agyTelState.livePaused || agyTelState.pickerOpen) return;
       var doc = agyTelState.sheetDoc || (typeof document !== 'undefined' ? document : null);
       if (!doc || doc.visibilityState === 'hidden') return;
       if (agyTelState.modalOpen && agyTelState.modalEl) {
-        renderAgyTelObservatory(doc);
+        renderAgyTelObservatory(doc, true, false);
       } else if (agyTelState.sheetOpen && agyTelState.sheetContainer && doc.body.contains(agyTelState.sheetContainer)) {
-        renderAgyTelLivePulseInto(doc, agyTelState.sheetContainer, agyTelState.onSheetBack);
+        updateAgyTelLivePulse(doc, true, false);
       } else {
         closeAgyTelSheet();
       }

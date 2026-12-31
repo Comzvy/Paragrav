@@ -23,6 +23,7 @@ const (
 	telemetryRetentionDays   = 30
 	telemetryFileName        = "ai_telemetry_v1.json"
 	telemetrySchemaVersion   = 1
+	telemetryMinStreamMsTPS  = 150
 )
 
 // TelemetryRecord captures one completed (or failed) AI inference request.
@@ -47,6 +48,7 @@ type TelemetryRecord struct {
 	StreamMs       int64   `json:"streamMs"`
 	TotalLatencyMs int64   `json:"totalLatencyMs"`
 	TokPerSec      float64 `json:"tokPerSec"`
+	TPSDurMs       int64   `json:"tpsDurMs,omitempty"`
 	RetryCount     int     `json:"retryCount,omitempty"`
 	ErrorSnippet   string  `json:"errorSnippet,omitempty"`
 }
@@ -74,6 +76,8 @@ type telemetryBucket struct {
 	TTFTCount    int64   `json:"tc"`
 	TokPerSecSum float64 `json:"tps"`
 	TokPerSecCnt int64   `json:"tpsc"`
+	TPSOutputTok int64   `json:"tpso,omitempty"`
+	TPSDurMs     int64   `json:"tpsd,omitempty"`
 	LastStatus   int     `json:"ls"`
 	LastError    string  `json:"le,omitempty"`
 	LastSeenMs   int64   `json:"lm"`
@@ -320,14 +324,21 @@ func (s *TelemetryStore) Record(rec TelemetryRecord) {
 	if rec.StreamMs <= 0 && rec.TotalLatencyMs > rec.TTFTMs {
 		rec.StreamMs = rec.TotalLatencyMs - rec.TTFTMs
 	}
-	if rec.TokPerSec <= 0 && rec.OutputTokens > 0 {
-		denomMs := rec.StreamMs
-		if denomMs <= 0 {
-			denomMs = rec.TotalLatencyMs
+	if rec.TPSDurMs <= 0 && rec.OutputTokens > 0 {
+		switch {
+		case rec.StreamMs >= telemetryMinStreamMsTPS:
+			rec.TPSDurMs = rec.StreamMs
+		case rec.TotalLatencyMs > 0:
+			rec.TPSDurMs = rec.TotalLatencyMs
+		case rec.TokPerSec > 0:
+			rec.TPSDurMs = int64(math.Round(float64(rec.OutputTokens) * 1000.0 / rec.TokPerSec))
+			if rec.TPSDurMs < 1 {
+				rec.TPSDurMs = 1
+			}
 		}
-		if denomMs > 0 {
-			rec.TokPerSec = round1(float64(rec.OutputTokens) / (float64(denomMs) / 1000.0))
-		}
+	}
+	if rec.TokPerSec <= 0 && rec.OutputTokens > 0 && rec.TPSDurMs > 0 {
+		rec.TokPerSec = round1(float64(rec.OutputTokens) / (float64(rec.TPSDurMs) / 1000.0))
 	}
 	if rec.StatusCategory == "" {
 		rec.StatusCategory = classifyTelemetryStatus(rec.Status, rec.TotalLatencyMs)
@@ -425,6 +436,10 @@ func (s *TelemetryStore) mergeIntoBucket(m map[string]telemetryBucket, bucketKey
 	if rec.TokPerSec > 0 {
 		b.TokPerSecSum += rec.TokPerSec
 		b.TokPerSecCnt++
+	}
+	if rec.OutputTokens > 0 && rec.TPSDurMs > 0 {
+		b.TPSOutputTok += rec.OutputTokens
+		b.TPSDurMs += rec.TPSDurMs
 	}
 	b.LastStatus = rec.Status
 	if rec.ErrorSnippet != "" {
@@ -667,6 +682,8 @@ func (s *TelemetryStore) Query(q TelemetryQuery) TelemetrySnapshot {
 	type tpsAgg struct {
 		sum float64
 		cnt int64
+		out int64
+		dur int64
 	}
 	type latAgg struct {
 		sum int64
@@ -682,14 +699,14 @@ func (s *TelemetryStore) Query(q TelemetryQuery) TelemetrySnapshot {
 	acctTPSAgg := make(map[string]*tpsAgg)
 	acctLatAgg := make(map[string]*latAgg)
 
-	var sumIn, sumOut, sumCache, sumTotal, sumReq, sumOK, sumErr, sumRL, latSum, ttftSum, ttftCnt, tpsCnt int64
+	var sumIn, sumOut, sumCache, sumTotal, sumReq, sumOK, sumErr, sumRL, latSum, ttftSum, ttftCnt, tpsCnt, tpsOutSum, tpsDurSum int64
 	var tpsSum float64
 	latSamples := make([]int64, 0, 64)
 
 	addToAggs := func(
 		slotKey, modelID, modelLabel, provider, accountID, accountLabel, pool string,
 		inTok, outTok, cacheTok, totTok, reqCnt, okCnt, errCnt, rlCnt, latMs, ttftMs, ttftC int64,
-		tpsS float64, tpsC int64, lastErr string, lastSeen int64,
+		tpsS float64, tpsC, tpsO, tpsD int64, lastErr string, lastSeen int64,
 	) {
 		sumIn += inTok
 		sumOut += outTok
@@ -704,6 +721,10 @@ func (s *TelemetryStore) Query(q TelemetryQuery) TelemetrySnapshot {
 		ttftCnt += ttftC
 		tpsSum += tpsS
 		tpsCnt += tpsC
+		if tpsO > 0 && tpsD > 0 {
+			tpsOutSum += tpsO
+			tpsDurSum += tpsD
+		}
 
 		if sp, ok := seriesMap[slotKey]; ok {
 			sp.InputTokens += inTok
@@ -719,7 +740,7 @@ func (s *TelemetryStore) Query(q TelemetryQuery) TelemetrySnapshot {
 			}
 			la.sum += latMs
 			la.cnt += reqCnt
-			if tpsC > 0 {
+			if tpsC > 0 || (tpsO > 0 && tpsD > 0) {
 				ta := seriesTPS[slotKey]
 				if ta == nil {
 					ta = &tpsAgg{}
@@ -727,6 +748,10 @@ func (s *TelemetryStore) Query(q TelemetryQuery) TelemetrySnapshot {
 				}
 				ta.sum += tpsS
 				ta.cnt += tpsC
+				if tpsO > 0 && tpsD > 0 {
+					ta.out += tpsO
+					ta.dur += tpsD
+				}
 			}
 		}
 
@@ -748,7 +773,7 @@ func (s *TelemetryStore) Query(q TelemetryQuery) TelemetrySnapshot {
 		mb.TotalTokens += totTok
 		modelLatAgg[modelID].sum += latMs
 		modelLatAgg[modelID].cnt += reqCnt
-		if tpsC > 0 {
+		if tpsC > 0 || (tpsO > 0 && tpsD > 0) {
 			modelTPSAgg[modelID].sum += tpsS
 			modelTPSAgg[modelID].cnt += tpsC
 			mt := modelSeriesTPS[modelID][slotKey]
@@ -758,6 +783,12 @@ func (s *TelemetryStore) Query(q TelemetryQuery) TelemetrySnapshot {
 			}
 			mt.sum += tpsS
 			mt.cnt += tpsC
+			if tpsO > 0 && tpsD > 0 {
+				modelTPSAgg[modelID].out += tpsO
+				modelTPSAgg[modelID].dur += tpsD
+				mt.out += tpsO
+				mt.dur += tpsD
+			}
 		}
 
 		ab := acctAggMap[accountID]
@@ -781,6 +812,10 @@ func (s *TelemetryStore) Query(q TelemetryQuery) TelemetrySnapshot {
 		if tpsC > 0 {
 			acctTPSAgg[accountID].sum += tpsS
 			acctTPSAgg[accountID].cnt += tpsC
+		}
+		if tpsO > 0 && tpsD > 0 {
+			acctTPSAgg[accountID].out += tpsO
+			acctTPSAgg[accountID].dur += tpsD
 		}
 		if lastErr != "" && lastSeen >= ab.LastSeenMs {
 			ab.LastError = lastErr
@@ -816,9 +851,24 @@ func (s *TelemetryStore) Query(q TelemetryQuery) TelemetrySnapshot {
 			if r.TokPerSec > 0 {
 				tpsC = 1
 			}
+			effDur := r.TPSDurMs
+			if effDur <= 0 {
+				if r.StreamMs >= telemetryMinStreamMsTPS {
+					effDur = r.StreamMs
+				} else {
+					effDur = r.TotalLatencyMs
+				}
+			}
+			effOut := int64(0)
+			if r.OutputTokens > 0 && effDur > 0 {
+				effOut = r.OutputTokens
+			}
+			if effOut == 0 {
+				effDur = 0
+			}
 			addToAggs(slotKey, r.ModelID, r.ModelLabel, r.Provider, r.AccountID, r.AccountLabel, r.Pool,
 				r.InputTokens, r.OutputTokens, r.CachedTokens, r.TotalTokens, 1, okC, errC, rlC,
-				r.TotalLatencyMs, r.TTFTMs, ttftC, r.TokPerSec, tpsC, r.ErrorSnippet, r.TsMs)
+				r.TotalLatencyMs, r.TTFTMs, ttftC, r.TokPerSec, tpsC, effOut, effDur, r.ErrorSnippet, r.TsMs)
 			latSamples = append(latSamples, r.TotalLatencyMs)
 		}
 	} else {
@@ -844,7 +894,7 @@ func (s *TelemetryStore) Query(q TelemetryQuery) TelemetrySnapshot {
 			}
 			addToAggs(b.BucketKey, b.ModelID, b.ModelLabel, b.Provider, b.AccountID, b.AccountLabel, b.Pool,
 				b.InputTokens, b.OutputTokens, b.CachedTokens, b.TotalTokens, b.RequestCount, b.OKCount, b.ErrorCount, b.RateLimitCnt,
-				b.LatencySumMs, b.TTFTSumMs, b.TTFTCount, b.TokPerSecSum, b.TokPerSecCnt, b.LastError, b.LastSeenMs)
+				b.LatencySumMs, b.TTFTSumMs, b.TTFTCount, b.TokPerSecSum, b.TokPerSecCnt, b.TPSOutputTok, b.TPSDurMs, b.LastError, b.LastSeenMs)
 		}
 		for _, r := range s.recent {
 			if r.TsMs >= rangeCutoffMs && matchModel(r.ModelID, r.ModelLabel) && matchAccount(r.AccountID, r.AccountLabel, r.Pool) && matchStatus(r.StatusCategory) {
@@ -857,11 +907,13 @@ func (s *TelemetryStore) Query(q TelemetryQuery) TelemetrySnapshot {
 	series := make([]TelemetrySeriesPoint, 0, len(seriesOrder))
 	for _, k := range seriesOrder {
 		sp := seriesMap[k]
+		var latSumSlot int64
 		if la := seriesLat[k]; la != nil && la.cnt > 0 {
 			sp.AvgLatencyMs = la.sum / la.cnt
+			latSumSlot = la.sum
 		}
-		if ta := seriesTPS[k]; ta != nil && ta.cnt > 0 {
-			sp.TokPerSec = round1(ta.sum / float64(ta.cnt))
+		if ta := seriesTPS[k]; ta != nil {
+			sp.TokPerSec = computeWeightedTPS(ta.out, ta.dur, sp.OutputTokens, latSumSlot, ta.sum, ta.cnt)
 		}
 		series = append(series, *sp)
 	}
@@ -869,11 +921,13 @@ func (s *TelemetryStore) Query(q TelemetryQuery) TelemetrySnapshot {
 	// Finalize models breakdown
 	models := make([]TelemetryModelBreakdown, 0, len(modelAggMap))
 	for mid, mb := range modelAggMap {
+		var mLatSum int64
 		if la := modelLatAgg[mid]; la != nil && la.cnt > 0 {
 			mb.AvgLatencyMs = la.sum / la.cnt
+			mLatSum = la.sum
 		}
-		if ta := modelTPSAgg[mid]; ta != nil && ta.cnt > 0 {
-			mb.TokPerSec = round1(ta.sum / float64(ta.cnt))
+		if ta := modelTPSAgg[mid]; ta != nil {
+			mb.TokPerSec = computeWeightedTPS(ta.out, ta.dur, mb.OutputTokens, mLatSum, ta.sum, ta.cnt)
 		}
 		if mb.InputTokens+mb.CachedTokens > 0 {
 			mb.CacheHitRate = round1(float64(mb.CachedTokens) * 100.0 / float64(mb.InputTokens+mb.CachedTokens))
@@ -881,8 +935,8 @@ func (s *TelemetryStore) Query(q TelemetryQuery) TelemetrySnapshot {
 		mb.Status = deriveEntityStatus(mb.RequestCount, mb.ErrorCount, 0, mb.AvgLatencyMs)
 		mb.SeriesTPS = make([]float64, 0, len(seriesOrder))
 		for _, sk := range seriesOrder {
-			if mt := modelSeriesTPS[mid][sk]; mt != nil && mt.cnt > 0 {
-				mb.SeriesTPS = append(mb.SeriesTPS, round1(mt.sum/float64(mt.cnt)))
+			if mt := modelSeriesTPS[mid][sk]; mt != nil {
+				mb.SeriesTPS = append(mb.SeriesTPS, computeWeightedTPS(mt.out, mt.dur, 0, 0, mt.sum, mt.cnt))
 			} else {
 				mb.SeriesTPS = append(mb.SeriesTPS, 0)
 			}
@@ -894,11 +948,13 @@ func (s *TelemetryStore) Query(q TelemetryQuery) TelemetrySnapshot {
 	// Finalize accounts breakdown
 	accounts := make([]TelemetryAccountBreakdown, 0, len(acctAggMap))
 	for aid, ab := range acctAggMap {
+		var aLatSum int64
 		if la := acctLatAgg[aid]; la != nil && la.cnt > 0 {
 			ab.AvgLatencyMs = la.sum / la.cnt
+			aLatSum = la.sum
 		}
-		if ta := acctTPSAgg[aid]; ta != nil && ta.cnt > 0 {
-			ab.TokPerSec = round1(ta.sum / float64(ta.cnt))
+		if ta := acctTPSAgg[aid]; ta != nil {
+			ab.TokPerSec = computeWeightedTPS(ta.out, ta.dur, ab.OutputTokens, aLatSum, ta.sum, ta.cnt)
 		}
 		if ab.InputTokens+ab.CachedTokens > 0 {
 			ab.CacheHitRate = round1(float64(ab.CachedTokens) * 100.0 / float64(ab.InputTokens+ab.CachedTokens))
@@ -984,9 +1040,7 @@ func (s *TelemetryStore) Query(q TelemetryQuery) TelemetrySnapshot {
 	if ttftCnt > 0 {
 		summary.TTFTMs = ttftSum / ttftCnt
 	}
-	if tpsCnt > 0 {
-		summary.TokPerSec = round1(tpsSum / float64(tpsCnt))
-	}
+	summary.TokPerSec = computeWeightedTPS(tpsOutSum, tpsDurSum, sumOut, latSum, tpsSum, tpsCnt)
 	if len(latSamples) > 0 {
 		sort.Slice(latSamples, func(i, j int) bool { return latSamples[i] < latSamples[j] })
 		summary.P50Ms = percentileInt64(latSamples, 0.50)
@@ -1069,6 +1123,19 @@ func percentileInt64(sorted []int64, p float64) int64 {
 	return sorted[idx]
 }
 
+func computeWeightedTPS(tpsOut, tpsDurMs, fallbackOut, fallbackLatMs int64, fallbackSum float64, fallbackCnt int64) float64 {
+	if tpsDurMs > 0 && tpsOut > 0 {
+		return round1(float64(tpsOut) / (float64(tpsDurMs) / 1000.0))
+	}
+	if fallbackOut > 0 && fallbackLatMs > 0 {
+		return round1(float64(fallbackOut) / (float64(fallbackLatMs) / 1000.0))
+	}
+	if fallbackCnt > 0 {
+		return round1(fallbackSum / float64(fallbackCnt))
+	}
+	return 0
+}
+
 func round1(v float64) float64 {
 	return math.Round(v*10) / 10
 }
@@ -1126,6 +1193,71 @@ func ParseUsageFromJSONPayload(raw []byte) UsageSnapshot {
 	return out
 }
 
+func sseLineHasTokenContent(line []byte) bool {
+	trimmed := bytes.TrimSpace(line)
+	if !bytes.HasPrefix(trimmed, []byte("data:")) {
+		return false
+	}
+	payload := bytes.TrimSpace(trimmed[5:])
+	if len(payload) == 0 || bytes.Equal(payload, []byte("[DONE]")) {
+		return false
+	}
+	var root map[string]any
+	if err := json.Unmarshal(payload, &root); err != nil {
+		return false
+	}
+	target := root
+	if resp, ok := root["response"].(map[string]any); ok && resp != nil {
+		target = resp
+	}
+	if cands, ok := target["candidates"].([]any); ok {
+		for _, item := range cands {
+			c, _ := item.(map[string]any)
+			if c == nil {
+				continue
+			}
+			if content, ok := c["content"].(map[string]any); ok {
+				if parts, ok := content["parts"].([]any); ok && len(parts) > 0 {
+					return true
+				}
+			}
+			if fr, ok := c["finishReason"].(string); ok && fr != "" {
+				return true
+			}
+		}
+	}
+	if choices, ok := root["choices"].([]any); ok {
+		for _, item := range choices {
+			ch, _ := item.(map[string]any)
+			if ch == nil {
+				continue
+			}
+			if delta, ok := ch["delta"].(map[string]any); ok {
+				if s, _ := delta["content"].(string); s != "" {
+					return true
+				}
+				if s, _ := delta["reasoning_content"].(string); s != "" {
+					return true
+				}
+				if tc, ok := delta["tool_calls"].([]any); ok && len(tc) > 0 {
+					return true
+				}
+			}
+		}
+	}
+	if um, ok := target["usageMetadata"].(map[string]any); ok && um != nil {
+		if outTok, _ := asInt(um["candidatesTokenCount"]); outTok > 0 {
+			return true
+		}
+	}
+	if um, ok := root["usageMetadata"].(map[string]any); ok && um != nil {
+		if outTok, _ := asInt(um["candidatesTokenCount"]); outTok > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // ExtractUsageFromSSELine parses a single SSE `data: {...}` line for usageMetadata.
 func ExtractUsageFromSSELine(line []byte) (UsageSnapshot, bool) {
 	trimmed := bytes.TrimSpace(line)
@@ -1169,7 +1301,7 @@ type telemetryCaptureWriter struct {
 	http.ResponseWriter
 	store      *TelemetryStore
 	start      time.Time
-	firstWrite time.Time
+	firstToken time.Time
 	status     int
 	wroteHead  bool
 	isStream   bool
@@ -1198,17 +1330,11 @@ func (tw *telemetryCaptureWriter) WriteHeader(code int) {
 	if !tw.wroteHead {
 		tw.status = code
 		tw.wroteHead = true
-		if tw.firstWrite.IsZero() && code >= 200 && code < 300 {
-			// TTFT will be stamped on the first non-empty payload chunk
-		}
 	}
 	tw.ResponseWriter.WriteHeader(code)
 }
 
 func (tw *telemetryCaptureWriter) Write(p []byte) (int, error) {
-	if len(p) > 0 && tw.firstWrite.IsZero() {
-		tw.firstWrite = time.Now()
-	}
 	if !tw.wroteHead {
 		tw.wroteHead = true
 	}
@@ -1248,12 +1374,15 @@ func (tw *telemetryCaptureWriter) observeBytes(p []byte) {
 			}
 			line := tw.lineBuf[:idx]
 			tw.lineBuf = tw.lineBuf[idx+1:]
+			if tw.firstToken.IsZero() && sseLineHasTokenContent(line) {
+				tw.firstToken = time.Now()
+			}
 			if u, ok := ExtractUsageFromSSELine(line); ok {
 				tw.mergeUsage(u)
-				if tw.store != nil && tw.usage.OutputTokens > 0 && !tw.firstWrite.IsZero() {
-					streamSec := time.Since(tw.firstWrite).Seconds()
-					if streamSec > 0.05 {
-						tw.store.UpdateLiveTPS(float64(tw.usage.OutputTokens) / streamSec)
+				if tw.store != nil && tw.usage.OutputTokens > 0 && !tw.firstToken.IsZero() {
+					elapsed := time.Since(tw.firstToken)
+					if elapsed >= telemetryMinStreamMsTPS*time.Millisecond {
+						tw.store.UpdateLiveTPS(float64(tw.usage.OutputTokens) / elapsed.Seconds())
 					}
 				}
 			}
@@ -1305,9 +1434,9 @@ func (tw *telemetryCaptureWriter) finalize(rec TelemetryRecord) {
 	now := time.Now()
 	totalMs := now.Sub(tw.start).Milliseconds()
 	var ttftMs, streamMs int64
-	if !tw.firstWrite.IsZero() {
-		ttftMs = tw.firstWrite.Sub(tw.start).Milliseconds()
-		streamMs = now.Sub(tw.firstWrite).Milliseconds()
+	if tw.isStream && !tw.firstToken.IsZero() {
+		ttftMs = tw.firstToken.Sub(tw.start).Milliseconds()
+		streamMs = now.Sub(tw.firstToken).Milliseconds()
 	} else {
 		ttftMs = totalMs
 	}

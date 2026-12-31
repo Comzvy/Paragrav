@@ -171,3 +171,78 @@ func TestTelemetryHTTPRoutesAndUsageParsing(t *testing.T) {
 		t.Fatalf("expected 0 requests after POST /telemetry/reset")
 	}
 }
+
+func TestTelemetryWeightedTPSAndShortStreamGuard(t *testing.T) {
+	store := NewTelemetryStore("")
+	now := time.Now().UTC().UnixMilli()
+
+	// Burst/buffered response: 10ms streamMs with 400 output tokens must fall back to totalLatencyMs (2000ms -> 200 tok/s)
+	store.Record(TelemetryRecord{
+		TsMs:           now - 30_000,
+		ModelID:        "gemini-burst",
+		AccountID:      "google:main",
+		Pool:           "google",
+		Status:         200,
+		InputTokens:    100,
+		OutputTokens:   400,
+		TTFTMs:         1990,
+		StreamMs:       10,
+		TotalLatencyMs: 2000,
+	})
+	// Slower, larger response: 1000 output tokens over 5000ms streamMs -> 200 tok/s
+	store.Record(TelemetryRecord{
+		TsMs:           now - 20_000,
+		ModelID:        "gemini-large",
+		AccountID:      "google:main",
+		Pool:           "google",
+		Status:         200,
+		InputTokens:    500,
+		OutputTokens:   1000,
+		TTFTMs:         500,
+		StreamMs:       5000,
+		TotalLatencyMs: 5500,
+	})
+	// Tiny outlier request: 100 output tokens over 1000ms streamMs -> 100 tok/s
+	store.Record(TelemetryRecord{
+		TsMs:           now - 10_000,
+		ModelID:        "gemini-small",
+		AccountID:      "google:main",
+		Pool:           "google",
+		Status:         200,
+		InputTokens:    50,
+		OutputTokens:   100,
+		TTFTMs:         200,
+		StreamMs:       1000,
+		TotalLatencyMs: 1200,
+	})
+
+	snap := store.Query(TelemetryQuery{Range: "day"})
+	// Total weighted: (400 + 1000 + 100) / ((2000 + 5000 + 1000) / 1000) = 1500 / 8.0 = 187.5 tok/s
+	if snap.Summary.TokPerSec != 187.5 {
+		t.Fatalf("expected weighted tok/s 187.5, got %v", snap.Summary.TokPerSec)
+	}
+	for _, r := range snap.Recent {
+		if r.ModelID == "gemini-burst" && r.TokPerSec != 200.0 {
+			t.Fatalf("expected short-stream burst request tok/s 200.0, got %v", r.TokPerSec)
+		}
+	}
+
+	// Capture writer ignores header/empty SSE frames for TTFT & handles non-streaming as streamMs=0
+	nonStreamRec := httptest.NewRecorder()
+	twNon := newTelemetryCaptureWriter(nonStreamRec, store, false)
+	twNon.WriteHeader(http.StatusOK)
+	_, _ = twNon.Write([]byte(`{"response":{"usageMetadata":{"promptTokenCount":50,"candidatesTokenCount":25,"totalTokenCount":75}}}`))
+	twNon.finalize(TelemetryRecord{ModelID: "gemini-nonstream", AccountID: "google:main", Pool: "google"})
+
+	afterNon := store.Query(TelemetryQuery{Range: "hour", Model: "gemini-nonstream"})
+	if len(afterNon.Recent) != 1 || afterNon.Recent[0].StreamMs != 0 || afterNon.Recent[0].TTFTMs != afterNon.Recent[0].TotalLatencyMs {
+		t.Fatalf("expected non-streaming streamMs=0 & ttft==total, got %+v", afterNon.Recent)
+	}
+
+	if sseLineHasTokenContent([]byte("HTTP/1.1 200 OK")) || sseLineHasTokenContent([]byte("data: {}")) {
+		t.Fatalf("non-content line incorrectly flagged as token content")
+	}
+	if !sseLineHasTokenContent([]byte(`data: {"response":{"candidates":[{"content":{"parts":[{"text":"hi"}]}}]}}`)) {
+		t.Fatalf("content SSE chunk not detected as token content")
+	}
+}

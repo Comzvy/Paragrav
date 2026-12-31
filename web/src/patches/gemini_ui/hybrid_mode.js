@@ -2943,6 +2943,13 @@ function syncHmPanel(doc) {
     return;
   }
 
+  if (existingShell && existingShell === agyHmState.shellEl &&
+      agyHmState.view === 'telemetry' &&
+      existingShell.getAttribute('data-agy-hm-view') === 'telemetry') {
+    agyHmState.lastRenderSig = sig;
+    return;
+  }
+
   if (existingShell && existingShell.parentNode) {
     existingShell.parentNode.removeChild(existingShell);
   }

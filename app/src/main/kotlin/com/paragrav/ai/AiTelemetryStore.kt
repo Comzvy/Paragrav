@@ -32,6 +32,7 @@ object AiTelemetryStore {
     private const val RETENTION_HOURS = 48L
     private const val RETENTION_DAYS = 30L
     private const val SAVE_DEBOUNCE_MS = 1500L
+    private const val MIN_STREAM_MS_FOR_TPS = 150L
 
     private val LOCK = Any()
     private val seq = AtomicLong(0L)
@@ -62,6 +63,7 @@ object AiTelemetryStore {
         val streamMs: Long = 0L,
         val totalLatencyMs: Long = 0L,
         val tokPerSec: Double = 0.0,
+        val tpsDurMs: Long = 0L,
         val retryCount: Int = 0,
         val errorSnippet: String = "",
     )
@@ -88,6 +90,8 @@ object AiTelemetryStore {
         var ttftCount: Long = 0L,
         var tokPerSecSum: Double = 0.0,
         var tokPerSecCount: Long = 0L,
+        var tpsOutputTokens: Long = 0L,
+        var tpsDurationMs: Long = 0L,
         var lastStatus: Int = 200,
         var lastError: String = "",
         var lastSeenMs: Long = 0L,
@@ -177,11 +181,22 @@ object AiTelemetryStore {
         val ttft = raw.ttftMs.coerceIn(0L, if (totalLat > 0L) totalLat else Long.MAX_VALUE)
         val dnsAuth = raw.dnsAuthMs.coerceAtLeast(0L)
         val streamMs = if (raw.streamMs > 0L) raw.streamMs else (totalLat - ttft).coerceAtLeast(0L)
+        val tpsDurMs = if (raw.tpsDurMs > 0L) {
+            raw.tpsDurMs
+        } else if (raw.outputTokens > 0L) {
+            when {
+                streamMs >= MIN_STREAM_MS_FOR_TPS -> streamMs
+                totalLat > 0L -> totalLat
+                raw.tokPerSec > 0.0 -> (raw.outputTokens.toDouble() * 1000.0 / raw.tokPerSec).roundToLong().coerceAtLeast(1L)
+                else -> 0L
+            }
+        } else {
+            0L
+        }
         val tps = if (raw.tokPerSec > 0.0) {
             round1(raw.tokPerSec)
-        } else if (raw.outputTokens > 0L) {
-            val denom = if (streamMs > 0L) streamMs else totalLat
-            if (denom > 0L) round1(raw.outputTokens.toDouble() / (denom.toDouble() / 1000.0)) else 0.0
+        } else if (raw.outputTokens > 0L && tpsDurMs > 0L) {
+            round1(raw.outputTokens.toDouble() / (tpsDurMs.toDouble() / 1000.0))
         } else {
             0.0
         }
@@ -208,6 +223,7 @@ object AiTelemetryStore {
             streamMs = streamMs,
             totalLatencyMs = totalLat,
             tokPerSec = tps,
+            tpsDurMs = tpsDurMs,
             errorSnippet = errSnip,
         )
 
@@ -317,6 +333,8 @@ object AiTelemetryStore {
                 var latSum = 0L
                 var tpsSum = 0.0
                 var tpsCnt = 0L
+                var tpsOut = 0L
+                var tpsDur = 0L
             }
 
             val seriesMap = LinkedHashMap<String, SeriesAcc>()
@@ -381,9 +399,11 @@ object AiTelemetryStore {
                 var latSum = 0L
                 var tpsSum = 0.0
                 var tpsCnt = 0L
+                var tpsOut = 0L
+                var tpsDur = 0L
                 var lastSeen = 0L
                 var lastErr = ""
-                val slotTps = HashMap<String, DoubleArray>() // [sum, cnt]
+                val slotTps = HashMap<String, DoubleArray>() // [sum, cnt, outTok, durMs]
             }
 
             val modelMap = LinkedHashMap<String, EntityAcc>()
@@ -392,6 +412,7 @@ object AiTelemetryStore {
             var sumReq = 0L; var sumOk = 0L; var sumErr = 0L; var sumRl = 0L
             var latSum = 0L; var ttftSum = 0L; var ttftCnt = 0L
             var tpsSum = 0.0; var tpsCnt = 0L
+            var tpsOutSum = 0L; var tpsDurSum = 0L
             val latSamples = ArrayList<Long>()
 
             fun addAgg(
@@ -400,17 +421,20 @@ object AiTelemetryStore {
                 inT: Long, outT: Long, caT: Long, totT: Long,
                 reqC: Long, okC: Long, errC: Long, rlC: Long,
                 latMs: Long, ttftMs: Long, ttftC: Long,
-                tpsS: Double, tpsC: Long, lastErr: String, lastSeen: Long,
+                tpsS: Double, tpsC: Long, tpsO: Long, tpsD: Long,
+                lastErr: String, lastSeen: Long,
             ) {
                 sumIn += inT; sumOut += outT; sumCa += caT; sumTot += totT
                 sumReq += reqC; sumOk += okC; sumErr += errC; sumRl += rlC
                 latSum += latMs; ttftSum += ttftMs; ttftCnt += ttftC
                 tpsSum += tpsS; tpsCnt += tpsC
+                if (tpsO > 0L && tpsD > 0L) { tpsOutSum += tpsO; tpsDurSum += tpsD }
 
                 seriesMap[slotKey]?.let { sp ->
                     sp.inTok += inT; sp.outTok += outT; sp.cacheTok += caT; sp.totTok += totT
                     sp.reqCnt += reqC; sp.errCnt += errC; sp.latSum += latMs
                     if (tpsC > 0L) { sp.tpsSum += tpsS; sp.tpsCnt += tpsC }
+                    if (tpsO > 0L && tpsD > 0L) { sp.tpsOut += tpsO; sp.tpsDur += tpsD }
                 }
 
                 val ma = modelMap.getOrPut(modelId) { EntityAcc(modelId, modelLabel, provider, pool) }
@@ -419,8 +443,13 @@ object AiTelemetryStore {
                 ma.latSum += latMs
                 if (tpsC > 0L) {
                     ma.tpsSum += tpsS; ma.tpsCnt += tpsC
-                    val st = ma.slotTps.getOrPut(slotKey) { DoubleArray(2) }
+                    val st = ma.slotTps.getOrPut(slotKey) { DoubleArray(4) }
                     st[0] += tpsS; st[1] += tpsC.toDouble()
+                }
+                if (tpsO > 0L && tpsD > 0L) {
+                    ma.tpsOut += tpsO; ma.tpsDur += tpsD
+                    val st = ma.slotTps.getOrPut(slotKey) { DoubleArray(4) }
+                    st[2] += tpsO.toDouble(); st[3] += tpsD.toDouble()
                 }
 
                 val aa = acctMap.getOrPut(accountId) { EntityAcc(accountId, accountLabel, provider, pool) }
@@ -428,6 +457,7 @@ object AiTelemetryStore {
                 aa.inTok += inT; aa.outTok += outT; aa.caTok += caT; aa.totTok += totT
                 aa.latSum += latMs
                 if (tpsC > 0L) { aa.tpsSum += tpsS; aa.tpsCnt += tpsC }
+                if (tpsO > 0L && tpsD > 0L) { aa.tpsOut += tpsO; aa.tpsDur += tpsD }
                 if (lastErr.isNotEmpty() && lastSeen >= aa.lastSeen) aa.lastErr = lastErr
                 if (lastSeen > aa.lastSeen) aa.lastSeen = lastSeen
             }
@@ -444,11 +474,21 @@ object AiTelemetryStore {
                     val rlC = if (r.statusCategory == "rate_limit") 1L else 0L
                     val errC = if (r.statusCategory == "error" || r.statusCategory == "rate_limit") 1L else 0L
                     val okC = if (errC == 0L) 1L else 0L
+                    val effDur = if (r.tpsDurMs > 0L) {
+                        r.tpsDurMs
+                    } else if (r.streamMs >= MIN_STREAM_MS_FOR_TPS) {
+                        r.streamMs
+                    } else {
+                        r.totalLatencyMs
+                    }
+                    val effOut = if (r.outputTokens > 0L && effDur > 0L) r.outputTokens else 0L
                     addAgg(
                         slotKey, r.modelId, r.modelLabel, r.provider, r.accountId, r.accountLabel, r.pool,
                         r.inputTokens, r.outputTokens, r.cachedTokens, r.totalTokens,
                         1L, okC, errC, rlC, r.totalLatencyMs, r.ttftMs, if (r.ttftMs > 0L) 1L else 0L,
-                        r.tokPerSec, if (r.tokPerSec > 0.0) 1L else 0L, r.errorSnippet, r.tsMs,
+                        r.tokPerSec, if (r.tokPerSec > 0.0) 1L else 0L,
+                        effOut, if (effOut > 0L) effDur else 0L,
+                        r.errorSnippet, r.tsMs,
                     )
                     latSamples.add(r.totalLatencyMs)
                 }
@@ -465,6 +505,7 @@ object AiTelemetryStore {
                         b.inputTokens, b.outputTokens, b.cachedTokens, b.totalTokens,
                         b.requestCount, b.okCount, b.errorCount, b.rateLimitCount,
                         b.latencySumMs, b.ttftSumMs, b.ttftCount, b.tokPerSecSum, b.tokPerSecCount,
+                        b.tpsOutputTokens, b.tpsDurationMs,
                         b.lastError, b.lastSeenMs,
                     )
                 }
@@ -495,7 +536,7 @@ object AiTelemetryStore {
                         .put("requestCount", sp.reqCnt)
                         .put("errorCount", sp.errCnt)
                         .put("avgLatencyMs", if (sp.reqCnt > 0L) sp.latSum / sp.reqCnt else 0L)
-                        .put("tokPerSec", if (sp.tpsCnt > 0L) round1(sp.tpsSum / sp.tpsCnt.toDouble()) else 0.0),
+                        .put("tokPerSec", computeWeightedTps(sp.tpsOut, sp.tpsDur, sp.outTok, sp.latSum, sp.tpsSum, sp.tpsCnt)),
                 )
             }
 
@@ -503,12 +544,21 @@ object AiTelemetryStore {
             val modelsArr = JSONArray()
             modelMap.values.sortedByDescending { it.totTok }.forEach { ma ->
                 val avgLat = if (ma.req > 0L) ma.latSum / ma.req else 0L
-                val tps = if (ma.tpsCnt > 0L) round1(ma.tpsSum / ma.tpsCnt.toDouble()) else 0.0
+                val tps = computeWeightedTps(ma.tpsOut, ma.tpsDur, ma.outTok, ma.latSum, ma.tpsSum, ma.tpsCnt)
                 val cacheHit = if (ma.inTok + ma.caTok > 0L) round1(ma.caTok * 100.0 / (ma.inTok + ma.caTok).toDouble()) else 0.0
                 val stArr = JSONArray()
                 for (sk in seriesOrder) {
                     val p = ma.slotTps[sk]
-                    stArr.put(if (p != null && p[1] > 0.0) round1(p[0] / p[1]) else 0.0)
+                    val slotTps = if (p == null) {
+                        0.0
+                    } else if (p[3] > 0.0 && p[2] > 0.0) {
+                        round1(p[2] / (p[3] / 1000.0))
+                    } else if (p[1] > 0.0) {
+                        round1(p[0] / p[1])
+                    } else {
+                        0.0
+                    }
+                    stArr.put(slotTps)
                 }
                 modelsArr.put(
                     JSONObject()
@@ -534,7 +584,7 @@ object AiTelemetryStore {
             val acctsArr = JSONArray()
             acctMap.values.sortedByDescending { it.totTok }.forEach { aa ->
                 val avgLat = if (aa.req > 0L) aa.latSum / aa.req else 0L
-                val tps = if (aa.tpsCnt > 0L) round1(aa.tpsSum / aa.tpsCnt.toDouble()) else 0.0
+                val tps = computeWeightedTps(aa.tpsOut, aa.tpsDur, aa.outTok, aa.latSum, aa.tpsSum, aa.tpsCnt)
                 val cacheHit = if (aa.inTok + aa.caTok > 0L) round1(aa.caTok * 100.0 / (aa.inTok + aa.caTok).toDouble()) else 0.0
                 val obj = JSONObject()
                     .put("accountId", aa.id)
@@ -630,7 +680,7 @@ object AiTelemetryStore {
             val successRate = if (sumReq > 0L) round1(sumOk * 100.0 / sumReq.toDouble()) else 100.0
             val cacheHitRate = if (sumIn + sumCa > 0L) round1(sumCa * 100.0 / (sumIn + sumCa).toDouble()) else 0.0
             val avgTtft = if (ttftCnt > 0L) ttftSum / ttftCnt else 0L
-            val avgTps = if (tpsCnt > 0L) round1(tpsSum / tpsCnt.toDouble()) else 0.0
+            val avgTps = computeWeightedTps(tpsOutSum, tpsDurSum, sumOut, latSum, tpsSum, tpsCnt)
             latSamples.sort()
             val p50 = if (latSamples.isNotEmpty()) percentile(latSamples, 0.50) else avgLat
             val p95 = if (latSamples.isNotEmpty()) percentile(latSamples, 0.95) else (avgLat * 1.45).roundToLong()
@@ -690,13 +740,13 @@ object AiTelemetryStore {
         }
     }
 
-    /** Transparent OutputStream wrapper that observes TTFT, SSE/JSON usageMetadata, and status. */
+    /** Transparent OutputStream wrapper that observes TTFT (first SSE token), usageMetadata, and status. */
     class CaptureOutputStream(
         private val delegate: OutputStream,
         private val isStream: Boolean,
     ) : OutputStream() {
         val startMs: Long = System.currentTimeMillis()
-        @Volatile var firstWriteMs: Long = 0L
+        @Volatile var firstTokenMs: Long = 0L
         var inputTokens: Long = 0L
         var outputTokens: Long = 0L
         var cachedTokens: Long = 0L
@@ -708,13 +758,11 @@ object AiTelemetryStore {
         private var finished = false
 
         override fun write(b: Int) {
-            if (firstWriteMs == 0L) firstWriteMs = System.currentTimeMillis()
             observe(byteArrayOf(b.toByte()), 0, 1)
             delegate.write(b)
         }
 
         override fun write(b: ByteArray, off: Int, len: Int) {
-            if (len > 0 && firstWriteMs == 0L) firstWriteMs = System.currentTimeMillis()
             if (len > 0) observe(b, off, len)
             delegate.write(b, off, len)
         }
@@ -754,17 +802,48 @@ object AiTelemetryStore {
             if (!trimmed.startsWith("data:")) return
             val payload = trimmed.substring(5).trim()
             if (payload.isEmpty() || payload == "[DONE]") return
-            parseJsonPayload(payload)
-            if (outputTokens > 0L && firstWriteMs > 0L) {
-                val sec = (System.currentTimeMillis() - firstWriteMs).toDouble() / 1000.0
-                if (sec > 0.05) updateLiveTps(outputTokens.toDouble() / sec)
+            parseJsonPayload(payload, markFirstToken = true)
+            if (outputTokens > 0L && firstTokenMs > 0L) {
+                val elapsedMs = System.currentTimeMillis() - firstTokenMs
+                if (elapsedMs >= MIN_STREAM_MS_FOR_TPS) {
+                    updateLiveTps(outputTokens.toDouble() / (elapsedMs.toDouble() / 1000.0))
+                }
             }
         }
 
-        private fun parseJsonPayload(payload: String) {
+        private fun hasTokenContent(root: JSONObject, target: JSONObject): Boolean {
+            target.optJSONArray("candidates")?.let { cands ->
+                for (i in 0 until cands.length()) {
+                    val c = cands.optJSONObject(i) ?: continue
+                    val parts = c.optJSONObject("content")?.optJSONArray("parts")
+                    if (parts != null && parts.length() > 0) return true
+                    if (c.optString("finishReason", "").isNotEmpty()) return true
+                }
+            }
+            root.optJSONArray("choices")?.let { choices ->
+                for (i in 0 until choices.length()) {
+                    val ch = choices.optJSONObject(i) ?: continue
+                    val delta = ch.optJSONObject("delta")
+                    if (delta != null && (
+                        delta.optString("content", "").isNotEmpty() ||
+                            delta.optString("reasoning_content", "").isNotEmpty() ||
+                            delta.optJSONArray("tool_calls")?.let { it.length() > 0 } == true
+                        )
+                    ) return true
+                }
+            }
+            val um = target.optJSONObject("usageMetadata") ?: root.optJSONObject("usageMetadata")
+            if (um != null && um.optLong("candidatesTokenCount", 0L) > 0L) return true
+            return false
+        }
+
+        private fun parseJsonPayload(payload: String, markFirstToken: Boolean) {
             try {
                 val root = JSONObject(payload)
                 val target = root.optJSONObject("response") ?: root
+                if (markFirstToken && firstTokenMs == 0L && hasTokenContent(root, target)) {
+                    firstTokenMs = System.currentTimeMillis()
+                }
                 val mv = target.optString("modelVersion", "")
                 if (mv.isNotEmpty()) modelVersion = mv
                 val um = target.optJSONObject("usageMetadata") ?: root.optJSONObject("usageMetadata")
@@ -782,13 +861,23 @@ object AiTelemetryStore {
             }
         }
 
+        private fun stripHttpHeaders(raw: String): String {
+            if (!raw.startsWith("HTTP/")) return raw
+            val crlf = raw.indexOf("\r\n\r\n")
+            if (crlf >= 0) return raw.substring(crlf + 4)
+            val lf = raw.indexOf("\n\n")
+            if (lf >= 0) return raw.substring(lf + 2)
+            return raw
+        }
+
         fun finish(context: Context?, base: Record) {
             if (finished) return
             finished = true
             endStream?.invoke()
             try {
                 if (!isStream && jsonBuf.size() > 0 && base.status < 400) {
-                    parseJsonPayload(jsonBuf.toString("UTF-8"))
+                    val body = stripHttpHeaders(jsonBuf.toString("UTF-8"))
+                    parseJsonPayload(body, markFirstToken = false)
                 } else if (lineBuf.size() > 0 && base.status < 400) {
                     parseSseLine(lineBuf.toString("UTF-8"))
                 }
@@ -796,8 +885,8 @@ object AiTelemetryStore {
             }
             val endMs = System.currentTimeMillis()
             val totalMs = (endMs - startMs).coerceAtLeast(0L)
-            val ttftMs = if (firstWriteMs > 0L) (firstWriteMs - startMs).coerceAtLeast(0L) else totalMs
-            val streamMs = if (firstWriteMs > 0L) (endMs - firstWriteMs).coerceAtLeast(0L) else 0L
+            val ttftMs = if (isStream && firstTokenMs > 0L) (firstTokenMs - startMs).coerceAtLeast(0L) else totalMs
+            val streamMs = if (isStream && firstTokenMs > 0L) (endMs - firstTokenMs).coerceAtLeast(0L) else 0L
             val effModel = if ((base.modelId.isEmpty() || base.modelId == "unknown") && modelVersion.isNotEmpty()) modelVersion else base.modelId
             val effLabel = if (base.modelLabel.isEmpty()) effModel else base.modelLabel
             record(
@@ -835,6 +924,10 @@ object AiTelemetryStore {
         b.latencySumMs += rec.totalLatencyMs
         if (rec.ttftMs > 0L) { b.ttftSumMs += rec.ttftMs; b.ttftCount++ }
         if (rec.tokPerSec > 0.0) { b.tokPerSecSum += rec.tokPerSec; b.tokPerSecCount++ }
+        if (rec.outputTokens > 0L && rec.tpsDurMs > 0L) {
+            b.tpsOutputTokens += rec.outputTokens
+            b.tpsDurationMs += rec.tpsDurMs
+        }
         b.lastStatus = rec.status
         if (rec.errorSnippet.isNotEmpty()) b.lastError = rec.errorSnippet
         if (rec.tsMs > b.lastSeenMs) b.lastSeenMs = rec.tsMs
@@ -891,6 +984,7 @@ object AiTelemetryStore {
                             streamMs = o.optLong("streamMs"),
                             totalLatencyMs = o.optLong("totalLatencyMs"),
                             tokPerSec = o.optDouble("tokPerSec", 0.0),
+                            tpsDurMs = o.optLong("tpsDurMs", 0L),
                             retryCount = o.optInt("retryCount", 0),
                             errorSnippet = o.optString("errorSnippet"),
                         ),
@@ -923,7 +1017,7 @@ object AiTelemetryStore {
                         .put("cachedTokens", r.cachedTokens).put("totalTokens", r.totalTokens)
                         .put("dnsAuthMs", r.dnsAuthMs).put("ttftMs", r.ttftMs)
                         .put("streamMs", r.streamMs).put("totalLatencyMs", r.totalLatencyMs)
-                        .put("tokPerSec", r.tokPerSec).put("retryCount", r.retryCount)
+                        .put("tokPerSec", r.tokPerSec).put("tpsDurMs", r.tpsDurMs).put("retryCount", r.retryCount)
                         .put("errorSnippet", r.errorSnippet),
                 )
             }
@@ -947,6 +1041,7 @@ object AiTelemetryStore {
         .put("req", b.requestCount).put("ok", b.okCount).put("err", b.errorCount).put("rl", b.rateLimitCount)
         .put("lat", b.latencySumMs).put("ttft", b.ttftSumMs).put("tc", b.ttftCount)
         .put("tps", b.tokPerSecSum).put("tpsc", b.tokPerSecCount)
+        .put("tpso", b.tpsOutputTokens).put("tpsd", b.tpsDurationMs)
         .put("ls", b.lastStatus).put("le", b.lastError).put("lm", b.lastSeenMs)
 
     private fun decodeBucket(o: JSONObject?): Bucket? {
@@ -973,6 +1068,8 @@ object AiTelemetryStore {
             ttftCount = o.optLong("tc"),
             tokPerSecSum = o.optDouble("tps", 0.0),
             tokPerSecCount = o.optLong("tpsc"),
+            tpsOutputTokens = o.optLong("tpso", 0L),
+            tpsDurationMs = o.optLong("tpsd", 0L),
             lastStatus = o.optInt("ls", 200),
             lastError = o.optString("le"),
             lastSeenMs = o.optLong("lm"),
@@ -998,6 +1095,20 @@ object AiTelemetryStore {
         if (sorted.isEmpty()) return 0L
         val idx = (ceil(p * sorted.size).toInt() - 1).coerceIn(0, sorted.size - 1)
         return sorted[idx]
+    }
+
+    private fun computeWeightedTps(
+        tpsOut: Long,
+        tpsDurMs: Long,
+        fallbackOut: Long,
+        fallbackLatMs: Long,
+        fallbackSum: Double,
+        fallbackCnt: Long,
+    ): Double = when {
+        tpsDurMs > 0L && tpsOut > 0L -> round1(tpsOut.toDouble() / (tpsDurMs.toDouble() / 1000.0))
+        fallbackOut > 0L && fallbackLatMs > 0L -> round1(fallbackOut.toDouble() / (fallbackLatMs.toDouble() / 1000.0))
+        fallbackCnt > 0L -> round1(fallbackSum / fallbackCnt.toDouble())
+        else -> 0.0
     }
 
     private fun round1(v: Double): Double = (v * 10.0).roundToLong() / 10.0

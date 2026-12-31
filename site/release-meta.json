@@ -1,16 +1,13 @@
 {
-  "version": "v1.1.6-rc.18",
-  "version_code": 68,
+  "version": "v1.1.6-rc.19",
+  "version_code": 69,
   "core_version": "v2.43.1",
   "build_id": "2.43.1-4643048328658944",
   "android_bridge_methods": 132,
   "remote_bridge_methods": 19,
   "splash_bridge_methods": 3,
   "highlights": [
-    "Windows Desktop Elevated Auto-Update & Restart Flow (04ecfad): Added UAC-elevated atomic swap helper (desktop/internal/updater/apply_windows.go) so installing updates into C:\\Program Files\\Paragrav\\ elevates cleanly, swaps the binary and web/ assets with retry, updates HKLM version keys, and relaunches non-elevated via explorer.exe.",
-    "OpenCode Switch-Back-to-Antigravity Controls (04ecfad): Added an always-visible top-right Antigravity switch pill (#agy-oc-switch-bar) in OpenCode UI next to the window controls and a fallback footer inside the OpenCode Select model dialog when \"Paragrav BYOK\" is absent (web/opencode/__oc_android_boot.js).",
-    "Desktop Installer Cleanup & Authenticode Hook (04ecfad): Updated desktop/installer/paragrav.nsi publisher/PE metadata (Comzvy / Paragrav) and added automatic cleanup for legacy %LOCALAPPDATA%\\Programs\\Paragrav installs and stale HKCU shortcuts without touching user data in %LOCALAPPDATA%\\Paragrav.",
-    "Desktop Corner Radii Parity (04ecfad): Overrode leaked mobile Gemini corner-radius tokens under Windows Desktop mode in desktop/assets/desktop-ergonomics.css to crisp Fluent desktop radii (8px–14px, popovers 10px).",
-    "Remote UI Polish (61c4737): Added loading overlay, fixed card overflow, and removed the redundant top-right pill in remote views."
+    "Real-Time AI Telemetry & Observatory Dashboard (e3c72bb, 9253952): Added an AI Telemetry pulse button immediately left of the quota gauge icon in the Model bottom sheet header (web/src/patches/gemini_ui/hybrid_mode.js) with a minimal colored status dot (green = operational, blue pulsing = live streaming, amber = degraded/rate-limited, red = error).",
+    "Unified Bento Account Layout & Model Usage Tracker (a20d486): Unified the account management Bento layout and integrated model usage tracker hooks ahead of the telemetry entry point."
   ]
 }

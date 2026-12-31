@@ -3208,7 +3208,8 @@ object CloudCodeHybridProxy {
         contentEncoding: String?,
         upstreamIn: InputStream?,
         clientOut: OutputStream,
-        metrics: StreamMetrics? = null
+        metrics: StreamMetrics? = null,
+        telemetry: AiTelemetryStore.CaptureOutputStream? = null
     ) {
         val ct = if (contentType.isNullOrEmpty()) "application/json; charset=utf-8" else contentType
         val sb = StringBuilder(192)
@@ -3230,6 +3231,7 @@ object CloudCodeHybridProxy {
                 val n = upstreamIn.read(buf)
                 if (n == -1) break
                 if (n == 0) continue
+                telemetry?.observeRaw(buf, 0, n)
                 writeHttpChunk(clientOut, buf, 0, n)
                 metrics?.recordChunk(n)
             }
@@ -3358,9 +3360,13 @@ object CloudCodeHybridProxy {
             }
             if (isStream && !isLoadCodeAssist) {
                 if (trackTelemetry) {
-                    val telCap = AiTelemetryStore.CaptureOutputStream(clientOut, true)
+                    val telCap = AiTelemetryStore.CaptureOutputStream(
+                        clientOut,
+                        isStream = true,
+                        startMsOverride = dnsStartMs,
+                    )
                     try {
-                        writeChunkedStreamResponse(status, ct, ce, streamIn, telCap, streamMetrics)
+                        writeChunkedStreamResponse(status, ct, ce, streamIn, clientOut, streamMetrics, telCap)
                     } finally {
                         telCap.finish(
                             app,
@@ -3400,9 +3406,23 @@ object CloudCodeHybridProxy {
                 }
             }
             if (trackTelemetry) {
-                val telCap = AiTelemetryStore.CaptureOutputStream(clientOut, false)
+                val telCap = AiTelemetryStore.CaptureOutputStream(
+                    clientOut,
+                    isStream = false,
+                    startMsOverride = dnsStartMs,
+                )
                 try {
-                    writeRawResponseWithEncoding(telCap, status, ct, ce, respBytes)
+                    if (status < 400 && respBytes.isNotEmpty()) {
+                        val plainBody = try {
+                            if (isGzipped(ce)) gunzip(respBytes) else respBytes
+                        } catch (_: Exception) {
+                            respBytes
+                        }
+                        if (plainBody.isNotEmpty()) {
+                            telCap.observeRaw(plainBody, 0, plainBody.size)
+                        }
+                    }
+                    writeRawResponseWithEncoding(clientOut, status, ct, ce, respBytes)
                 } finally {
                     val plainErr = if (status >= 400) {
                         try {

@@ -818,11 +818,12 @@ object AiTelemetryStore {
     }
 
     /** Transparent OutputStream wrapper that observes TTFT (first SSE token), usageMetadata, and status. */
-    class CaptureOutputStream(
+    class CaptureOutputStream @JvmOverloads constructor(
         private val delegate: OutputStream,
         private val isStream: Boolean,
+        startMsOverride: Long = 0L,
     ) : OutputStream() {
-        val startMs: Long = System.currentTimeMillis()
+        val startMs: Long = if (startMsOverride > 0L) startMsOverride else System.currentTimeMillis()
         @Volatile var firstTokenMs: Long = 0L
         var inputTokens: Long = 0L
         var outputTokens: Long = 0L
@@ -851,6 +852,13 @@ object AiTelemetryStore {
         override fun close() {
             endStream?.invoke()
             delegate.close()
+        }
+
+        /** Observe already-decoded payload bytes (un-chunked SSE or gunzipped JSON) without forwarding. */
+        fun observeRaw(buf: ByteArray, off: Int = 0, len: Int = buf.size) {
+            if (len > 0 && off >= 0 && off + len <= buf.size) {
+                observe(buf, off, len)
+            }
         }
 
         private fun observe(buf: ByteArray, off: Int, len: Int) {

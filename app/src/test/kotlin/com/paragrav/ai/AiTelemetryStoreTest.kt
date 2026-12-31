@@ -179,6 +179,69 @@ class AiTelemetryStoreTest {
     }
 
     @Test
+    fun captureOutputStreamStartMsOverridePreventsInflatedTps() {
+        val out = ByteArrayOutputStream()
+        val reqStartMs = System.currentTimeMillis() - 2_000L
+        val cap = AiTelemetryStore.CaptureOutputStream(out, isStream = false, startMsOverride = reqStartMs)
+        val json = """{"response":{"modelVersion":"gemini-helium-medium","usageMetadata":{"promptTokenCount":53000,"candidatesTokenCount":103,"cachedContentTokenCount":40000,"totalTokenCount":53103}}}"""
+            .toByteArray(StandardCharsets.UTF_8)
+        cap.observeRaw(json, 0, json.size)
+        cap.finish(
+            null,
+            AiTelemetryStore.Record(
+                modelId = "gemini-helium-medium",
+                provider = "google",
+                accountId = "google:acct_1",
+                accountLabel = "user@gmail.com",
+                pool = "google",
+                status = 200,
+                dnsAuthMs = 1_900L,
+            ),
+        )
+        val snap = JSONObject(AiTelemetryStore.queryJson(null, """{"range":"hour"}"""))
+        val rec = snap.getJSONArray("recent").getJSONObject(0)
+        assertEquals(53_000L, rec.getLong("inputTokens"))
+        assertEquals(103L, rec.getLong("outputTokens"))
+        assertEquals(40_000L, rec.getLong("cachedTokens"))
+        assertTrue("expected totalLatencyMs >= 1900, got ${rec.getLong("totalLatencyMs")}", rec.getLong("totalLatencyMs") >= 1_900L)
+        assertEquals(0L, rec.getLong("streamMs"))
+        assertEquals(rec.getLong("totalLatencyMs"), rec.getLong("ttftMs"))
+        assertTrue("expected realistic tok/s (< 100), got ${rec.getDouble("tokPerSec")}", rec.getDouble("tokPerSec") in 1.0..100.0)
+    }
+
+    @Test
+    fun captureOutputStreamObserveRawHandlesSseBurstAndStartMsOverride() {
+        val out = ByteArrayOutputStream()
+        val reqStartMs = System.currentTimeMillis() - 1_500L
+        val cap = AiTelemetryStore.CaptureOutputStream(out, isStream = true, startMsOverride = reqStartMs)
+        val sse = (
+            "data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hello\"}]}}]}}\n" +
+                "data: {\"response\":{\"modelVersion\":\"gemini-helium-medium\",\"candidates\":[{\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":1000,\"candidatesTokenCount\":100,\"totalTokenCount\":1100}}}\n"
+            ).toByteArray(StandardCharsets.UTF_8)
+        cap.observeRaw(sse, 0, sse.size)
+        cap.finish(
+            null,
+            AiTelemetryStore.Record(
+                modelId = "gemini-helium-medium",
+                provider = "google",
+                accountId = "google:acct_1",
+                accountLabel = "user@gmail.com",
+                pool = "google",
+                status = 200,
+                dnsAuthMs = 1_450L,
+            ),
+        )
+        val snap = JSONObject(AiTelemetryStore.queryJson(null, """{"range":"hour"}"""))
+        val rec = snap.getJSONArray("recent").getJSONObject(0)
+        assertEquals(1_000L, rec.getLong("inputTokens"))
+        assertEquals(100L, rec.getLong("outputTokens"))
+        assertTrue("expected totalLatencyMs >= 1450, got ${rec.getLong("totalLatencyMs")}", rec.getLong("totalLatencyMs") >= 1_450L)
+        assertTrue("expected ttftMs >= 1450, got ${rec.getLong("ttftMs")}", rec.getLong("ttftMs") >= 1_450L)
+        // Burst SSE (streamMs < 150ms) must fall back to totalLatencyMs, keeping tok/s realistic.
+        assertTrue("expected burst tok/s (< 100), got ${rec.getDouble("tokPerSec")}", rec.getDouble("tokPerSec") in 1.0..100.0)
+    }
+
+    @Test
     fun sidecarTelemetryUrlBuildersWorkForLoopbackInfo() {
         val info = GoByokSidecar.StartupInfo(
             ok = true,

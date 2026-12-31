@@ -476,6 +476,28 @@ function getAgyTelCss() {
     '  overflow: hidden;',
     '  text-overflow: ellipsis;',
     '}',
+    '.agy-tel-tok-meta {',
+    '  display: flex;',
+    '  flex-wrap: wrap;',
+    '  align-items: center;',
+    '  gap: 2px 6px;',
+    '  font-size: 11px;',
+    '  line-height: 1.35;',
+    '  color: var(--muted-foreground, #6b7280);',
+    '  font-variant-numeric: tabular-nums;',
+    '}',
+    '.agy-tel-tok-item {',
+    '  display: inline-flex;',
+    '  align-items: center;',
+    '  gap: 3px;',
+    '  white-space: nowrap;',
+    '}',
+    '.agy-tel-tok-dot {',
+    '  width: 6px;',
+    '  height: 6px;',
+    '  border-radius: 9999px;',
+    '  flex: 0 0 6px;',
+    '}',
     /* Stacked token bar */
     '.agy-tel-stack-bar {',
     '  display: flex;',
@@ -1699,7 +1721,11 @@ function updateAgyTelLivePulse(doc, isPoll, resetScroll) {
   kTok.innerHTML =
     '<span class="agy-tel-kpi-lbl">Total Tokens</span>' +
     '<div class="agy-tel-kpi-val">' + fmtTelNum(sum.totalTokens) + '</div>' +
-    '<span class="agy-tel-kpi-sub">In ' + fmtTelNum(sum.inputTokens) + ' · Out ' + fmtTelNum(sum.outputTokens) + ' · Cache ' + fmtTelNum(sum.cachedTokens) + '</span>';
+    '<div class="agy-tel-tok-meta">' +
+      '<span class="agy-tel-tok-item"><span class="agy-tel-tok-dot" style="background:#3185FF"></span>In ' + fmtTelNum(sum.inputTokens) + '</span>' +
+      '<span class="agy-tel-tok-item"><span class="agy-tel-tok-dot" style="background:#0D9488"></span>Out ' + fmtTelNum(sum.outputTokens) + '</span>' +
+      '<span class="agy-tel-tok-item"><span class="agy-tel-tok-dot" style="background:#7C3AED"></span>Cache ' + fmtTelNum(sum.cachedTokens) + '</span>' +
+    '</div>';
   kTok.appendChild(makeStackedBar(doc, sum.inputTokens, sum.outputTokens, sum.cachedTokens));
   grid.appendChild(kTok);
 

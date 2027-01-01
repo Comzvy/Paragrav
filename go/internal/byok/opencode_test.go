@@ -135,6 +135,15 @@ func TestApplyOpenCodeCompatHeaders(t *testing.T) {
 	if h2.Get("x-opencode-session") != sid {
 		t.Fatalf("expected stable session id")
 	}
+	s1 := OpenCodeSessionIDForKey("conv-alpha")
+	s2 := OpenCodeSessionIDForKey("conv-alpha")
+	s3 := OpenCodeSessionIDForKey("conv-beta")
+	if s1 != s2 || s1 == s3 || !strings.HasPrefix(s1, "ses_") || len(s1) != 30 {
+		t.Fatalf("unexpected per-key session IDs: %q %q %q", s1, s2, s3)
+	}
+	if OpenCodeSessionIDForKey("") != sid {
+		t.Fatalf("empty key should fall back to process-wide session id")
+	}
 }
 
 func TestIsOpenCodeHost(t *testing.T) {

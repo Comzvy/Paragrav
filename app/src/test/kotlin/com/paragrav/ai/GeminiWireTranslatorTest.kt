@@ -1503,6 +1503,52 @@ class GeminiWireTranslatorTest {
 
     @Test
     @Throws(Exception::class)
+    fun testAdaptiveThinkingAndOpenRouterDisableCaching() {
+        assertTrue("4.6 adaptive", GeminiWireTranslator.isAnthropicAdaptiveThinkingModel("claude-sonnet-4-6"))
+        assertTrue("4.7 adaptive", GeminiWireTranslator.isAnthropicAdaptiveThinkingModel("claude-opus-4-7"))
+        assertFalse("4.5 legacy", GeminiWireTranslator.isAnthropicAdaptiveThinkingModel("claude-sonnet-4-5-20250929"))
+        assertFalse("3.7 legacy", GeminiWireTranslator.isAnthropicAdaptiveThinkingModel("claude-3-7-sonnet"))
+        assertEq("4.6 clamps xhigh -> high", "high", GeminiWireTranslator.mapEffortToAnthropicOutputEffort("xhigh", "claude-sonnet-4-6"))
+        assertEq("4.7 preserves xhigh", "xhigh", GeminiWireTranslator.mapEffortToAnthropicOutputEffort("xhigh", "claude-opus-4-7"))
+        assertEq("minimal -> low", "low", GeminiWireTranslator.mapEffortToAnthropicOutputEffort("minimal", "claude-sonnet-4-6"))
+
+        val req = JSONObject()
+            .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", "sys"))))
+            .put(
+                "contents",
+                JSONArray()
+                    .put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", "u1"))))
+                    .put(JSONObject().put("role", "model").put("parts", JSONArray().put(JSONObject().put("text", "a1"))))
+                    .put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", "u2"))))
+            )
+            .put("generationConfig", JSONObject().put("maxOutputTokens", 4096).put("temperature", 0.4))
+
+        val adaptive46 = GeminiWireTranslator.geminiToAnthropicRequest(req, "claude-sonnet-4-6", null, false, "high")
+        assertEq("4.6 thinking.type", "adaptive", adaptive46.getJSONObject("thinking").getString("type"))
+        assertFalse("4.6 no budget_tokens", adaptive46.getJSONObject("thinking").has("budget_tokens"))
+        assertEq("4.6 output_config.effort", "high", adaptive46.getJSONObject("output_config").getString("effort"))
+        assertFalse("4.6 temperature stripped", adaptive46.has("temperature"))
+
+        val adaptive47 = GeminiWireTranslator.geminiToAnthropicRequest(req, "claude-opus-4-7", null, false, "xhigh")
+        assertEq("4.7 output_config.effort", "xhigh", adaptive47.getJSONObject("output_config").getString("effort"))
+
+        val legacy45 = GeminiWireTranslator.geminiToAnthropicRequest(req, "claude-sonnet-4-5-20250929", null, false, "high")
+        assertEq("4.5 thinking.type", "enabled", legacy45.getJSONObject("thinking").getString("type"))
+        assertTrue("4.5 has budget_tokens", legacy45.getJSONObject("thinking").optInt("budget_tokens", 0) > 0)
+
+        val orReq = GeminiWireTranslator.geminiToOpenAiRequest(
+            req, "anthropic/claude-sonnet-4-6", JSONObject().put("disablePromptCaching", true), false, "", "openrouter"
+        )
+        val sysMsg = orReq.getJSONArray("messages").getJSONObject(0)
+        assertEq("disablePromptCaching=true keeps string system content", "string", sysMsg.opt("content")?.let { if (it is String) "string" else "other" })
+
+        val gpt5Out = GeminiWireTranslator.geminiToOpenAiRequest(req, "gpt-5", false, "none", "openai")
+        assertFalse("gpt-5 omits reasoning_effort none", gpt5Out.has("reasoning_effort"))
+        assertFalse("gpt-5 strips temperature", gpt5Out.has("temperature"))
+    }
+
+    @Test
+    @Throws(Exception::class)
     fun runSuite() {
         passed = 0
         testExplicitJsonNullFieldsNeverEmitLiteralNull()
@@ -1527,6 +1573,7 @@ class GeminiWireTranslatorTest {
         testOpenAiSseKeepaliveAndNonThinkingFallback()
         testCommandCodeWhitespaceReasoningAndSchemaNormalization()
         testDetectRepeatedInvalidToolCallLoop()
+        testAdaptiveThinkingAndOpenRouterDisableCaching()
         println("GeminiWireTranslatorTest: ALL $passed ASSERTIONS PASSED")
     }
 

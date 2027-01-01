@@ -29,6 +29,11 @@ func TestHealthClassificationAndResetParsing(t *testing.T) {
 	if daily429.Category != StatusExhausted || daily429.Permanent || daily429.CooldownMs != (2*3600+15*60)*1000 {
 		t.Fatalf("unexpected daily 429 decision: %+v", daily429)
 	}
+	// 429 mentioning both "usage limit" and "per minute" is transient rate limit, not 6h exhaustion.
+	rpmUsage429 := ClassifyHTTPFailure(429, "Usage limit reached: too many requests per minute", "2", 300000, now, nil)
+	if rpmUsage429.Category != StatusRateLimited || rpmUsage429.Permanent {
+		t.Fatalf("unexpected rpm usage limit 429 decision: %+v", rpmUsage429)
+	}
 
 	if got := ParseResetDurationMs("", "Limit resets at 14:30 UTC", now); got != 9_000_000 {
 		t.Fatalf("UTC clock reset = %d, want 9000000", got)

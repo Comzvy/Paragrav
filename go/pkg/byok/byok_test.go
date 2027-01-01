@@ -268,6 +268,33 @@ func TestParseOpenRouterAndBareReasoningFallbacks(t *testing.T) {
 	}
 }
 
+func TestParseFilteredReasoningEffortFallbacks(t *testing.T) {
+	// Gemini 2.5 Pro must not get synthetic "none"
+	proRes := parseDiscoveredModels(`{"models":[{"name":"models/gemini-2.5-pro","supportedGenerationMethods":["generateContent"]}]}`, false)
+	if len(proRes) != 1 {
+		t.Fatalf("expected 1 gemini-2.5-pro model, got %+v", proRes)
+	}
+	for _, ef := range proRes[0].SupportedEfforts {
+		if ef == "none" {
+			t.Fatalf("gemini-2.5-pro fallback efforts must not include none: %v", proRes[0].SupportedEfforts)
+		}
+	}
+	// Unknown third-party model ID lacking explicit effort metadata gets empty efforts
+	unkRes := parseDiscoveredModels(`{"data":[{"id":"acme-proprietary-chat","type":"chat"}]}`, false)
+	if len(unkRes) != 1 || len(unkRes[0].SupportedEfforts) != 0 {
+		t.Fatalf("unknown third-party model must not receive fabricated efforts: %+v", unkRes)
+	}
+	// Claude 4.6 omits xhigh; Claude 4.7 includes xhigh and max
+	c46 := parseDiscoveredModels(`{"data":[{"id":"claude-sonnet-4-6","type":"chat"}]}`, true)
+	if len(c46) != 1 || strings.Join(c46[0].SupportedEfforts, ",") != "none,low,medium,high,max" {
+		t.Fatalf("claude-sonnet-4-6 efforts = %v, want [none low medium high max]", c46)
+	}
+	c47 := parseDiscoveredModels(`{"data":[{"id":"claude-opus-4-7","type":"chat"}]}`, true)
+	if len(c47) != 1 || strings.Join(c47[0].SupportedEfforts, ",") != "none,low,medium,high,xhigh,max" {
+		t.Fatalf("claude-opus-4-7 efforts = %v, want [none low medium high xhigh max]", c47)
+	}
+}
+
 func TestParseCustomEffortSchemaVariants(t *testing.T) {
 	cases := []struct {
 		name string

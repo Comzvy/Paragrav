@@ -586,24 +586,26 @@ func ClassifyHTTPFailure(
 		}
 	}
 	if statusCode == 429 {
-		explicitExhaustion := containsAny(bodyLower, []string{
+		hardExhaustion := containsAny(bodyLower, []string{
 			"insufficient_quota",
 			"exceeded your current quota",
-			"credit",
-			"balance",
 			"billing",
+			"balance",
 			"spend limit",
-			"budget",
 			"payment",
-			"used up",
-			"daily limit",
-			"free usage",
-			"monthly limit",
-			"usage limit",
 			"out of credits",
+			"daily limit",
+			"monthly limit",
 			"perday",
 			"per day",
 			"rpd",
+		})
+		softExhaustion := containsAny(bodyLower, []string{
+			"credit",
+			"budget",
+			"used up",
+			"free usage",
+			"usage limit",
 			"resets at",
 		})
 		isPerMinuteBurst := containsAny(bodyLower, []string{
@@ -616,6 +618,7 @@ func ClassifyHTTPFailure(
 			"too many requests per",
 		})
 		quotaHint := containsAny(bodyLower, []string{"quota", "resource_exhausted"})
+		explicitExhaustion := hardExhaustion || (softExhaustion && !isPerMinuteBurst)
 
 		if explicitExhaustion || (quotaHint && !isPerMinuteBurst) {
 			resetMs := ParseResetDurationMs(retryAfterHeader, responseBody, nowMs)

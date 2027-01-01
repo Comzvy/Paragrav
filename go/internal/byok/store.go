@@ -330,15 +330,36 @@ func FilterUsableSpecs(allSpecs []ProfileSpec) []ProfileSpec {
 	return out
 }
 
+func hasShortOpenAIReasoningToken(lower string) bool {
+	for start := 0; start < len(lower); {
+		i := strings.Index(lower[start:], "o")
+		if i < 0 {
+			return false
+		}
+		pos := start + i
+		prevOK := pos == 0 || !isAlphaNumByte(lower[pos-1])
+		if prevOK && pos+1 < len(lower) {
+			d := lower[pos+1]
+			if (d == '1' || d == '3' || d == '4') && (pos+2 == len(lower) || !isAlphaNumByte(lower[pos+2])) {
+				return true
+			}
+		}
+		start = pos + 1
+	}
+	return false
+}
+
+func isAlphaNumByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
+}
+
 // IsReasoningModelID identifies reasoning/thinking models by ID heuristic.
 func IsReasoningModelID(id string) bool {
 	if id == "" {
 		return false
 	}
 	lower := strings.ToLower(id)
-	return strings.Contains(lower, "o1") ||
-		strings.Contains(lower, "o3") ||
-		strings.Contains(lower, "o4") ||
+	return hasShortOpenAIReasoningToken(lower) ||
 		strings.Contains(lower, "reasoner") ||
 		strings.Contains(lower, "-r1") ||
 		strings.Contains(lower, "/r1") ||
@@ -526,6 +547,74 @@ func MakeByokModelKey(profileID, rawModelID, effort string) string {
 		return base + ByokEffortMarker + eff
 	}
 	return base
+}
+
+func byokModelCostTier(modelID string) int {
+	m := strings.ToLower(strings.TrimSpace(modelID))
+	if idx := strings.LastIndex(m, "/"); idx >= 0 {
+		m = m[idx+1:]
+	}
+	if m == "" {
+		return 2
+	}
+	for _, heavy := range []string{"reasoner", "thinking", "-r1", "pro", "opus", "o1", "o3", "o4", "gpt-5", "gpt-6", "max"} {
+		if strings.Contains(m, heavy) {
+			return 2
+		}
+	}
+	for _, cheap := range []string{"flash-lite", "nano", "haiku", "mini", "lite"} {
+		if strings.Contains(m, cheap) {
+			return 0
+		}
+	}
+	for _, fast := range []string{"flash", "small", "fast"} {
+		if strings.Contains(m, fast) {
+			return 1
+		}
+	}
+	return 2
+}
+
+func byokModelVendorPrefix(modelID string) string {
+	m := strings.ToLower(strings.TrimSpace(modelID))
+	if idx := strings.LastIndex(m, "/"); idx > 0 {
+		return m[:idx]
+	}
+	return ""
+}
+
+// PickCheaperTitleModel selects a cheaper, faster enabled model from the same profile
+// for lightweight title-generation requests. Returns "" when no switch is warranted
+// (local profiles, already-cheap models, or no cheaper enabled candidate).
+func PickCheaperTitleModel(cand *ProfileSpec, currentModelID string) string {
+	if cand == nil || IsLocalProfile(cand) {
+		return ""
+	}
+	if byokModelCostTier(currentModelID) < 2 {
+		return ""
+	}
+	curTrim := strings.TrimSpace(currentModelID)
+	curVendor := byokModelVendorPrefix(curTrim)
+	bestTier := 2
+	bestSameVendor := false
+	bestID := ""
+	for _, mid := range cand.EnabledModelIDs {
+		trimmed := strings.TrimSpace(mid)
+		if trimmed == "" || trimmed == curTrim {
+			continue
+		}
+		tier := byokModelCostTier(trimmed)
+		if tier >= 2 {
+			continue
+		}
+		sameVendor := curVendor != "" && byokModelVendorPrefix(trimmed) == curVendor
+		if tier < bestTier || (tier == bestTier && sameVendor && !bestSameVendor) {
+			bestTier = tier
+			bestSameVendor = sameVendor
+			bestID = trimmed
+		}
+	}
+	return bestID
 }
 
 // ParseByokModelEffort extracts the normalized effort suffix from a BYOK model key, or "".
@@ -1806,20 +1895,45 @@ func ResolveModelForProfile(target *ProfileSpec, requestedModelID, originProvide
 		}
 	}
 
-	// 2. Normalized vendor/date-suffix match
+	// 2. Normalized vendor/date-suffix match (exact normalized first, then closest-length substring)
 	reqNorm := normalizeModelKey(req)
 	if reqNorm != "" {
 		for _, m := range target.EnabledModelIDs {
-			candNorm := normalizeModelKey(m)
-			if candNorm == reqNorm || strings.Contains(candNorm, reqNorm) || strings.Contains(reqNorm, candNorm) {
+			if normalizeModelKey(m) == reqNorm {
 				return m
 			}
 		}
 		for _, m := range target.AllModelIDs {
-			candNorm := normalizeModelKey(m)
-			if candNorm == reqNorm || strings.Contains(candNorm, reqNorm) || strings.Contains(reqNorm, candNorm) {
+			if normalizeModelKey(m) == reqNorm {
 				return m
 			}
+		}
+		findClosestSubstring := func(cands []string) string {
+			best := ""
+			bestDiff := math.MaxInt
+			for _, m := range cands {
+				candNorm := normalizeModelKey(m)
+				if candNorm == "" {
+					continue
+				}
+				if strings.Contains(candNorm, reqNorm) || strings.Contains(reqNorm, candNorm) {
+					diff := len(candNorm) - len(reqNorm)
+					if diff < 0 {
+						diff = -diff
+					}
+					if diff < bestDiff {
+						bestDiff = diff
+						best = m
+					}
+				}
+			}
+			return best
+		}
+		if m := findClosestSubstring(target.EnabledModelIDs); m != "" {
+			return m
+		}
+		if m := findClosestSubstring(target.AllModelIDs); m != "" {
+			return m
 		}
 	}
 

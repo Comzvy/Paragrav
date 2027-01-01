@@ -911,7 +911,7 @@ func (s *Server) handlePostAnthropicMessages(w http.ResponseWriter, r *http.Requ
 			supported, hasSupported := byok.FindModelSupportedEfforts(cand, targetModel)
 			effectiveEffort := byok.ClampEffortForSupported(requestedEffort, supported, hasSupported)
 			if effectiveEffort != "" {
-				applyEffortToAnthropicRequest(attemptReq, effectiveEffort)
+				applyEffortToAnthropicRequest(attemptReq, effectiveEffort, targetModel, cand.RawJSON)
 			}
 		}
 
@@ -2016,20 +2016,82 @@ func applyEffortToOpenAIRequest(req map[string]any, effectiveEffort, providerID,
 	}
 }
 
-func applyEffortToAnthropicRequest(req map[string]any, effectiveEffort string) {
+func anthropicModelMaxOutput(profileJSON map[string]any, modelID string) int {
+	if profileJSON == nil || modelID == "" {
+		return 0
+	}
+	if mArr, ok := profileJSON["models"].([]any); ok {
+		for _, raw := range mArr {
+			if m, ok := raw.(map[string]any); ok {
+				if mid, _ := m["modelId"].(string); mid == modelID {
+					if mt := jsonInt(m["maxOutputTokens"]); mt > 0 {
+						return mt
+					}
+					return 16384
+				}
+			}
+		}
+	}
+	return 0
+}
+
+func applyEffortToAnthropicRequest(req map[string]any, effectiveEffort, modelID string, profileJSON map[string]any) {
 	eff := byok.NormalizeEffortValue(effectiveEffort)
 	if eff == "" || req == nil {
 		return
 	}
 	if eff == "none" {
 		delete(req, "thinking")
+		delete(req, "output_config")
+		return
+	}
+	if byok.IsAnthropicAdaptiveThinkingModel(modelID) {
+		if mapped := byok.MapEffortToAnthropicOutputEffort(eff, modelID); mapped != "" {
+			req["thinking"] = map[string]any{"type": "adaptive"}
+			req["output_config"] = map[string]any{"effort": mapped}
+			delete(req, "temperature")
+			delete(req, "top_p")
+		}
 		return
 	}
 	maxTokens := jsonInt(req["max_tokens"])
 	if maxTokens <= 0 {
 		maxTokens = 16384
 	}
-	budget := byok.MapEffortToAnthropicBudget(eff, maxTokens)
+	desiredBudget := byok.MapEffortToAnthropicBudget(eff, 0)
+	if desiredBudget <= 0 {
+		return
+	}
+	ceiling := anthropicModelMaxOutput(profileJSON, modelID)
+	if ceiling <= 0 {
+		ceiling = 64000
+	}
+	headroom := 4096
+	if desiredBudget >= 16384 && ceiling >= desiredBudget+8192 {
+		headroom = 8192
+	}
+	if maxTokens < desiredBudget+headroom {
+		rTarget := desiredBudget + headroom
+		if rTarget <= ceiling {
+			maxTokens = rTarget
+		} else if desiredBudget+4096 <= ceiling {
+			maxTokens = desiredBudget + 4096
+		} else {
+			maxTokens = ceiling
+		}
+	}
+	budget := desiredBudget
+	if maxTokens-budget < 4096 {
+		maxHeadroom := maxTokens / 2
+		if maxHeadroom > 4096 || maxHeadroom <= 0 {
+			maxHeadroom = 4096
+		}
+		clamped := maxTokens - maxHeadroom
+		if clamped < 1024 {
+			clamped = 1024
+		}
+		budget = clamped
+	}
 	if budget > 0 {
 		if maxTokens <= budget {
 			maxTokens = budget + 4096

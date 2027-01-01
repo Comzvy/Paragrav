@@ -3,6 +3,7 @@ package byok
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -66,6 +67,25 @@ func OpenCodeSessionID() string {
 	return openCodeSession
 }
 
+// OpenCodeSessionIDForKey derives a deterministic valid OpenCode-format session ID
+// (`ses_` + 12 hex + 14 base62 chars) scoped to sessionKey so concurrent conversations
+// get isolated upstream prompt-cache routing while remaining stable across turns.
+func OpenCodeSessionIDForKey(sessionKey string) string {
+	key := strings.TrimSpace(sessionKey)
+	if key == "" {
+		return openCodeSession
+	}
+	sum := sha256.Sum256([]byte(key))
+	var b strings.Builder
+	b.Grow(40)
+	b.WriteString("ses_")
+	b.WriteString(hex.EncodeToString(sum[:6]))
+	for i := 0; i < 14; i++ {
+		b.WriteByte(openCodeSessionAlphabet[int(sum[6+i])%len(openCodeSessionAlphabet)])
+	}
+	return b.String()
+}
+
 // OpenCodeDefaultModels returns the default OpenCode model catalog.
 func OpenCodeDefaultModels() []any {
 	return []any{
@@ -89,12 +109,18 @@ func IsOpenCodeHost(rawURL string) bool {
 // ApplyOpenCodeCompatHeaders adds the OpenCode-compatible client headers required
 // by the hosted inference gateway.
 func ApplyOpenCodeCompatHeaders(h http.Header, apiKey string) {
+	ApplyOpenCodeCompatHeadersForSession(h, apiKey, "")
+}
+
+// ApplyOpenCodeCompatHeadersForSession adds OpenCode compat headers with an optional
+// per-conversation session key (falls back to process-wide OpenCodeSessionID when empty).
+func ApplyOpenCodeCompatHeadersForSession(h http.Header, apiKey, sessionKey string) {
 	if h == nil {
 		return
 	}
 	h.Set("User-Agent", OpenCodeCLIUserAgent)
 	h.Set("x-opencode-client", OpenCodeClientName)
-	h.Set("x-opencode-session", openCodeSession)
+	h.Set("x-opencode-session", OpenCodeSessionIDForKey(sessionKey))
 	if key := strings.TrimSpace(apiKey); key != "" {
 		h.Set("Authorization", "Bearer "+key)
 	}

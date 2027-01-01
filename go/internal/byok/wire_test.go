@@ -738,14 +738,340 @@ func TestUpdateStepsReminderConditional(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GeminiToAnthropicRequest failed: %v", err)
 	}
-	if anthSys := asString(anthReq["system"]); !strings.Contains(anthSys, updateStepsReminderMarker) {
-		t.Fatalf("expected reminder in Anthropic system prompt, got %q", anthSys)
+	if sysBlocks, ok := anthReq["system"].([]any); !ok || len(sysBlocks) == 0 {
+		t.Fatalf("expected Anthropic system block array, got %#v", anthReq["system"])
+	} else {
+		blk := sysBlocks[0].(map[string]any)
+		if !strings.Contains(asString(blk["text"]), updateStepsReminderMarker) {
+			t.Fatalf("expected reminder in Anthropic system prompt, got %#v", blk)
+		}
+		cc, _ := blk["cache_control"].(map[string]any)
+		if cc == nil || cc["type"] != "ephemeral" {
+			t.Fatalf("expected Anthropic system cache_control ephemeral, got %#v", blk)
+		}
 	}
 	anthOtherReq, err := GeminiToAnthropicRequest(baseReq("You are helpful.", otherTool), "claude-3-7-sonnet", nil, false, "")
 	if err != nil {
 		t.Fatalf("GeminiToAnthropicRequest(other tool) failed: %v", err)
 	}
-	if strings.Contains(asString(anthOtherReq["system"]), updateStepsReminderMarker) {
-		t.Fatalf("unexpected Anthropic reminder when update_steps tool absent")
+	if sysBlocks, ok := anthOtherReq["system"].([]any); ok && len(sysBlocks) > 0 {
+		if txt, _ := sysBlocks[0].(map[string]any)["text"].(string); strings.Contains(txt, updateStepsReminderMarker) {
+			t.Fatalf("unexpected Anthropic reminder when update_steps absent")
+		}
 	}
+}
+
+func TestPerformanceBottleneckFixes(t *testing.T) {
+	// 1. Anthropic adaptive thinking (Claude 4.6+: thinking.type=adaptive + output_config.effort; no budget_tokens)
+	profileJSON := map[string]any{
+		"models": []any{
+			map[string]any{"modelId": "claude-sonnet-4-6", "maxOutputTokens": 16384},
+			map[string]any{"modelId": "claude-opus-4-6", "maxOutputTokens": 32768},
+			map[string]any{"modelId": "claude-sonnet-4-5-20250929", "maxOutputTokens": 16384},
+			map[string]any{"modelId": "claude-opus-4-7", "maxOutputTokens": 64000},
+		},
+	}
+	baseReq := func(maxOut int) map[string]any {
+		return map[string]any{
+			"systemInstruction": map[string]any{"parts": []any{map[string]any{"text": "Sys prompt"}}},
+			"contents": []any{
+				map[string]any{"role": "user", "parts": []any{map[string]any{"text": "Hello"}}},
+				map[string]any{"role": "model", "parts": []any{map[string]any{"text": "Hi"}}},
+				map[string]any{"role": "user", "parts": []any{map[string]any{"text": "Next"}}},
+			},
+			"generationConfig": map[string]any{"maxOutputTokens": maxOut},
+			"tools": []any{
+				map[string]any{"functionDeclarations": []any{
+					map[string]any{"name": "read_file", "description": "Read a file"},
+					map[string]any{"name": "write_file", "description": "Write a file"},
+				}},
+			},
+		}
+	}
+	anthHigh, err := GeminiToAnthropicRequest(baseReq(16384), "claude-sonnet-4-6", profileJSON, false, "high")
+	if err != nil {
+		t.Fatalf("GeminiToAnthropicRequest high failed: %v", err)
+	}
+	think46, _ := anthHigh["thinking"].(map[string]any)
+	if think46 == nil || think46["type"] != "adaptive" || think46["budget_tokens"] != nil {
+		t.Fatalf("expected adaptive thinking without budget_tokens on claude-sonnet-4-6, got %#v", think46)
+	}
+	if oc46, _ := anthHigh["output_config"].(map[string]any); oc46 == nil || oc46["effort"] != "high" {
+		t.Fatalf("expected output_config.effort=high on claude-sonnet-4-6, got %#v", anthHigh["output_config"])
+	}
+	anthOpus, err := GeminiToAnthropicRequest(baseReq(16384), "claude-opus-4-6", profileJSON, false, "high")
+	if err != nil {
+		t.Fatalf("GeminiToAnthropicRequest opus failed: %v", err)
+	}
+	if thinkOpus, _ := anthOpus["thinking"].(map[string]any); thinkOpus == nil || thinkOpus["type"] != "adaptive" {
+		t.Fatalf("expected adaptive thinking on claude-opus-4-6, got %#v", anthOpus["thinking"])
+	}
+	// Claude 4.6 clamps xhigh -> high; Claude 4.7 preserves xhigh/max.
+	anth47 := baseReq(16384)
+	anth47["generationConfig"] = map[string]any{"maxOutputTokens": 16384, "temperature": 0.5}
+	anthXHigh47, err := GeminiToAnthropicRequest(anth47, "claude-opus-4-7", profileJSON, false, "xhigh")
+	if err != nil {
+		t.Fatalf("GeminiToAnthropicRequest 4.7 xhigh failed: %v", err)
+	}
+	if oc47, _ := anthXHigh47["output_config"].(map[string]any); oc47 == nil || oc47["effort"] != "xhigh" {
+		t.Fatalf("expected claude-opus-4-7 output_config.effort=xhigh, got %#v", anthXHigh47["output_config"])
+	}
+	if _, hasTemp := anthXHigh47["temperature"]; hasTemp {
+		t.Fatalf("temperature must be deleted for adaptive thinking")
+	}
+	// Legacy Claude 4.5 retains budget_tokens + >= 4096 output headroom.
+	anthLegacy, err := GeminiToAnthropicRequest(baseReq(16384), "claude-sonnet-4-5-20250929", profileJSON, false, "high")
+	if err != nil {
+		t.Fatalf("GeminiToAnthropicRequest legacy failed: %v", err)
+	}
+	legacyThink, _ := anthLegacy["thinking"].(map[string]any)
+	if legacyThink == nil || legacyThink["type"] != "enabled" || asIntDefault(legacyThink["budget_tokens"]) <= 0 {
+		t.Fatalf("expected legacy enabled thinking on 4.5, got %#v", legacyThink)
+	}
+	legacyMax := asIntDefault(anthLegacy["max_tokens"])
+	legacyBudget := asIntDefault(legacyThink["budget_tokens"])
+	if legacyMax-legacyBudget < 4096 {
+		t.Fatalf("expected >=4096 output headroom on legacy 4.5, got budget=%d max_tokens=%d", legacyBudget, legacyMax)
+	}
+
+	// 2. Anthropic prompt caching breakpoints: system, last tool, penultimate message (<=4)
+	breakpoints := 0
+	if sysArr, ok := anthHigh["system"].([]any); ok && len(sysArr) > 0 {
+		if cc, _ := sysArr[0].(map[string]any)["cache_control"].(map[string]any); cc != nil && cc["type"] == "ephemeral" {
+			breakpoints++
+		}
+	}
+	if toolsArr, ok := anthHigh["tools"].([]any); ok && len(toolsArr) > 0 {
+		lastTool := toolsArr[len(toolsArr)-1].(map[string]any)
+		if cc, _ := lastTool["cache_control"].(map[string]any); cc != nil && cc["type"] == "ephemeral" {
+			breakpoints++
+		}
+	}
+	if msgs, ok := anthHigh["messages"].([]any); ok && len(msgs) >= 2 {
+		penBlocks := msgs[len(msgs)-2].(map[string]any)["content"].([]any)
+		if len(penBlocks) > 0 {
+			if cc, _ := penBlocks[len(penBlocks)-1].(map[string]any)["cache_control"].(map[string]any); cc != nil && cc["type"] == "ephemeral" {
+				breakpoints++
+			}
+		}
+	}
+	if breakpoints < 2 || breakpoints > 4 {
+		t.Fatalf("expected 2-3 Anthropic cache breakpoints, got %d", breakpoints)
+	}
+
+	// 3. Anthropic thinking signature & redacted_thinking round-trip across tool turns
+	sigSSE := strings.Join([]string{
+		`data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}`,
+		`data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Let me check."}}`,
+		`data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig_abc_123"}}`,
+		`data: {"type":"content_block_stop","index":0}`,
+		`data: {"type":"content_block_start","index":1,"content_block":{"type":"redacted_thinking","data":"redacted_xyz"}}`,
+		`data: {"type":"content_block_stop","index":1}`,
+		`data: {"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"tu_1","name":"read_file","input":{}}}`,
+		`data: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"path\":\"a.txt\"}"}}`,
+		`data: {"type":"content_block_stop","index":2}`,
+		`data: {"type":"message_delta","delta":{"stop_reason":"tool_use"}}`,
+		`data: {"type":"message_stop"}`,
+	}, "\n\n")
+	var evs []map[string]any
+	if err := StreamAnthropicSSEToCloudCode(strings.NewReader(sigSSE), func(ev map[string]any) error {
+		evs = append(evs, ev)
+		return nil
+	}, StreamOptions{}); err != nil {
+		t.Fatalf("StreamAnthropicSSEToCloudCode sig failed: %v", err)
+	}
+	var gotSig, gotRedacted bool
+	for _, ev := range evs {
+		parts := ev["response"].(map[string]any)["candidates"].([]any)[0].(map[string]any)["content"].(map[string]any)["parts"].([]any)
+		for _, rp := range parts {
+			p := rp.(map[string]any)
+			if p["thoughtSignature"] == "sig_abc_123" {
+				gotSig = true
+			}
+			if p["redactedThinking"] == true && p["thoughtSignature"] == "redacted_xyz" {
+				gotRedacted = true
+			}
+		}
+	}
+	if !gotSig || !gotRedacted {
+		t.Fatalf("expected signature & redacted_thinking captured: sig=%v redacted=%v", gotSig, gotRedacted)
+	}
+	// Replay back to Anthropic request
+	replayReq := map[string]any{
+		"contents": []any{
+			map[string]any{"role": "user", "parts": []any{map[string]any{"text": "Read"}}},
+			map[string]any{"role": "model", "parts": []any{
+				map[string]any{"text": "Let me check.", "thought": true, "thoughtSignature": "sig_abc_123"},
+				map[string]any{"text": "", "thought": true, "thoughtSignature": "redacted_xyz", "redactedThinking": true},
+				map[string]any{"functionCall": map[string]any{"id": "tu_1", "name": "read_file", "args": map[string]any{"path": "a.txt"}}},
+			}},
+		},
+	}
+	replayReqOut, err := GeminiToAnthropicRequest(replayReq, "claude-sonnet-4-6", nil, false, "")
+	if err != nil {
+		t.Fatalf("replay GeminiToAnthropicRequest failed: %v", err)
+	}
+	replayAsstBlocks := replayReqOut["messages"].([]any)[1].(map[string]any)["content"].([]any)
+	if len(replayAsstBlocks) < 3 {
+		t.Fatalf("expected thinking + redacted_thinking + tool_use blocks, got %#v", replayAsstBlocks)
+	}
+	b0 := replayAsstBlocks[0].(map[string]any)
+	b1 := replayAsstBlocks[1].(map[string]any)
+	if b0["type"] != "thinking" || b0["signature"] != "sig_abc_123" || b1["type"] != "redacted_thinking" || b1["data"] != "redacted_xyz" {
+		t.Fatalf("unexpected replayed thinking blocks: %#v %#v", b0, b1)
+	}
+
+	// 4. OpenAI reasoning_content replay for DeepSeek/OpenRouter vs omission for direct OpenAI
+	thoughtTurnReq := map[string]any{
+		"contents": []any{
+			map[string]any{"role": "user", "parts": []any{map[string]any{"text": "Solve"}}},
+			map[string]any{"role": "model", "parts": []any{
+				map[string]any{"text": "step 1 reasoning", "thought": true},
+				map[string]any{"functionCall": map[string]any{"id": "c1", "name": "read", "args": map[string]any{"p": "a"}}},
+			}},
+		},
+	}
+	orReq, err := GeminiToOpenAIRequest(thoughtTurnReq, "deepseek/deepseek-v4.1-flash", false, "high", "openrouter")
+	if err != nil {
+		t.Fatalf("openrouter request failed: %v", err)
+	}
+	orAsst := orReq["messages"].([]any)[1].(map[string]any)
+	if orAsst["reasoning_content"] != "step 1 reasoning" {
+		t.Fatalf("expected reasoning_content replayed on openrouter/deepseek, got %#v", orAsst)
+	}
+	oaiReq, err := GeminiToOpenAIRequest(thoughtTurnReq, "o3-mini", false, "high", "openai")
+	if err != nil {
+		t.Fatalf("direct openai request failed: %v", err)
+	}
+	oaiAsst := oaiReq["messages"].([]any)[1].(map[string]any)
+	if _, has := oaiAsst["reasoning_content"]; has {
+		t.Fatalf("direct openai must not send reasoning_content: %#v", oaiAsst)
+	}
+
+	// 5. OpenAI gpt-5 uses max_completion_tokens, strips temperature/top_p, omits reasoning_effort:"none" on strict models
+	gpt5Req := map[string]any{
+		"contents": []any{map[string]any{"role": "user", "parts": []any{map[string]any{"text": "Hi"}}}},
+		"generationConfig": map[string]any{"maxOutputTokens": 4096, "temperature": 0.7, "topP": 0.9},
+	}
+	gpt5Out, err := GeminiToOpenAIRequest(gpt5Req, "gpt-5", false, "none", "openai")
+	if err != nil {
+		t.Fatalf("gpt-5 req failed: %v", err)
+	}
+	if gpt5Out["max_completion_tokens"] != 4096 || gpt5Out["max_tokens"] != nil || gpt5Out["temperature"] != nil || gpt5Out["reasoning_effort"] != nil {
+		t.Fatalf("unexpected gpt-5 request: %#v", gpt5Out)
+	}
+	o3NoneOut, err := GeminiToOpenAIRequest(gpt5Req, "o3", false, "none", "openai")
+	if err != nil {
+		t.Fatalf("o3 none req failed: %v", err)
+	}
+	if _, has := o3NoneOut["reasoning_effort"]; has {
+		t.Fatalf("o3 must omit reasoning_effort when none: %#v", o3NoneOut)
+	}
+
+	// 6. ApplyGenAIThinkingEffortForModel for Gemini 3 and Gemini 2.5 Pro
+	g3 := ApplyGenAIThinkingEffortForModel(map[string]any{"contents": []any{}}, "high", "gemini-3-pro-preview")
+	g3Think := g3["generationConfig"].(map[string]any)["thinkingConfig"].(map[string]any)
+	if g3Think["thinkingLevel"] != "HIGH" || g3Think["thinkingBudget"] != nil {
+		t.Fatalf("expected Gemini 3 thinkingLevel=HIGH, got %#v", g3Think)
+	}
+	g25 := ApplyGenAIThinkingEffortForModel(map[string]any{"contents": []any{}}, "none", "gemini-2.5-pro")
+	g25Think := g25["generationConfig"].(map[string]any)["thinkingConfig"].(map[string]any)
+	if g25Think["thinkingBudget"] != 128 {
+		t.Fatalf("expected Gemini 2.5 Pro none thinkingBudget=128, got %#v", g25Think)
+	}
+
+	// 7. toolConfig/responseMimeType/fileData/functionResponse.name + malformed tool-call JSON
+	richReq := map[string]any{
+		"contents": []any{
+			map[string]any{"role": "user", "parts": []any{
+				map[string]any{"text": "Read doc"},
+				map[string]any{"fileData": map[string]any{"fileUri": "gs://bucket/file.pdf", "mimeType": "application/pdf"}},
+			}},
+			map[string]any{"role": "model", "parts": []any{map[string]any{"functionCall": map[string]any{"id": "c1", "name": "read_file", "args": map[string]any{}}}}},
+			map[string]any{"role": "user", "parts": []any{map[string]any{"functionResponse": map[string]any{"id": "c1", "name": "read_file", "response": map[string]any{"ok": true}}}}},
+		},
+		"toolConfig": map[string]any{"functionCallingConfig": map[string]any{"mode": "ANY", "allowedFunctionNames": []any{"read_file"}}},
+		"generationConfig": map[string]any{"responseMimeType": "application/json"},
+	}
+	richOut, err := GeminiToOpenAIRequest(richReq, "gpt-4o", false, "", "openai")
+	if err != nil {
+		t.Fatalf("rich request failed: %v", err)
+	}
+	if richOut["tool_choice"] == nil || richOut["response_format"] == nil {
+		t.Fatalf("expected tool_choice and response_format translated: %#v", richOut)
+	}
+	foundFileNote := false
+	foundToolName := false
+	for _, rawM := range richOut["messages"].([]any) {
+		m := rawM.(map[string]any)
+		if m["role"] == "tool" && m["name"] == "read_file" {
+			foundToolName = true
+		}
+		if s, ok := m["content"].(string); ok && strings.Contains(s, "gs://bucket/file.pdf") {
+			foundFileNote = true
+		}
+	}
+	if !foundFileNote || !foundToolName {
+		t.Fatalf("expected fileData note and tool message name, file=%v name=%v msgs=%#v", foundFileNote, foundToolName, richOut["messages"])
+	}
+
+	// 8. OpenRouter disablePromptCaching: true omits cache_control breakpoints via WithProfile
+	orCacheReq := map[string]any{
+		"systemInstruction": map[string]any{"parts": []any{map[string]any{"text": "Cached sys"}}},
+		"contents": []any{
+			map[string]any{"role": "user", "parts": []any{map[string]any{"text": "u1"}}},
+			map[string]any{"role": "model", "parts": []any{map[string]any{"text": "a1"}}},
+			map[string]any{"role": "user", "parts": []any{map[string]any{"text": "u2"}}},
+		},
+	}
+	orCached, err := GeminiToOpenAIRequestWithProfile(orCacheReq, "anthropic/claude-sonnet-4-6", nil, false, "", "openrouter")
+	if err != nil {
+		t.Fatalf("GeminiToOpenAIRequestWithProfile cached failed: %v", err)
+	}
+	orCachedSys := orCached["messages"].([]any)[0].(map[string]any)["content"].([]any)[0].(map[string]any)
+	if orCachedSys["cache_control"] == nil {
+		t.Fatalf("expected cache_control on OpenRouter Anthropic model when caching enabled")
+	}
+	orDisabled, err := GeminiToOpenAIRequestWithProfile(orCacheReq, "anthropic/claude-sonnet-4-6", map[string]any{"disablePromptCaching": true}, false, "", "openrouter")
+	if err != nil {
+		t.Fatalf("GeminiToOpenAIRequestWithProfile disabled failed: %v", err)
+	}
+	if orSysStr, ok := orDisabled["messages"].([]any)[0].(map[string]any)["content"].(string); !ok || orSysStr == "" {
+		t.Fatalf("expected plain string system content when disablePromptCaching=true, got %#v", orDisabled["messages"].([]any)[0])
+	}
+	orDisMsgs := orDisabled["messages"].([]any)
+	if penBlocks, ok := orDisMsgs[len(orDisMsgs)-2].(map[string]any)["content"].([]any); ok {
+		for _, rb := range penBlocks {
+			if b, ok := rb.(map[string]any); ok && b["cache_control"] != nil {
+				t.Fatalf("unexpected cache_control when disablePromptCaching=true: %#v", b)
+			}
+		}
+	}
+
+	// 9. Claude adaptive thinking classification sanity check
+	if IsAnthropicAdaptiveThinkingModel("claude-sonnet-4-6") != true || IsAnthropicAdaptiveThinkingModel("claude-opus-4-7") != true ||
+		IsAnthropicAdaptiveThinkingModel("claude-sonnet-4-5-20250929") != false || IsAnthropicAdaptiveThinkingModel("claude-3-7-sonnet") != false {
+		t.Fatalf("unexpected adaptive thinking model classification")
+	}
+
+	malformedOAI := ConvertOpenAIJSONToCloudCode(map[string]any{
+		"choices": []any{map[string]any{
+			"finish_reason": "tool_calls",
+			"message": map[string]any{"tool_calls": []any{
+				map[string]any{"id": "c_bad", "function": map[string]any{"name": "read_file", "arguments": "{not json"}},
+			}},
+		}},
+	}, 0)
+	malParts := malformedOAI["response"].(map[string]any)["candidates"].([]any)[0].(map[string]any)["content"].(map[string]any)["parts"].([]any)
+	if len(malParts) != 1 {
+		t.Fatalf("expected 1 warning part instead of bogus functionCall, got %#v", malParts)
+	}
+	if malParts[0].(map[string]any)["functionCall"] != nil || !strings.Contains(asString(malParts[0].(map[string]any)["text"]), "malformed tool call") {
+		t.Fatalf("expected malformed tool warning part, got %#v", malParts[0])
+	}
+}
+
+func asIntDefault(v any) int {
+	n, _ := asInt(v)
+	return n
 }

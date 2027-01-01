@@ -286,6 +286,12 @@ func NormalizeSchemaTypes(node any, depth int) (any, error) {
 func MapEffortToAnthropicBudget(effort string, maxTokens int) int {
 	return ib.MapEffortToAnthropicBudget(effort, maxTokens)
 }
+func IsAnthropicAdaptiveThinkingModel(modelID string) bool {
+	return ib.IsAnthropicAdaptiveThinkingModel(modelID)
+}
+func MapEffortToAnthropicOutputEffort(effort, modelID string) string {
+	return ib.MapEffortToAnthropicOutputEffort(effort, modelID)
+}
 func MapEffortToGeminiLevel(effort string) string { return ib.MapEffortToGeminiLevel(effort) }
 func OpenAIUsageToGemini(usage map[string]any) map[string]any {
 	return ib.OpenAIUsageToGemini(usage)

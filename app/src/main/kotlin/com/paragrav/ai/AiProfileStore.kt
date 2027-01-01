@@ -284,21 +284,35 @@ object AiProfileStore {
             }
         }
 
-        // 2. Normalized vendor/date-suffix match (e.g., google/gemini-2.5-pro-preview <-> gemini-2.5-pro)
+        // 2. Normalized vendor/date-suffix match (exact normalized first, then closest-length substring)
         val reqNorm = normalizeModelKey(req)
         if (reqNorm.isNotEmpty()) {
             for (m in target.enabledModelIds) {
-                val candNorm = normalizeModelKey(m)
-                if (candNorm == reqNorm || candNorm.contains(reqNorm) || reqNorm.contains(candNorm)) {
-                    return m
-                }
+                if (normalizeModelKey(m) == reqNorm) return m
             }
             for (m in target.allModelIds) {
-                val candNorm = normalizeModelKey(m)
-                if (candNorm == reqNorm || candNorm.contains(reqNorm) || reqNorm.contains(candNorm)) {
-                    return m
-                }
+                if (normalizeModelKey(m) == reqNorm) return m
             }
+            fun closestSubstring(cands: List<String>): String {
+                var best = ""
+                var bestDiff = Int.MAX_VALUE
+                for (m in cands) {
+                    val candNorm = normalizeModelKey(m)
+                    if (candNorm.isEmpty()) continue
+                    if (candNorm.contains(reqNorm) || reqNorm.contains(candNorm)) {
+                        val diff = kotlin.math.abs(candNorm.length - reqNorm.length)
+                        if (diff < bestDiff) {
+                            bestDiff = diff
+                            best = m
+                        }
+                    }
+                }
+                return best
+            }
+            val exactEnabled = closestSubstring(target.enabledModelIds)
+            if (exactEnabled.isNotEmpty()) return exactEnabled
+            val exactAll = closestSubstring(target.allModelIds)
+            if (exactAll.isNotEmpty()) return exactAll
         }
 
         // 3. Same provider family passthrough
@@ -321,11 +335,30 @@ object AiProfileStore {
         return req
     }
 
+    private fun hasShortOpenAIReasoningToken(lower: String): Boolean {
+        var start = 0
+        while (start < lower.length) {
+            val pos = lower.indexOf('o', start)
+            if (pos < 0) return false
+            val prevOk = pos == 0 || !lower[pos - 1].isLetterOrDigit()
+            if (prevOk && pos + 1 < lower.length) {
+                val d = lower[pos + 1]
+                if ((d == '1' || d == '3' || d == '4') &&
+                    (pos + 2 == lower.length || !lower[pos + 2].isLetterOrDigit())
+                ) {
+                    return true
+                }
+            }
+            start = pos + 1
+        }
+        return false
+    }
+
     @JvmStatic
     fun isReasoningModelId(id: String?): Boolean {
         if (id == null) return false
         val lower = id.lowercase(Locale.US)
-        return lower.contains("o1") || lower.contains("o3") || lower.contains("o4") ||
+        return hasShortOpenAIReasoningToken(lower) ||
             lower.contains("reasoner") || lower.contains("-r1") || lower.contains("/r1") ||
             lower.contains("qwq") || lower.contains("thinking") ||
             lower.contains("claude-3-7") || lower.contains("claude-sonnet-4") ||

@@ -88,6 +88,11 @@ class GoByokSidecarTest {
             val env = HashMap<String, String>()
             GoByokSidecar.applyAuthToken(env, token)
             assertEq("token passed by environment", token, env[GoByokSidecar.AUTH_TOKEN_ENV])
+
+            val reqObj = org.json.JSONObject().put("model", "old").put("request", org.json.JSONObject().put("k", "v"))
+            val built = org.json.JSONObject(GoByokSidecar.buildInferenceRequestBody("agy-byok::auto::m1", reqObj))
+            assertEq("built body pins model", "agy-byok::auto::m1", built.getString("model"))
+            assertEq("original req not mutated", "old", reqObj.getString("model"))
         } finally {
             deleteTree(root)
         }

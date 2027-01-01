@@ -550,7 +550,22 @@ func TestLocalHardeningLoopbackNilCtxArrayToolAndMultiPartTruncation(t *testing.
 	}
 	truncateSingleMessageContent(multiPartMsg, 80, false)
 	parts := multiPartMsg["content"].([]any)
-	if gotP2 := parts[1].(map[string]any)["text"].(string); gotP2 != "" {
-		t.Fatalf("second text part was not emptied after budget exhausted: len=%d", len(gotP2))
+	if len(parts) < 2 || parts[1].(map[string]any)["text"] != "" {
+		t.Fatalf("second text part was not emptied after budget exhausted: %#v", parts)
+	}
+
+	// Custom loopback provider must NOT silently auto-compact by default; explicit flag enables it.
+	loopbackSpec := &ProfileSpec{
+		ID:           "custom-litellm",
+		ProviderID:   "custom",
+		BaseURL:      "http://127.0.0.1:4000/v1",
+		WireProtocol: "openai",
+	}
+	if ShouldCompactLocalPrompt(loopbackSpec) {
+		t.Fatal("custom loopback provider should not auto-compact by default")
+	}
+	loopbackSpec.RawJSON = map[string]any{"compactLocalPrompt": true}
+	if !ShouldCompactLocalPrompt(loopbackSpec) {
+		t.Fatal("custom loopback provider with compactLocalPrompt=true should compact")
 	}
 }

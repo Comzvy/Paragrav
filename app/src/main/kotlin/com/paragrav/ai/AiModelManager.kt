@@ -1940,7 +1940,41 @@ object AiModelManager {
             val explicitDisabled = rawExplicitDisabled && efforts.isEmpty()
             var thinking = apiSupportsReasoning || (!explicitDisabled && AiProfileStore.isReasoningModelId(id))
             if (efforts.isEmpty() && thinking && !explicitDisabled && !isLoopback) {
-                efforts = if (isAnthropic) listOf("none", "low", "medium", "high") else listOf("low", "medium", "high")
+                val lowId = id.lowercase(Locale.US)
+                val baseLowId = if (lowId.contains('/')) lowId.substringAfterLast('/') else lowId
+                if (isAnthropic) {
+                    efforts = if (GeminiWireTranslator.isAnthropicAdaptiveThinkingModel(id)) {
+                        if (GeminiWireTranslator.mapEffortToAnthropicOutputEffort("xhigh", id) == "xhigh") {
+                            listOf("none", "low", "medium", "high", "xhigh", "max")
+                        } else {
+                            listOf("none", "low", "medium", "high", "max")
+                        }
+                    } else {
+                        listOf("none", "low", "medium", "high")
+                    }
+                } else {
+                    val isKnownEffortFamily = AiProfileStore.isReasoningModelId(id) ||
+                        lowId.contains("claude") ||
+                        lowId.contains("gemini-2.5") ||
+                        lowId.contains("gemini-3") ||
+                        lowId.contains("grok-3-mini") ||
+                        lowId.contains("grok-4")
+                    if (isKnownEffortFamily) {
+                        val rejectsNone = (!GeminiWireTranslator.isAnthropicAdaptiveThinkingModel(id) &&
+                            (baseLowId.contains("deepseek-reasoner") || baseLowId.contains("deepseek-r1"))) ||
+                            (baseLowId.contains("gemini-") && baseLowId.contains("pro")) ||
+                            baseLowId == "o1" || baseLowId.startsWith("o1-") ||
+                            baseLowId == "o3" || baseLowId.startsWith("o3-") ||
+                            baseLowId == "o4" || baseLowId.startsWith("o4-") ||
+                            baseLowId == "gpt-5" || baseLowId.startsWith("gpt-5-") || baseLowId.startsWith("gpt-5.") ||
+                            baseLowId == "gpt-6" || baseLowId.startsWith("gpt-6-") || baseLowId.startsWith("gpt-6.")
+                        efforts = if (rejectsNone) {
+                            listOf("low", "medium", "high")
+                        } else {
+                            listOf("none", "low", "medium", "high")
+                        }
+                    }
+                }
                 defEffort = AiProfileStore.pickDefaultEffort(efforts, apiDefault)
             }
 
@@ -2712,7 +2746,7 @@ object AiModelManager {
                     AiProfileStore.findModelSupportedEfforts(cand, targetModel)
                 )
                 if (effectiveEffort.isNotEmpty()) {
-                    applyEffortToAnthropicRequest(attemptReq, effectiveEffort)
+                    applyEffortToAnthropicRequest(attemptReq, effectiveEffort, targetModel, cand.rawJson)
                 }
 
                 val res = attemptNativeAnthropic(cand, attemptReq, cooldownMs, trackedOut)
@@ -3952,11 +3986,30 @@ object AiModelManager {
 
     @JvmStatic
     internal fun applyOpenCodeCompatHeaders(conn: HttpURLConnection?, apiKey: String?) {
+        applyOpenCodeCompatHeadersForSession(conn, apiKey, null)
+    }
+
+    @JvmStatic
+    internal fun applyOpenCodeCompatHeadersForSession(conn: HttpURLConnection?, apiKey: String?, sessionKey: String?) {
         if (conn == null) return
         val key = apiKey?.trim().orEmpty()
         conn.setRequestProperty("User-Agent", OPENCODE_CLI_USER_AGENT)
         conn.setRequestProperty("x-opencode-client", OPENCODE_CLIENT_NAME)
-        conn.setRequestProperty("x-opencode-session", openCodeSessionId)
+        val trimmedSession = sessionKey?.trim().orEmpty()
+        val sessId = if (trimmedSession.isNotEmpty()) {
+            val digest = java.security.MessageDigest.getInstance("SHA-256").digest(trimmedSession.toByteArray(StandardCharsets.UTF_8))
+            val hexPart = digest.take(6).joinToString("") { String.format(Locale.US, "%02x", it) }
+            val alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+            val sb = StringBuilder(40)
+            sb.append("ses_").append(hexPart)
+            for (i in 0 until 14) {
+                sb.append(alphabet[(digest[6 + i].toInt() and 0xff) % alphabet.length])
+            }
+            sb.toString()
+        } else {
+            openCodeSessionId
+        }
+        conn.setRequestProperty("x-opencode-session", sessId)
         if (key.isNotEmpty()) {
             conn.setRequestProperty("Authorization", "Bearer $key")
         }
@@ -4184,7 +4237,7 @@ object AiModelManager {
             }
         )
         if (normEffort.isNotEmpty() && "none" != normEffort) {
-            applyEffortToAnthropicRequest(out, normEffort)
+            applyEffortToAnthropicRequest(out, normEffort, model, profileJson)
         }
 
         return out
@@ -4211,16 +4264,56 @@ object AiModelManager {
     }
 
     @JvmStatic
-    internal fun applyEffortToAnthropicRequest(req: JSONObject, effectiveEffort: String) {
+    internal fun applyEffortToAnthropicRequest(
+        req: JSONObject,
+        effectiveEffort: String,
+        modelId: String = "",
+        profileJson: JSONObject? = null
+    ) {
         val eff = AiProfileStore.normalizeEffortValue(effectiveEffort)
         if (eff.isEmpty()) return
         if ("none" == eff) {
             req.remove("thinking")
+            req.remove("output_config")
+            return
+        }
+        if (GeminiWireTranslator.isAnthropicAdaptiveThinkingModel(modelId)) {
+            val mapped = GeminiWireTranslator.mapEffortToAnthropicOutputEffort(eff, modelId)
+            if (mapped.isNotEmpty()) {
+                req.put("thinking", JSONObject().put("type", "adaptive"))
+                req.put("output_config", JSONObject().put("effort", mapped))
+                req.remove("temperature")
+                req.remove("top_p")
+            }
             return
         }
         var maxTokens = req.optInt("max_tokens", 16384)
         if (maxTokens <= 0) maxTokens = 16384
-        val budget = GeminiWireTranslator.mapEffortToAnthropicBudget(eff, maxTokens)
+        val desiredBudget = GeminiWireTranslator.mapEffortToAnthropicBudget(eff, 0)
+        if (desiredBudget <= 0) return
+        var modelMaxOutput = 0
+        if (profileJson != null && modelId.isNotEmpty()) {
+            val mArr = profileJson.optJSONArray("models")
+            if (mArr != null) {
+                for (i in 0 until mArr.length()) {
+                    val m = mArr.optJSONObject(i)
+                    if (m != null && modelId == m.optString("modelId")) {
+                        modelMaxOutput = m.optLong("maxOutputTokens", 16384L).toInt()
+                        break
+                    }
+                }
+            }
+        }
+        val ceiling = if (modelMaxOutput > 0) modelMaxOutput else 64000
+        val headroom = if (desiredBudget >= 16384 && ceiling >= desiredBudget + 8192) 8192 else 4096
+        if (maxTokens < desiredBudget + headroom) {
+            maxTokens = minOf(ceiling, desiredBudget + headroom)
+        }
+        var budget = desiredBudget
+        if (maxTokens - budget < 4096) {
+            val maxHeadroom = if (maxTokens / 2 in 1..4096) maxTokens / 2 else 4096
+            budget = maxOf(1024, maxTokens - maxHeadroom)
+        }
         if (budget > 0) {
             if (maxTokens <= budget) {
                 maxTokens = budget + 4096

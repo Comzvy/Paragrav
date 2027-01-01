@@ -78,6 +78,7 @@ func EstimateApproxPromptTokens(payload any) int {
 		return 0
 	}
 	textChars := 0
+	denseChars := 0
 	imageTokens := 0
 
 	var walk func(node any, depth int)
@@ -90,7 +91,17 @@ func EstimateApproxPromptTokens(payload any) int {
 			if strings.HasPrefix(v, "data:image/") && strings.Contains(v, ";base64,") {
 				imageTokens += visionImageFlatTokens
 			} else {
-				textChars += utf8.RuneCountInString(v)
+				runes := utf8.RuneCountInString(v)
+				textChars += runes
+				if v != "" {
+					for _, r := range v {
+						if r > 127 || (r < 32 && r != '\n' && r != '\r' && r != '\t') {
+							denseChars += 2
+						} else if strings.ContainsRune("{}[]()<>\";\\=|&!?", r) {
+							denseChars++
+						}
+					}
+				}
 			}
 		case bool:
 			if v {
@@ -142,7 +153,20 @@ func EstimateApproxPromptTokens(payload any) int {
 	if textChars == 0 && imageTokens == 0 {
 		return 1
 	}
-	est := (textChars+3)/4 + imageTokens
+	base := (textChars + 3) / 4
+	if textChars > 0 {
+		// Add a modest extra allowance for dense code/JSON punctuation and non-ASCII UTF-8 characters
+		// (typically ~2.5-3.5 chars/token) while preserving plain ASCII prose at ~4 chars/token.
+		denseRatio := float64(denseChars) / float64(textChars)
+		if denseRatio > 0.12 {
+			factor := 1.0 + math.Min(0.35, (denseRatio-0.12)*0.5)
+			adj := int(math.Round(float64(base) * factor))
+			if adj > base {
+				base = adj
+			}
+		}
+	}
+	est := base + imageTokens
 	if est < 1 {
 		return 1
 	}
@@ -535,6 +559,290 @@ func safeParseJSONObject(rawStr string) map[string]any {
 	return map[string]any{}
 }
 
+// parseStrictJSONObject parses raw tool-call arguments as a JSON object. Empty input is treated
+// as an empty object; malformed non-empty JSON returns ok=false so callers can avoid invoking
+// tools with bogus empty arguments.
+func parseStrictJSONObject(rawStr string) (map[string]any, bool) {
+	trimmed := strings.TrimSpace(rawStr)
+	if trimmed == "" {
+		return map[string]any{}, true
+	}
+	var parsed any
+	if err := json.Unmarshal([]byte(trimmed), &parsed); err != nil {
+		return nil, false
+	}
+	m, ok := parsed.(map[string]any)
+	if !ok || m == nil {
+		return nil, false
+	}
+	return m, true
+}
+
+func geminiToOpenAIToolChoice(req map[string]any) any {
+	if req == nil {
+		return nil
+	}
+	toolCfg := firstMap(req["toolConfig"], req["tool_config"])
+	if toolCfg == nil {
+		return nil
+	}
+	fcc := firstMap(toolCfg["functionCallingConfig"], toolCfg["function_calling_config"])
+	if fcc == nil {
+		return nil
+	}
+	switch strings.ToUpper(strings.TrimSpace(asString(fcc["mode"]))) {
+	case "NONE":
+		return "none"
+	case "AUTO":
+		return "auto"
+	case "ANY":
+		allowed := firstSlice(fcc["allowedFunctionNames"], fcc["allowed_function_names"])
+		if len(allowed) == 1 {
+			if onlyFn := strings.TrimSpace(asString(allowed[0])); onlyFn != "" {
+				return map[string]any{
+					"type":     "function",
+					"function": map[string]any{"name": onlyFn},
+				}
+			}
+		}
+		return "required"
+	default:
+		return nil
+	}
+}
+
+func geminiToAnthropicToolChoice(req map[string]any) any {
+	if req == nil {
+		return nil
+	}
+	toolCfg := firstMap(req["toolConfig"], req["tool_config"])
+	if toolCfg == nil {
+		return nil
+	}
+	fcc := firstMap(toolCfg["functionCallingConfig"], toolCfg["function_calling_config"])
+	if fcc == nil {
+		return nil
+	}
+	switch strings.ToUpper(strings.TrimSpace(asString(fcc["mode"]))) {
+	case "NONE":
+		return map[string]any{"type": "none"}
+	case "AUTO":
+		return map[string]any{"type": "auto"}
+	case "ANY":
+		allowed := firstSlice(fcc["allowedFunctionNames"], fcc["allowed_function_names"])
+		if len(allowed) == 1 {
+			if onlyFn := strings.TrimSpace(asString(allowed[0])); onlyFn != "" {
+				return map[string]any{"type": "tool", "name": onlyFn}
+			}
+		}
+		return map[string]any{"type": "any"}
+	default:
+		return nil
+	}
+}
+
+func geminiToOpenAIResponseFormat(req map[string]any) map[string]any {
+	if req == nil {
+		return nil
+	}
+	genCfg := firstMap(req["generationConfig"], req["generation_config"])
+	if genCfg == nil {
+		return nil
+	}
+	mime := strings.TrimSpace(asString(genCfg["responseMimeType"]))
+	if mime == "" {
+		mime = strings.TrimSpace(asString(genCfg["response_mime_type"]))
+	}
+	if !strings.EqualFold(mime, "application/json") {
+		return nil
+	}
+	if respSchema := firstMap(genCfg["responseSchema"], genCfg["response_schema"]); respSchema != nil {
+		if normSchema, err := NormalizeSchemaTypes(respSchema, 0); err == nil {
+			return map[string]any{
+				"type": "json_schema",
+				"json_schema": map[string]any{
+					"name":   "response",
+					"schema": normSchema,
+				},
+			}
+		}
+	}
+	return map[string]any{"type": "json_object"}
+}
+
+func epochCacheControl() map[string]any {
+	return map[string]any{"type": "ephemeral"}
+}
+
+func shouldCacheAnthropicRequest(profileJSON map[string]any, modelID string) bool {
+	if profileJSON != nil && asBool(profileJSON["disablePromptCaching"], false) {
+		return false
+	}
+	m := strings.ToLower(strings.TrimSpace(modelID))
+	if strings.Contains(m, "claude-2") || strings.Contains(m, "claude-instant") {
+		return false
+	}
+	return true
+}
+
+func shouldCacheOpenRouterAnthropic(providerID, modelID string, profileJSON map[string]any) bool {
+	if !strings.EqualFold(strings.TrimSpace(providerID), "openrouter") {
+		return false
+	}
+	if profileJSON != nil && asBool(profileJSON["disablePromptCaching"], false) {
+		return false
+	}
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(modelID)), "anthropic/") || strings.HasPrefix(strings.ToLower(strings.TrimSpace(modelID)), "claude-")
+}
+
+func blockSupportsCacheControl(block map[string]any) bool {
+	if block == nil {
+		return false
+	}
+	switch asString(block["type"]) {
+	case "text", "tool_use", "tool_result", "image", "document":
+		return true
+	default:
+		return false
+	}
+}
+
+func attachCacheControlToLastBlock(messages []any, msgIndex int) bool {
+	if msgIndex < 0 || msgIndex >= len(messages) {
+		return false
+	}
+	msg, ok := messages[msgIndex].(map[string]any)
+	if !ok || msg == nil {
+		return false
+	}
+	blocks, ok := msg["content"].([]any)
+	if !ok {
+		return false
+	}
+	for i := len(blocks) - 1; i >= 0; i-- {
+		b, ok := blocks[i].(map[string]any)
+		if ok && blockSupportsCacheControl(b) {
+			b["cache_control"] = epochCacheControl()
+			return true
+		}
+	}
+	return false
+}
+
+func attachCacheControlToLastOpenRouterTextBlock(messages []any, msgIndex int) bool {
+	if msgIndex < 0 || msgIndex >= len(messages) {
+		return false
+	}
+	msg, ok := messages[msgIndex].(map[string]any)
+	if !ok || msg == nil {
+		return false
+	}
+	blocks, ok := msg["content"].([]any)
+	if !ok {
+		return false
+	}
+	for i := len(blocks) - 1; i >= 0; i-- {
+		b, ok := blocks[i].(map[string]any)
+		if ok && asString(b["type"]) == "text" {
+			b["cache_control"] = epochCacheControl()
+			return true
+		}
+	}
+	return false
+}
+
+func isOpenRouterReasoningReplayModel(modelID, providerID string) bool {
+	if strings.EqualFold(strings.TrimSpace(providerID), "openrouter") {
+		return true
+	}
+	m := strings.ToLower(strings.TrimSpace(modelID))
+	if idx := strings.LastIndex(m, "/"); idx >= 0 {
+		m = m[idx+1:]
+	}
+	return strings.Contains(m, "deepseek") || strings.Contains(m, "kimi") ||
+		strings.Contains(m, "glm") || strings.Contains(m, "qwen3") ||
+		strings.Contains(m, "qwq") || strings.Contains(m, "magistral") ||
+		strings.Contains(m, "k2") || strings.Contains(m, "thinking")
+}
+
+func parseClaudeMajorMinor(modelID string) (major int, minor int, ok bool) {
+	m := strings.ToLower(strings.TrimSpace(modelID))
+	if idx := strings.LastIndex(m, "/"); idx >= 0 {
+		m = m[idx+1:]
+	}
+	if !strings.Contains(m, "claude") {
+		return 0, 0, false
+	}
+	fields := strings.FieldsFunc(m, func(r rune) bool {
+		return r == '-' || r == '.' || r == '_' || r == ':' || r == '@'
+	})
+	seenClaude := false
+	gotMajor := false
+	for _, tok := range fields {
+		if !seenClaude {
+			if strings.Contains(tok, "claude") {
+				seenClaude = true
+			}
+			continue
+		}
+		if tok == "" {
+			continue
+		}
+		allDigits := true
+		for _, ch := range tok {
+			if ch < '0' || ch > '9' {
+				allDigits = false
+				break
+			}
+		}
+		if !allDigits {
+			continue
+		}
+		n := 0
+		for _, ch := range tok {
+			n = n*10 + int(ch-'0')
+		}
+		if !gotMajor {
+			major = n
+			gotMajor = true
+			continue
+		}
+		// Dates like 20250514 (8 digits) follow the major version on Claude 4.0 IDs.
+		if len(tok) <= 2 && n < 100 {
+			minor = n
+		}
+		break
+	}
+	return major, minor, gotMajor
+}
+
+// IsAnthropicAdaptiveThinkingModel reports whether an Anthropic model supports
+// adaptive thinking (`thinking.type="adaptive"` + `output_config.effort`),
+// i.e. Claude 4.6+ (major == 4 && minor >= 6) or Claude 5+.
+func IsAnthropicAdaptiveThinkingModel(modelID string) bool {
+	major, minor, ok := parseClaudeMajorMinor(modelID)
+	if !ok {
+		return false
+	}
+	return major >= 5 || (major == 4 && minor >= 6)
+}
+
+// MapEffortToAnthropicOutputEffort maps canonical reasoning effort to Anthropic
+// `output_config.effort` for adaptive thinking models.
+func MapEffortToAnthropicOutputEffort(effort, modelID string) string {
+	norm := NormalizeEffortValue(effort)
+	if norm == "" || norm == "none" {
+		return ""
+	}
+	if norm == "minimal" {
+		norm = "low"
+	}
+	if major, minor, ok := parseClaudeMajorMinor(modelID); ok && major == 4 && minor == 6 && norm == "xhigh" {
+		return "high"
+	}
+	return norm
+}
+
 // MapEffortToAnthropicBudget maps canonical reasoning effort into an Anthropic thinking budget_tokens value.
 func MapEffortToAnthropicBudget(effort string, maxTokens int) int {
 	norm := NormalizeEffortValue(effort)
@@ -726,6 +1034,20 @@ func GeminiToOpenAIRequest(
 	reasoningEffort string,
 	providerID string,
 ) (map[string]any, error) {
+	return GeminiToOpenAIRequestWithProfile(geminiReq, actualModelID, nil, stream, reasoningEffort, providerID)
+}
+
+// GeminiToOpenAIRequestWithProfile translates a Gemini GenerateContentRequest into an
+// OpenAI Chat Completions payload while honoring profile flags (e.g. disablePromptCaching
+// for OpenRouter Anthropic models).
+func GeminiToOpenAIRequestWithProfile(
+	geminiReq map[string]any,
+	actualModelID string,
+	profileJSON map[string]any,
+	stream bool,
+	reasoningEffort string,
+	providerID string,
+) (map[string]any, error) {
 	req := geminiReq
 	if req == nil {
 		req = map[string]any{}
@@ -739,10 +1061,12 @@ func GeminiToOpenAIRequest(
 	}
 
 	if normEffort := NormalizeEffortValue(reasoningEffort); normEffort != "" {
-		if strings.EqualFold(providerID, "openrouter") {
-			out["reasoning"] = map[string]any{"effort": normEffort}
-		} else {
-			out["reasoning_effort"] = normEffort
+		if !(normEffort == "none" && modelRejectsNoneEffort(actualModelID)) {
+			if strings.EqualFold(providerID, "openrouter") {
+				out["reasoning"] = map[string]any{"effort": normEffort}
+			} else {
+				out["reasoning_effort"] = normEffort
+			}
 		}
 	}
 
@@ -761,6 +1085,7 @@ func GeminiToOpenAIRequest(
 		})
 	}
 
+	canReplayReasoning := !strings.EqualFold(providerID, "openai") && isOpenRouterReasoningReplayModel(actualModelID, providerID)
 	contents, _ := req["contents"].([]any)
 	tracker := newToolCallIDTracker()
 	toolSeq := 0
@@ -781,6 +1106,7 @@ func GeminiToOpenAIRequest(
 
 		if role == "model" || role == "assistant" {
 			var textBuf strings.Builder
+			var reasoningBuf strings.Builder
 			var toolCalls []any
 			var toolResponses []any
 			for _, rawPart := range parts {
@@ -789,6 +1115,11 @@ func GeminiToOpenAIRequest(
 					continue
 				}
 				if asBool(p["thought"], false) {
+					if canReplayReasoning {
+						if th := asString(p["text"]); th != "" {
+							reasoningBuf.WriteString(th)
+						}
+					}
 					continue
 				}
 				if txt, ok := p["text"].(string); ok {
@@ -800,11 +1131,15 @@ func GeminiToOpenAIRequest(
 					frCallID := tracker.resolveResponseID(frName, strings.TrimSpace(asString(fr["id"])))
 					toolSeq++
 					frCallID = sanitizeToolCallID(frCallID, "call_"+frName, toolSeq)
-					toolResponses = append(toolResponses, map[string]any{
+					toolMsg := map[string]any{
 						"role":         "tool",
 						"tool_call_id": frCallID,
 						"content":      stringifyToolResponse(fr["response"]),
-					})
+					}
+					if frName != "" {
+						toolMsg["name"] = frName
+					}
+					toolResponses = append(toolResponses, toolMsg)
 					continue
 				}
 				if fc := firstMap(p["functionCall"], p["function_call"]); fc != nil {
@@ -834,10 +1169,12 @@ func GeminiToOpenAIRequest(
 					})
 				}
 			}
-			if textBuf.Len() > 0 || len(toolCalls) > 0 {
+			if textBuf.Len() > 0 || len(toolCalls) > 0 || reasoningBuf.Len() > 0 {
 				var contentVal any
 				if textBuf.Len() > 0 {
 					contentVal = textBuf.String()
+				} else if len(toolCalls) > 0 {
+					contentVal = ""
 				}
 				asst := map[string]any{
 					"role":    "assistant",
@@ -845,6 +1182,9 @@ func GeminiToOpenAIRequest(
 				}
 				if len(toolCalls) > 0 {
 					asst["tool_calls"] = toolCalls
+				}
+				if reasoningBuf.Len() > 0 && canReplayReasoning {
+					asst["reasoning_content"] = reasoningBuf.String()
 				}
 				messages = append(messages, asst)
 			}
@@ -865,11 +1205,15 @@ func GeminiToOpenAIRequest(
 					callID := tracker.resolveResponseID(name, strings.TrimSpace(asString(fr["id"])))
 					toolSeq++
 					callID = sanitizeToolCallID(callID, "call_"+name, toolSeq)
-					toolResponses = append(toolResponses, map[string]any{
+					toolMsg := map[string]any{
 						"role":         "tool",
 						"tool_call_id": callID,
 						"content":      stringifyToolResponse(fr["response"]),
-					})
+					}
+					if name != "" {
+						toolMsg["name"] = name
+					}
+					toolResponses = append(toolResponses, toolMsg)
 					continue
 				}
 				if inline := firstMap(p["inlineData"], p["inline_data"]); inline != nil {
@@ -889,6 +1233,36 @@ func GeminiToOpenAIRequest(
 								"url": "data:" + mime + ";base64," + data,
 							},
 						})
+					}
+					continue
+				}
+				if fileData := firstMap(p["fileData"], p["file_data"]); fileData != nil {
+					uri := strings.TrimSpace(asString(fileData["fileUri"]))
+					if uri == "" {
+						uri = strings.TrimSpace(asString(fileData["file_uri"]))
+					}
+					mime := strings.TrimSpace(asString(fileData["mimeType"]))
+					if mime == "" {
+						mime = strings.TrimSpace(asString(fileData["mime_type"]))
+					}
+					if uri != "" {
+						if (strings.HasPrefix(mime, "image/") || mime == "") && (strings.HasPrefix(uri, "https://") || strings.HasPrefix(uri, "http://") || strings.HasPrefix(uri, "data:")) {
+							hasMedia = true
+							contentBlocks = append(contentBlocks, map[string]any{
+								"type": "image_url",
+								"image_url": map[string]any{
+									"url": uri,
+								},
+							})
+						} else {
+							note := "[Attached file: " + uri
+							if mime != "" {
+								note += " (" + mime + ")"
+							}
+							note += "]"
+							plainText.WriteString(note)
+							contentBlocks = append(contentBlocks, map[string]any{"type": "text", "text": note})
+						}
 					}
 					continue
 				}
@@ -913,6 +1287,24 @@ func GeminiToOpenAIRequest(
 					"content": plainText.String(),
 				})
 			}
+		}
+	}
+
+	if shouldCacheOpenRouterAnthropic(providerID, actualModelID, profileJSON) {
+		for i := range messages {
+			if m, ok := messages[i].(map[string]any); ok && asString(m["role"]) == "system" {
+				if sysStr := asString(m["content"]); sysStr != "" {
+					m["content"] = []any{map[string]any{
+						"type":          "text",
+						"text":          sysStr,
+						"cache_control": epochCacheControl(),
+					}}
+				}
+				break
+			}
+		}
+		if len(messages) >= 2 {
+			attachCacheControlToLastOpenRouterTextBlock(messages, len(messages)-2)
 		}
 	}
 	out["messages"] = messages
@@ -963,8 +1355,16 @@ func GeminiToOpenAIRequest(
 		}
 	}
 
+	// ToolConfig -> tool_choice
+	if tc := geminiToOpenAIToolChoice(req); tc != nil {
+		out["tool_choice"] = tc
+	}
+
 	// GenerationConfig
 	isDirectOpenAIReasoning := strings.EqualFold(providerID, "openai") && isOpenAIOSeriesReasoningModel(actualModelID)
+	if respFmt := geminiToOpenAIResponseFormat(req); respFmt != nil {
+		out["response_format"] = respFmt
+	}
 	if genCfg := firstMap(req["generationConfig"], req["generation_config"]); genCfg != nil {
 		if !isDirectOpenAIReasoning {
 			if temp, ok := asFloat(genCfg["temperature"]); ok {
@@ -997,9 +1397,35 @@ func GeminiToOpenAIRequest(
 
 func isOpenAIOSeriesReasoningModel(modelID string) bool {
 	m := strings.ToLower(strings.TrimSpace(modelID))
+	if idx := strings.LastIndex(m, "/"); idx >= 0 {
+		m = m[idx+1:]
+	}
+	return m == "o1" || strings.HasPrefix(m, "o1-") ||
+		m == "o3" || strings.HasPrefix(m, "o3-") ||
+		m == "o4" || strings.HasPrefix(m, "o4-") ||
+		m == "gpt-5" || strings.HasPrefix(m, "gpt-5-") || strings.HasPrefix(m, "gpt-5.") ||
+		m == "gpt-6" || strings.HasPrefix(m, "gpt-6-") || strings.HasPrefix(m, "gpt-6.")
+}
+
+func isOpenAIOSeriesStrictModel(modelID string) bool {
+	m := strings.ToLower(strings.TrimSpace(modelID))
+	if idx := strings.LastIndex(m, "/"); idx >= 0 {
+		m = m[idx+1:]
+	}
 	return m == "o1" || strings.HasPrefix(m, "o1-") ||
 		m == "o3" || strings.HasPrefix(m, "o3-") ||
 		m == "o4" || strings.HasPrefix(m, "o4-")
+}
+
+func modelRejectsNoneEffort(modelID string) bool {
+	if isOpenAIOSeriesReasoningModel(modelID) {
+		return true
+	}
+	m := strings.ToLower(strings.TrimSpace(modelID))
+	if idx := strings.LastIndex(m, "/"); idx >= 0 {
+		m = m[idx+1:]
+	}
+	return strings.Contains(m, "deepseek-reasoner") || strings.Contains(m, "deepseek-r1")
 }
 
 // ConvertOpenAIJSONToCloudCode converts a non-streaming OpenAI Chat Completions JSON response into CloudCode format.
@@ -1060,7 +1486,14 @@ func ConvertOpenAIJSONToCloudCode(openAIResp map[string]any, approxPromptTokens 
 								rawArgs = "{}"
 							}
 							approxOutputChars += utf8.RuneCountInString(rawArgs)
-							argsObj = safeParseJSONObject(rawArgs)
+							parsedObj, okParse := parseStrictJSONObject(rawArgs)
+							if !okParse {
+								warn := fmt.Sprintf("[Skipped malformed tool call %q: invalid JSON arguments]", name)
+								approxOutputChars += utf8.RuneCountInString(warn)
+								parts = append(parts, map[string]any{"text": warn})
+								continue
+							}
+							argsObj = parsedObj
 						}
 						tcID := asString(tc["id"])
 						if tcID == "" {
@@ -1216,11 +1649,18 @@ func StreamOpenAISSEToCloudCode(upstream io.Reader, emit EventEmitter, opts Stre
 			if sb := tcArgs[idx]; sb != nil && sb.Len() > 0 {
 				rawArgs = sb.String()
 			}
+			parsedObj, okParse := parseStrictJSONObject(rawArgs)
+			if !okParse {
+				warn := fmt.Sprintf("[Skipped malformed tool call %q: invalid JSON arguments]", name)
+				approxOutputChars += utf8.RuneCountInString(warn)
+				parts = append(parts, map[string]any{"text": warn})
+				continue
+			}
 			parts = append(parts, map[string]any{
 				"functionCall": map[string]any{
 					"id":   id,
 					"name": name,
-					"args": safeParseJSONObject(rawArgs),
+					"args": parsedObj,
 				},
 			})
 		}
@@ -1475,12 +1915,14 @@ func GeminiToAnthropicRequest(
 	}
 
 	maxTokens := 0
+	reqMaxTokens := 0
 	if genCfg := firstMap(req["generationConfig"], req["generation_config"]); genCfg != nil {
 		if maxOut, ok := asInt(genCfg["maxOutputTokens"]); ok && maxOut > 0 {
 			maxTokens = maxOut
 		} else if maxOut, ok := asInt(genCfg["max_output_tokens"]); ok && maxOut > 0 {
 			maxTokens = maxOut
 		}
+		reqMaxTokens = maxTokens
 		if temp, ok := asFloat(genCfg["temperature"]); ok {
 			out["temperature"] = temp
 		}
@@ -1494,7 +1936,8 @@ func GeminiToAnthropicRequest(
 		}
 	}
 
-	if maxTokens <= 0 && profileJSON != nil {
+	modelMaxOutput := 0
+	if profileJSON != nil {
 		if models, ok := profileJSON["models"].([]any); ok {
 			for _, rawM := range models {
 				m, ok := rawM.(map[string]any)
@@ -1503,14 +1946,17 @@ func GeminiToAnthropicRequest(
 				}
 				if asString(m["modelId"]) == actualModelID {
 					if mt, ok := asInt(m["maxOutputTokens"]); ok && mt > 0 {
-						maxTokens = mt
+						modelMaxOutput = mt
 					} else {
-						maxTokens = 16384
+						modelMaxOutput = 16384
 					}
 					break
 				}
 			}
 		}
+	}
+	if maxTokens <= 0 && modelMaxOutput > 0 {
+		maxTokens = modelMaxOutput
 	}
 	if maxTokens <= 0 {
 		maxTokens = 16384
@@ -1518,17 +1964,58 @@ func GeminiToAnthropicRequest(
 
 	normEffort := NormalizeEffortValue(reasoningEffort)
 	if normEffort != "" && normEffort != "none" {
-		budget := MapEffortToAnthropicBudget(normEffort, maxTokens)
-		if budget > 0 {
-			if maxTokens <= budget {
-				maxTokens = budget + 4096
+		if IsAnthropicAdaptiveThinkingModel(actualModelID) {
+			if mapped := MapEffortToAnthropicOutputEffort(normEffort, actualModelID); mapped != "" {
+				out["thinking"] = map[string]any{"type": "adaptive"}
+				out["output_config"] = map[string]any{"effort": mapped}
+				delete(out, "temperature")
+				delete(out, "top_p")
 			}
-			out["thinking"] = map[string]any{
-				"type":          "enabled",
-				"budget_tokens": budget,
+		} else {
+			var budget int
+			if reqMaxTokens > 0 && reqMaxTokens <= 4096 && profileJSON == nil {
+			// Preserve legacy clamping when a small explicit request budget is used without profile metadata.
+			budget = MapEffortToAnthropicBudget(normEffort, maxTokens)
+		} else {
+			desiredBudget := MapEffortToAnthropicBudget(normEffort, 0)
+			ceiling := 64000
+			if modelMaxOutput > 0 {
+				ceiling = modelMaxOutput
 			}
-			delete(out, "temperature")
-			delete(out, "top_p")
+			headroom := 4096
+			if desiredBudget >= 16384 && ceiling >= desiredBudget+8192 {
+				headroom = 8192
+			}
+			if maxTokens < desiredBudget+headroom {
+				maxTokens = desiredBudget + headroom
+				if maxTokens > ceiling {
+					maxTokens = ceiling
+				}
+			}
+			budget = desiredBudget
+			if maxTokens-budget < 4096 {
+				maxHeadroom := maxTokens / 2
+				if maxHeadroom > 4096 || maxHeadroom <= 0 {
+					maxHeadroom = 4096
+				}
+				clamped := maxTokens - maxHeadroom
+				if clamped < 1024 {
+					clamped = 1024
+				}
+				budget = clamped
+			}
+		}
+			if budget > 0 {
+				if maxTokens <= budget {
+					maxTokens = budget + 4096
+				}
+				out["thinking"] = map[string]any{
+					"type":          "enabled",
+					"budget_tokens": budget,
+				}
+				delete(out, "temperature")
+				delete(out, "top_p")
+			}
 		}
 	}
 	out["max_tokens"] = maxTokens
@@ -1540,8 +2027,17 @@ func GeminiToAnthropicRequest(
 		}
 	}
 	sysText = appendUpdateStepsReminder(sysText, req)
+	cacheEnabled := shouldCacheAnthropicRequest(profileJSON, actualModelID)
 	if sysText != "" {
-		out["system"] = sysText
+		if cacheEnabled {
+			out["system"] = []any{map[string]any{
+				"type":          "text",
+				"text":          sysText,
+				"cache_control": epochCacheControl(),
+			}}
+		} else {
+			out["system"] = sysText
+		}
 	}
 
 	contents, _ := req["contents"].([]any)
@@ -1572,6 +2068,21 @@ func GeminiToAnthropicRequest(
 				continue
 			}
 			if asBool(p["thought"], false) {
+				sig := strings.TrimSpace(asString(p["thoughtSignature"]))
+				if sig != "" {
+					if asBool(p["redactedThinking"], false) {
+						blocks = append(blocks, map[string]any{
+							"type": "redacted_thinking",
+							"data": sig,
+						})
+					} else {
+						blocks = append(blocks, map[string]any{
+							"type":      "thinking",
+							"thinking":  asString(p["text"]),
+							"signature": sig,
+						})
+					}
+				}
 				continue
 			}
 
@@ -1630,6 +2141,29 @@ func GeminiToAnthropicRequest(
 				continue
 			}
 
+			if fileData := firstMap(p["fileData"], p["file_data"]); fileData != nil {
+				uri := strings.TrimSpace(asString(fileData["fileUri"]))
+				if uri == "" {
+					uri = strings.TrimSpace(asString(fileData["file_uri"]))
+				}
+				mime := strings.TrimSpace(asString(fileData["mimeType"]))
+				if mime == "" {
+					mime = strings.TrimSpace(asString(fileData["mime_type"]))
+				}
+				if uri != "" {
+					note := "[Attached file: " + uri
+					if mime != "" {
+						note += " (" + mime + ")"
+					}
+					note += "]"
+					blocks = append(blocks, map[string]any{
+						"type": "text",
+						"text": note,
+					})
+				}
+				continue
+			}
+
 			if txt, ok := p["text"].(string); ok && txt != "" {
 				blocks = append(blocks, map[string]any{
 					"type": "text",
@@ -1653,6 +2187,9 @@ func GeminiToAnthropicRequest(
 				appendAnthropicMessage(&anthMessages, "user", combined)
 			}
 		}
+	}
+	if cacheEnabled && len(anthMessages) >= 2 {
+		attachCacheControlToLastBlock(anthMessages, len(anthMessages)-2)
 	}
 	out["messages"] = anthMessages
 
@@ -1695,8 +2232,17 @@ func GeminiToAnthropicRequest(
 			}
 		}
 		if len(anthTools) > 0 {
+			if cacheEnabled {
+				if lastTool, ok := anthTools[len(anthTools)-1].(map[string]any); ok && lastTool != nil {
+					lastTool["cache_control"] = epochCacheControl()
+				}
+			}
 			out["tools"] = anthTools
 		}
+	}
+
+	if tc := geminiToAnthropicToolChoice(req); tc != nil {
+		out["tool_choice"] = tc
 	}
 
 	return out, nil
@@ -1720,11 +2266,26 @@ func ConvertAnthropicJSONToCloudCode(anthResp map[string]any, approxPromptTokens
 			bType := asString(b["type"])
 			switch bType {
 			case "thinking":
-				if thinking := asString(b["thinking"]); thinking != "" {
+				thinking := asString(b["thinking"])
+				sig := strings.TrimSpace(asString(b["signature"]))
+				if thinking != "" || sig != "" {
 					approxOutputChars += utf8.RuneCountInString(thinking)
-					parts = append(parts, map[string]any{
+					part := map[string]any{
 						"text":    thinking,
 						"thought": true,
+					}
+					if sig != "" {
+						part["thoughtSignature"] = sig
+					}
+					parts = append(parts, part)
+				}
+			case "redacted_thinking":
+				if data := strings.TrimSpace(asString(b["data"])); data != "" {
+					parts = append(parts, map[string]any{
+						"text":             "",
+						"thought":          true,
+						"thoughtSignature": data,
+						"redactedThinking": true,
 					})
 				}
 			case "text":
@@ -1826,6 +2387,7 @@ func StreamAnthropicSSEToCloudCode(upstream io.Reader, emit EventEmitter, opts S
 	toolNames := make(map[int]string)
 	toolInputJSON := make(map[int]*strings.Builder)
 	toolInitialInput := make(map[int]map[string]any)
+	thinkingSigs := make(map[int]*strings.Builder)
 	totalToolInputBytes := 0
 	inputTokens := 0
 	cacheReadTokens := 0
@@ -1834,14 +2396,14 @@ func StreamAnthropicSSEToCloudCode(upstream io.Reader, emit EventEmitter, opts S
 	emittedUsage := false
 	sawTerminator := false
 
-	resolveToolArgs := func(idx int) map[string]any {
+	resolveToolArgs := func(idx int) (map[string]any, bool) {
 		if sb := toolInputJSON[idx]; sb != nil && sb.Len() > 0 {
-			return safeParseJSONObject(sb.String())
+			return parseStrictJSONObject(sb.String())
 		}
 		if initMap := toolInitialInput[idx]; initMap != nil {
-			return initMap
+			return initMap, true
 		}
-		return map[string]any{}
+		return map[string]any{}, true
 	}
 
 	flushPendingToolBlocks := func() error {
@@ -1856,22 +2418,28 @@ func StreamAnthropicSSEToCloudCode(upstream io.Reader, emit EventEmitter, opts S
 		for _, idx := range indices {
 			name := toolNames[idx]
 			id := toolIDs[idx]
-			argsObj := resolveToolArgs(idx)
+			argsObj, okParse := resolveToolArgs(idx)
 			delete(toolNames, idx)
 			delete(toolIDs, idx)
 			delete(toolInputJSON, idx)
 			delete(toolInitialInput, idx)
+			var outPart map[string]any
+			if !okParse {
+				warn := fmt.Sprintf("[Skipped malformed tool call %q: invalid JSON arguments]", name)
+				approxOutputChars += utf8.RuneCountInString(warn)
+				outPart = map[string]any{"text": warn}
+			} else {
+				outPart = map[string]any{
+					"functionCall": map[string]any{
+						"id":   id,
+						"name": name,
+						"args": argsObj,
+					},
+				}
+			}
 			if err := emit(map[string]any{
 				"response": BuildCloudCodeResponseObject(
-					[]any{
-						map[string]any{
-							"functionCall": map[string]any{
-								"id":   id,
-								"name": name,
-								"args": argsObj,
-							},
-						},
-					},
+					[]any{outPart},
 					"",
 					nil,
 				),
@@ -1933,21 +2501,43 @@ func StreamAnthropicSSEToCloudCode(upstream io.Reader, emit EventEmitter, opts S
 			if !okIdx {
 				idx = 0
 			}
-			if cb, ok := ev["content_block"].(map[string]any); ok && asString(cb["type"]) == "tool_use" {
-				if _, exists := toolNames[idx]; !exists && len(toolNames) >= maxPendingStreamToolCalls {
-					return false, fmt.Errorf("Anthropic SSE exceeded maximum pending tool blocks (%d)", maxPendingStreamToolCalls)
-				}
-				id := asString(cb["id"])
-				if id == "" {
-					id = fmt.Sprintf("toolu_%d", idx)
-				}
-				toolIDs[idx] = id
-				toolNames[idx] = asString(cb["name"])
-				toolInputJSON[idx] = &strings.Builder{}
-				if initMap, ok := cb["input"].(map[string]any); ok && len(initMap) > 0 {
-					toolInitialInput[idx] = initMap
-				} else {
-					delete(toolInitialInput, idx)
+			if cb, ok := ev["content_block"].(map[string]any); ok {
+				switch asString(cb["type"]) {
+				case "thinking":
+					sb := &strings.Builder{}
+					if sig := strings.TrimSpace(asString(cb["signature"])); sig != "" {
+						sb.WriteString(sig)
+					}
+					thinkingSigs[idx] = sb
+				case "redacted_thinking":
+					if data := strings.TrimSpace(asString(cb["data"])); data != "" {
+						if err := emit(map[string]any{
+							"response": BuildCloudCodeResponseObject([]any{map[string]any{
+								"text":             "",
+								"thought":          true,
+								"thoughtSignature": data,
+								"redactedThinking": true,
+							}}, "", nil),
+						}); err != nil {
+							return false, err
+						}
+					}
+				case "tool_use":
+					if _, exists := toolNames[idx]; !exists && len(toolNames) >= maxPendingStreamToolCalls {
+						return false, fmt.Errorf("Anthropic SSE exceeded maximum pending tool blocks (%d)", maxPendingStreamToolCalls)
+					}
+					id := asString(cb["id"])
+					if id == "" {
+						id = fmt.Sprintf("toolu_%d", idx)
+					}
+					toolIDs[idx] = id
+					toolNames[idx] = asString(cb["name"])
+					toolInputJSON[idx] = &strings.Builder{}
+					if initMap, ok := cb["input"].(map[string]any); ok && len(initMap) > 0 {
+						toolInitialInput[idx] = initMap
+					} else {
+						delete(toolInitialInput, idx)
+					}
 				}
 			}
 
@@ -1969,6 +2559,15 @@ func StreamAnthropicSSEToCloudCode(upstream io.Reader, emit EventEmitter, opts S
 					}); err != nil {
 						return false, err
 					}
+				}
+			case "signature_delta":
+				if sig := asString(delta["signature"]); sig != "" {
+					sb := thinkingSigs[idx]
+					if sb == nil {
+						sb = &strings.Builder{}
+						thinkingSigs[idx] = sb
+					}
+					sb.WriteString(sig)
 				}
 			case "text_delta":
 				if text := asString(delta["text"]); text != "" {
@@ -1997,24 +2596,44 @@ func StreamAnthropicSSEToCloudCode(upstream io.Reader, emit EventEmitter, opts S
 			if !okIdx {
 				idx = 0
 			}
+			if sb := thinkingSigs[idx]; sb != nil {
+				if sb.Len() > 0 {
+					if err := emit(map[string]any{
+						"response": BuildCloudCodeResponseObject([]any{map[string]any{
+							"text":             "",
+							"thought":          true,
+							"thoughtSignature": sb.String(),
+						}}, "", nil),
+					}); err != nil {
+						return false, err
+					}
+				}
+				delete(thinkingSigs, idx)
+			}
 			if name, exists := toolNames[idx]; exists {
 				id := toolIDs[idx]
-				argsObj := resolveToolArgs(idx)
+				argsObj, okParse := resolveToolArgs(idx)
 				delete(toolNames, idx)
 				delete(toolIDs, idx)
 				delete(toolInputJSON, idx)
 				delete(toolInitialInput, idx)
+				var outPart map[string]any
+				if !okParse {
+					warn := fmt.Sprintf("[Skipped malformed tool call %q: invalid JSON arguments]", name)
+					approxOutputChars += utf8.RuneCountInString(warn)
+					outPart = map[string]any{"text": warn}
+				} else {
+					outPart = map[string]any{
+						"functionCall": map[string]any{
+							"id":   id,
+							"name": name,
+							"args": argsObj,
+						},
+					}
+				}
 				if err := emit(map[string]any{
 					"response": BuildCloudCodeResponseObject(
-						[]any{
-							map[string]any{
-								"functionCall": map[string]any{
-									"id":   id,
-									"name": name,
-									"args": argsObj,
-								},
-							},
-						},
+						[]any{outPart},
 						"",
 						nil,
 					),
@@ -2172,6 +2791,78 @@ func ApplyGenAIThinkingEffort(innerGeminiReq map[string]any, effectiveEffort str
 		thinkCfg[budgetKey] = budget
 	}
 	return genReq
+}
+
+// ApplyGenAIThinkingEffortForModel injects model-appropriate Gemini thinking config
+// (thinkingLevel for Gemini 3 models, minimum valid thinkingBudget for Gemini 2.5 Pro when off,
+// and standard thinkingBudget otherwise).
+func ApplyGenAIThinkingEffortForModel(innerGeminiReq map[string]any, effectiveEffort string, actualModelID string) map[string]any {
+	normEffort := NormalizeEffortValue(effectiveEffort)
+	if normEffort == "" {
+		return innerGeminiReq
+	}
+	m := strings.ToLower(strings.TrimSpace(actualModelID))
+	if idx := strings.LastIndex(m, "/"); idx >= 0 {
+		m = m[idx+1:]
+	}
+	isGemini3 := strings.HasPrefix(m, "gemini-3")
+	isGemini25Pro := strings.Contains(m, "gemini-2.5-pro")
+	if !isGemini3 && !isGemini25Pro {
+		return ApplyGenAIThinkingEffort(innerGeminiReq, effectiveEffort)
+	}
+	genReq := deepCloneMap(innerGeminiReq)
+	if genReq == nil {
+		genReq = map[string]any{}
+	}
+	cfgKey := "generationConfig"
+	if _, hasSnake := genReq["generation_config"]; hasSnake {
+		if _, hasCamel := genReq["generationConfig"]; !hasCamel {
+			cfgKey = "generation_config"
+		}
+	}
+	genCfg, ok := genReq[cfgKey].(map[string]any)
+	if !ok || genCfg == nil {
+		genCfg = map[string]any{}
+		genReq[cfgKey] = genCfg
+	}
+	thinkKey := "thinkingConfig"
+	if _, hasSnake := genCfg["thinking_config"]; hasSnake {
+		if _, hasCamel := genCfg["thinkingConfig"]; !hasCamel {
+			thinkKey = "thinking_config"
+		}
+	}
+	thinkCfg, ok := genCfg[thinkKey].(map[string]any)
+	if !ok || thinkCfg == nil {
+		thinkCfg = map[string]any{}
+		genCfg[thinkKey] = thinkCfg
+	}
+	if isGemini3 {
+		level := MapEffortToGeminiLevel(normEffort)
+		if level == "" {
+			// Gemini 3 Pro does not permit disabling thinking (budget=0); LOW is universally accepted.
+			level = "LOW"
+		}
+		levelKey := "thinkingLevel"
+		if thinkKey == "thinking_config" {
+			levelKey = "thinking_level"
+		}
+		thinkCfg[levelKey] = level
+		delete(thinkCfg, "thinkingBudget")
+		delete(thinkCfg, "thinking_budget")
+		return genReq
+	}
+	// Gemini 2.5 Pro cannot disable thinking (thinkingBudget=0 returns HTTP 400).
+	budgetKey := "thinkingBudget"
+	if thinkKey == "thinking_config" {
+		budgetKey = "thinking_budget"
+	}
+	if normEffort == "none" {
+		thinkCfg[budgetKey] = 128
+		delete(thinkCfg, "thinkingLevel")
+		delete(thinkCfg, "thinking_level")
+		return genReq
+	}
+	return ApplyGenAIThinkingEffort(innerGeminiReq, effectiveEffort)
 }
 
 // WrapGenAISSEToCloudCode wraps raw Google GenAI SSE frames in CloudCode `{"response": ...}` envelopes.

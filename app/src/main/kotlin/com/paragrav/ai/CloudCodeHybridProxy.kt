@@ -234,7 +234,8 @@ object CloudCodeHybridProxy {
         @JvmField val decision: AiProfileHealth.FailureDecision?,
         @JvmField val httpStatus: Int,
         @JvmField val contentType: String,
-        @JvmField val errorBody: String
+        @JvmField val errorBody: String,
+        @JvmField val retryAfter: String? = null
     )
 
     private class PendingByokEntry(
@@ -2222,21 +2223,61 @@ object CloudCodeHybridProxy {
 
         for (i in chain.indices) {
             val cand = chain[i]
-            val actualModelId = AiProfileStore.resolveModelForProfile(
+            var actualModelId = AiProfileStore.resolveModelForProfile(
                 cand, baseModelId, primary.providerId, requestedIsReasoning
             )
-            val candEfforts = findModelSupportedEfforts(cand, actualModelId)
-            val effectiveEffort = AiProfileStore.clampEffortForSupported(requestedEffort, candEfforts)
+            var candEfforts = findModelSupportedEfforts(cand, actualModelId)
+            var effectiveEffort = AiProfileStore.clampEffortForSupported(requestedEffort, candEfforts)
+            var attemptGeminiReq = innerGeminiReq
+            var titleFallbackModel = ""
+            if (isTitleReq) {
+                val cheaperModel = pickCheaperTitleModel(cand, actualModelId)
+                if (cheaperModel.isNotEmpty()) {
+                    titleFallbackModel = actualModelId
+                    actualModelId = cheaperModel
+                    candEfforts = findModelSupportedEfforts(cand, actualModelId)
+                }
+                effectiveEffort = if (candEfforts != null) {
+                    AiProfileStore.clampEffortForSupported("none", candEfforts)
+                } else ""
+                attemptGeminiReq = capTitleGenMaxOutputTokens(innerGeminiReq, 512)
+            }
 
             val poolName = if (explicitLocalHf || isLocalProfile(cand)) "local" else "byok"
             val acctLabel = cand.name.ifBlank { cand.providerId.ifBlank { "Custom API Key" } }
             val telCap = AiTelemetryStore.CaptureOutputStream(clientOut, isStream)
             val attemptOut = CommitTrackingOutputStream(telCap)
-            val res = executeByokAttempt(
-                app, cand, actualModelId, effectiveEffort, innerGeminiReq, isStream, cooldownMs,
+            var res = executeByokAttempt(
+                app, cand, actualModelId, effectiveEffort, attemptGeminiReq, isStream, cooldownMs,
                 attemptOut, activeUpstream, clientCancelled, streamMetrics,
                 isTitleReq = isTitleReq
             )
+            if (isTitleReq && !attemptOut.isCommitted() && res.outcome == AttemptOutcome.TERMINAL_ERROR && titleFallbackModel.isNotEmpty()) {
+                val fbEfforts = findModelSupportedEfforts(cand, titleFallbackModel)
+                val fbEffort = if (fbEfforts != null) {
+                    AiProfileStore.clampEffortForSupported("none", fbEfforts)
+                } else ""
+                res = executeByokAttempt(
+                    app, cand, titleFallbackModel, fbEffort, attemptGeminiReq, isStream, cooldownMs,
+                    attemptOut, activeUpstream, clientCancelled, streamMetrics,
+                    isTitleReq = isTitleReq
+                )
+                if (res.outcome == AttemptOutcome.SUCCEEDED) {
+                    actualModelId = titleFallbackModel
+                    effectiveEffort = fbEffort
+                }
+            }
+            // Single-profile / final-candidate bounded transient retry when no bytes were committed yet.
+            if (!attemptOut.isCommitted() && i == chain.lastIndex && isTransientRetryableAttempt(res) && clientCancelled?.get() != true) {
+                val backoffMs = computeTransientRetryBackoffMs(res)
+                if (sleepCancelAware(backoffMs, clientCancelled)) {
+                    res = executeByokAttempt(
+                        app, cand, actualModelId, effectiveEffort, attemptGeminiReq, isStream, cooldownMs,
+                        attemptOut, activeUpstream, clientCancelled, streamMetrics,
+                        isTitleReq = isTitleReq
+                    )
+                }
+            }
             val recStatus = if (res.outcome == AttemptOutcome.SUCCEEDED) 200 else res.httpStatus
             val errSnip = if (res.outcome != AttemptOutcome.SUCCEEDED) {
                 res.decision?.shortReason ?: res.errorBody
@@ -2379,6 +2420,92 @@ object CloudCodeHybridProxy {
         }
     }
 
+    private fun byokModelCostTier(modelId: String?): Int {
+        var m = modelId?.trim()?.lowercase(Locale.US) ?: return 2
+        val slash = m.lastIndexOf('/')
+        if (slash >= 0) m = m.substring(slash + 1)
+        if (m.isEmpty()) return 2
+        for (heavy in listOf("reasoner", "thinking", "-r1", "pro", "opus", "o1", "o3", "o4", "gpt-5", "gpt-6", "max")) {
+            if (m.contains(heavy)) return 2
+        }
+        for (cheap in listOf("flash-lite", "nano", "haiku", "mini", "lite")) {
+            if (m.contains(cheap)) return 0
+        }
+        for (fast in listOf("flash", "small", "fast")) {
+            if (m.contains(fast)) return 1
+        }
+        return 2
+    }
+
+    private fun byokModelVendorPrefix(modelId: String?): String {
+        val m = modelId?.trim()?.lowercase(Locale.US) ?: return ""
+        val slash = m.lastIndexOf('/')
+        return if (slash > 0) m.substring(0, slash) else ""
+    }
+
+    @JvmStatic
+    internal fun pickCheaperTitleModel(cand: AiProfileStore.ProfileSpec?, currentModelId: String): String {
+        if (cand == null || isLocalProfile(cand)) return ""
+        if (byokModelCostTier(currentModelId) < 2) return ""
+        val curTrim = currentModelId.trim()
+        val curVendor = byokModelVendorPrefix(curTrim)
+        var bestTier = 2
+        var bestSameVendor = false
+        var bestId = ""
+        for (rawMid in cand.enabledModelIds) {
+            val mid = rawMid.trim()
+            if (mid.isEmpty() || mid == curTrim) continue
+            val tier = byokModelCostTier(mid)
+            if (tier >= 2) continue
+            val sameVendor = curVendor.isNotEmpty() && byokModelVendorPrefix(mid) == curVendor
+            if (tier < bestTier || (tier == bestTier && sameVendor && !bestSameVendor)) {
+                bestTier = tier
+                bestSameVendor = sameVendor
+                bestId = mid
+            }
+        }
+        return bestId
+    }
+
+    internal fun isTransientRetryableAttempt(res: ByokAttemptResult): Boolean {
+        if (res.outcome != AttemptOutcome.FAILOVER_RETRYABLE) return false
+        return when (res.httpStatus) {
+            500, 502, 503, 504 -> true
+            429 -> {
+                val dec = res.decision ?: return false
+                !dec.permanent && dec.category != AiProfileHealth.STATUS_EXHAUSTED && dec.cooldownMs <= 5000L
+            }
+            else -> false
+        }
+    }
+
+    internal fun computeTransientRetryBackoffMs(res: ByokAttemptResult): Long {
+        val ra = res.retryAfter?.trim().orEmpty()
+        if (ra.isNotEmpty()) {
+            val secs = ra.toIntOrNull()
+            if (secs != null && secs in 1..5) return secs * 1000L
+        }
+        val cd = res.decision?.cooldownMs ?: 0L
+        if (cd > 0L && cd < 2000L) return maxOf(250L, cd)
+        return 750L
+    }
+
+    private fun sleepCancelAware(totalMs: Long, clientCancelled: AtomicBoolean?): Boolean {
+        var remaining = totalMs
+        while (remaining > 0L) {
+            if (clientCancelled?.get() == true) return false
+            val step = minOf(remaining, 50L)
+            try {
+                Thread.sleep(step)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return false
+            }
+            remaining -= step
+        }
+        return clientCancelled?.get() != true
+    }
+
     /**
      * Builds the failover candidate chain for BYOK inference, strictly isolating explicit
      * `local-huggingface` requests so they NEVER silently fail over to cloud API profiles.
@@ -2439,6 +2566,88 @@ object CloudCodeHybridProxy {
         modelId: String?
     ): List<String>? {
         return AiProfileStore.findModelSupportedEfforts(spec, modelId)
+    }
+
+    private fun capTitleGenMaxOutputTokens(req: JSONObject, maxCap: Int): JSONObject {
+        if (maxCap <= 0) return req
+        val cloned = JSONObject()
+        val keys = req.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            cloned.put(k, req.opt(k))
+        }
+        val cfgKey = if (cloned.has("generation_config") && !cloned.has("generationConfig")) {
+            "generation_config"
+        } else {
+            "generationConfig"
+        }
+        val vsrc = cloned.optJSONObject(cfgKey)
+        val genCfg = if (vsrc != null) {
+            val copy = JSONObject()
+            val cks = vsrc.keys()
+            while (cks.hasNext()) {
+                val ck = cks.next()
+                copy.put(ck, vsrc.opt(ck))
+            }
+            copy
+        } else {
+            JSONObject()
+        }
+        cloned.put(cfgKey, genCfg)
+        val key = if (cfgKey == "generation_config") "max_output_tokens" else "maxOutputTokens"
+        val cur = genCfg.optInt(key, 0)
+        if (cur <= 0 || cur > maxCap) {
+            genCfg.put(key, maxCap)
+        }
+        return cloned
+    }
+
+    private fun deriveConversationCacheSessionKey(geminiReq: JSONObject): String {
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        try {
+            val sysInst = geminiReq.optJSONObject("systemInstruction") ?: geminiReq.optJSONObject("system_instruction")
+            if (sysInst != null) {
+                val sysParts = sysInst.optJSONArray("parts")
+                if (sysParts != null) {
+                    val sb = StringBuilder()
+                    for (k in 0 until sysParts.length()) {
+                        val p = sysParts.optJSONObject(k) ?: continue
+                        if (p.optBoolean("thought", false)) continue
+                        val t = if (p.isNull("text")) "" else p.optString("text", "")
+                        if (t.isNotEmpty()) {
+                            if (sb.isNotEmpty()) sb.append('\n')
+                            sb.append(t)
+                        }
+                    }
+                    md.update(sb.toString().toByteArray(StandardCharsets.UTF_8))
+                }
+            }
+            val contents = geminiReq.optJSONArray("contents")
+            if (contents != null) {
+                for (i in 0 until contents.length()) {
+                    val turn = contents.optJSONObject(i) ?: continue
+                    val parts = turn.optJSONArray("parts") ?: continue
+                    for (j in 0 until parts.length()) {
+                        val p = parts.optJSONObject(j) ?: continue
+                        if (p.optJSONObject("functionResponse") != null || p.optJSONObject("function_response") != null) continue
+                        val txt = if (p.isNull("text")) "" else p.optString("text", "")
+                        if (txt.isNotEmpty()) {
+                            md.update(txt.toByteArray(StandardCharsets.UTF_8))
+                            md.update(0.toByte())
+                            val digest = md.digest()
+                            val sb = StringBuilder(digest.size * 2)
+                            for (b in digest) {
+                                sb.append(String.format(Locale.US, "%02x", b.toInt() and 0xff))
+                            }
+                            return sb.toString()
+                        }
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+            return ""
+        }
+        return ""
     }
 
     @JvmStatic
@@ -2619,27 +2828,52 @@ object CloudCodeHybridProxy {
                 val action = if (isStream) "streamGenerateContent?alt=sse" else "generateContent"
                 targetUrl = "$baseUrl/v1beta/models/$actualModelId:$action"
                 var genReq = innerGeminiReq
-                if (!effectiveEffort.isNullOrEmpty()) {
-                    genReq = JSONObject(innerGeminiReq.toString())
+                val effNorm = AiProfileStore.normalizeEffortValue(effectiveEffort)
+                if (effNorm.isNotEmpty()) {
+                    genReq = JSONObject()
+                    val topKeys = innerGeminiReq.keys()
+                    while (topKeys.hasNext()) {
+                        val k = topKeys.next()
+                        genReq.put(k, innerGeminiReq.opt(k))
+                    }
                     val cfgKey = if (genReq.has("generation_config") && !genReq.has("generationConfig")) {
                         "generation_config"
                     } else {
                         "generationConfig"
                     }
-                    var genCfg = genReq.optJSONObject(cfgKey)
-                    if (genCfg == null) {
-                        genCfg = JSONObject()
-                        genReq.put(cfgKey, genCfg)
+                    val origCfg = genReq.optJSONObject(cfgKey)
+                    val genCfg = JSONObject()
+                    if (origCfg != null) {
+                        val cfgKeys = origCfg.keys()
+                        while (cfgKeys.hasNext()) {
+                            val k = cfgKeys.next()
+                            genCfg.put(k, origCfg.opt(k))
+                        }
                     }
-                    var thinkCfg = genCfg.optJSONObject("thinkingConfig")
-                    if (thinkCfg == null) {
-                        thinkCfg = JSONObject()
-                        genCfg.put("thinkingConfig", thinkCfg)
+                    genReq.put(cfgKey, genCfg)
+                    val origThink = genCfg.optJSONObject("thinkingConfig")
+                    val thinkCfg = JSONObject()
+                    if (origThink != null) {
+                        val thinkKeys = origThink.keys()
+                        while (thinkKeys.hasNext()) {
+                            val k = thinkKeys.next()
+                            thinkCfg.put(k, origThink.opt(k))
+                        }
                     }
-                    if ("none" == effectiveEffort) {
+                    genCfg.put("thinkingConfig", thinkCfg)
+                    var mNorm = actualModelId.trim().lowercase(Locale.US)
+                    val slash = mNorm.lastIndexOf('/')
+                    if (slash >= 0) mNorm = mNorm.substring(slash + 1)
+                    if (mNorm.startsWith("gemini-3")) {
+                        val level = GeminiWireTranslator.mapEffortToGeminiLevel(effNorm).ifEmpty { "LOW" }
+                        thinkCfg.put("thinkingLevel", level)
+                        thinkCfg.remove("thinkingBudget")
+                    } else if (mNorm.contains("gemini-2.5-pro") && "none" == effNorm) {
+                        thinkCfg.put("thinkingBudget", 128)
+                    } else if ("none" == effNorm) {
                         thinkCfg.put("thinkingBudget", 0)
                     } else {
-                        val budget = GeminiWireTranslator.mapEffortToAnthropicBudget(effectiveEffort, 65536)
+                        val budget = GeminiWireTranslator.mapEffortToAnthropicBudget(effNorm, 65536)
                         if (budget > 0) {
                             thinkCfg.put("thinkingBudget", budget)
                         }
@@ -2668,7 +2902,7 @@ object CloudCodeHybridProxy {
                 }
                 targetUrl = AiModelManager.resolveOpenAiChatUrl(cand.baseUrl, cand.providerId, proto)
                 val oaiReq = GeminiWireTranslator.geminiToOpenAiRequest(
-                    innerGeminiReq, actualModelId, isStream, effectiveEffort, cand.providerId
+                    innerGeminiReq, actualModelId, cand.rawJson, isStream, effectiveEffort, cand.providerId
                 )
                 GeminiWireTranslator.sanitizeOpenAiMessages(oaiReq)
                 if (!resolveModelSupportsImages(cand, actualModelId)) {
@@ -2729,7 +2963,8 @@ object CloudCodeHybridProxy {
                 c.setRequestProperty("Accept", if (isStream) "text/event-stream" else "application/json")
 
                 if (AiModelManager.isOpenCodeHostUrl(targetUrl)) {
-                    AiModelManager.applyOpenCodeCompatHeaders(c, cand.apiKey)
+                    val sessionKey = deriveConversationCacheSessionKey(innerGeminiReq)
+                    AiModelManager.applyOpenCodeCompatHeadersForSession(c, cand.apiKey, sessionKey)
                 }
 
                 if ("commandcode" == proto) {
@@ -2811,7 +3046,8 @@ object CloudCodeHybridProxy {
                             decision,
                             status,
                             "application/json; charset=utf-8",
-                            errBody
+                            errBody,
+                            retryAfter
                         )
                     }
                     return ByokAttemptResult(

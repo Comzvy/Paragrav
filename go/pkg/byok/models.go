@@ -410,7 +410,7 @@ func parseDiscoveredModelsWithOptions(bodyText string, isAnthropic bool, isLoopb
 				defEffort = PickDefaultEffort(efforts, extractDiscoveredDefaultEffort(m))
 			} else if thinking && !isLoopback {
 				nl := strings.ToLower(name)
-				if strings.Contains(nl, "2.5") || strings.Contains(nl, "3") || strings.Contains(nl, "flash") {
+				if strings.Contains(nl, "flash") || (strings.Contains(nl, "2.5") && !strings.Contains(nl, "pro")) {
 					efforts = append(efforts, "none")
 				}
 				efforts = append(efforts, "low", "medium", "high")
@@ -487,9 +487,33 @@ func appendOpenAIOrAnthropicModels(out []DiscoveredModel, rawArr []any, isAnthro
 		thinking := apiSupportsReasoning || (!explicitDisabled && IsReasoningModelID(id))
 		if len(efforts) == 0 && thinking && !explicitDisabled && !isLoopback {
 			if isAnthropic {
-				efforts = []string{"none", "low", "medium", "high"}
+				if isClaudeAdaptiveModelID(id) {
+					if MapEffortToAnthropicOutputEffort("xhigh", id) == "xhigh" {
+						efforts = []string{"none", "low", "medium", "high", "xhigh", "max"}
+					} else {
+						efforts = []string{"none", "low", "medium", "high", "max"}
+					}
+				} else {
+					efforts = []string{"none", "low", "medium", "high"}
+				}
 			} else {
-				efforts = []string{"low", "medium", "high"}
+				nl := strings.ToLower(strings.TrimSpace(id))
+				if idx := strings.LastIndex(nl, "/"); idx >= 0 {
+					nl = nl[idx+1:]
+				}
+				isKnownEffortFamily := IsReasoningModelID(id) ||
+					strings.Contains(nl, "claude") ||
+					strings.Contains(nl, "gemini-2.5") ||
+					strings.Contains(nl, "gemini-3") ||
+					strings.Contains(nl, "grok-3-mini") ||
+					strings.Contains(nl, "grok-4")
+				if isKnownEffortFamily {
+					if !modelRejectsNoneFallback(nl) {
+						efforts = []string{"none", "low", "medium", "high"}
+					} else {
+						efforts = []string{"low", "medium", "high"}
+					}
+				}
 			}
 		}
 		defEffort := PickDefaultEffort(efforts, extractDiscoveredDefaultEffort(m))
@@ -505,6 +529,28 @@ func appendOpenAIOrAnthropicModels(out []DiscoveredModel, rawArr []any, isAnthro
 		})
 	}
 	return out
+}
+
+func isClaudeAdaptiveModelID(id string) bool {
+	return ib.IsAnthropicAdaptiveThinkingModel(id)
+}
+
+func modelRejectsNoneFallback(basenameLower string) bool {
+	if ib.IsAnthropicAdaptiveThinkingModel(basenameLower) {
+		return false
+	}
+	if strings.Contains(basenameLower, "deepseek-reasoner") || strings.Contains(basenameLower, "deepseek-r1") {
+		return true
+	}
+	if strings.Contains(basenameLower, "gemini-") && strings.Contains(basenameLower, "pro") {
+		return true
+	}
+	for _, prefix := range []string{"o1", "o3", "o4", "gpt-5", "gpt-6"} {
+		if basenameLower == prefix || strings.HasPrefix(basenameLower, prefix+"-") || strings.HasPrefix(basenameLower, prefix+".") {
+			return true
+		}
+	}
+	return false
 }
 
 func isNonChatModelType(rawType string) bool {

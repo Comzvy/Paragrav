@@ -135,7 +135,7 @@ func ShouldCompactLocalPrompt(spec *ProfileSpec) bool {
 			}
 		}
 	}
-	return IsLocalProfile(spec)
+	return IsManagedLocalProfile(spec)
 }
 
 // ResolveMaxLocalTools returns the configured maximum tool count for a local profile.

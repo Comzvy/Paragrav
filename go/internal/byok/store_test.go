@@ -104,6 +104,33 @@ func TestDefaultReasoningModelsCarryEffortsAndSchemaVersionPreserved(t *testing.
 	}
 }
 
+func TestPickCheaperTitleModel(t *testing.T) {
+	heavy := &ProfileSpec{
+		ID:              "prof_or",
+		ProviderID:      "openrouter",
+		BaseURL:         "https://openrouter.ai/api/v1",
+		EnabledModelIDs: []string{"anthropic/claude-opus-4-6", "openai/gpt-4o", "anthropic/claude-haiku-4-5", "google/gemini-2.5-flash"},
+	}
+	// Heavy model switches to cheapest tier (haiku) and prefers same vendor prefix when tied
+	if got := PickCheaperTitleModel(heavy, "anthropic/claude-opus-4-6"); got != "anthropic/claude-haiku-4-5" {
+		t.Fatalf("PickCheaperTitleModel heavy = %q, want anthropic/claude-haiku-4-5", got)
+	}
+	// Already cheap model returns empty
+	if got := PickCheaperTitleModel(heavy, "anthropic/claude-haiku-4-5"); got != "" {
+		t.Fatalf("PickCheaperTitleModel cheap = %q, want empty", got)
+	}
+	// Local profiles never switch
+	local := &ProfileSpec{
+		ID:              LocalHFProfileID,
+		ProviderID:      "custom",
+		BaseURL:         "http://127.0.0.1:8080/v1",
+		EnabledModelIDs: []string{"qwen-72b", "qwen-7b-mini"},
+	}
+	if got := PickCheaperTitleModel(local, "qwen-72b"); got != "" {
+		t.Fatalf("PickCheaperTitleModel local = %q, want empty", got)
+	}
+}
+
 func TestModelKeysEffortsProtocolsAndURLs(t *testing.T) {
 	key := MakeByokModelKey("auto", "deepseek-v4", "EXTRA_HIGH")
 	if key != "agy-byok::auto::deepseek-v4::effort=xhigh" {
@@ -324,6 +351,23 @@ func TestSlotAllocationEvictionAndCandidateChain(t *testing.T) {
 	}
 	if resolved := ResolveModelForProfile(&specs[2], "google/gemini-2.5-pro-preview", "openrouter", true); resolved != "o4-mini" {
 		t.Fatalf("ResolveModelForProfile = %q, want o4-mini", resolved)
+	}
+
+	// Exact normalized match wins over earlier shorter/longer substring (gpt-4.1 must not downgrade to gpt-4.1-mini)
+	miniProfile := &ProfileSpec{
+		ID:              "p-mini",
+		EnabledModelIDs: []string{"gpt-4.1-mini", "gpt-4.1"},
+		AllModelIDs:     []string{"gpt-4.1-mini", "gpt-4.1"},
+	}
+	if got := ResolveModelForProfile(miniProfile, "gpt-4.1", "openai", false); got != "gpt-4.1" {
+		t.Fatalf("ResolveModelForProfile(gpt-4.1) = %q, want gpt-4.1", got)
+	}
+	// Boundary-aware IsReasoningModelID rejects unrelated substrings
+	if IsReasoningModelID("pro1-mini") || IsReasoningModelID("studio3") {
+		t.Fatal("IsReasoningModelID false-positived on unrelated substring")
+	}
+	if !IsReasoningModelID("o3-mini") || !IsReasoningModelID("openai/o4") {
+		t.Fatal("IsReasoningModelID missed valid o-series model IDs")
 	}
 }
 

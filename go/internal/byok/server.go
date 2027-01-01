@@ -5,8 +5,10 @@ import (
 	"compress/gzip"
 	"compress/zlib"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -2383,6 +2385,122 @@ type attemptResult struct {
 	httpStatus  int
 	contentType string
 	errorBody   string
+	retryAfter  string
+}
+
+func isTransientRetryableAttempt(res attemptResult) bool {
+	if res.outcome != "FAILOVER_RETRYABLE" {
+		return false
+	}
+	switch res.httpStatus {
+	case http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return true
+	case http.StatusTooManyRequests:
+		if res.decision == nil || res.decision.Permanent || res.decision.Category == StatusExhausted {
+			return false
+		}
+		if res.decision.CooldownMs > 5000 {
+			return false
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+func computeTransientRetryBackoff(res attemptResult) time.Duration {
+	backoff := 750 * time.Millisecond
+	if ra := strings.TrimSpace(res.retryAfter); ra != "" {
+		if secs, err := strconv.Atoi(ra); err == nil && secs >= 1 && secs <= 5 {
+			backoff = time.Duration(secs) * time.Second
+			return backoff
+		}
+	}
+	if res.decision != nil && res.decision.CooldownMs > 0 && res.decision.CooldownMs < 2000 {
+		backoff = time.Duration(res.decision.CooldownMs) * time.Millisecond
+		if backoff < 250*time.Millisecond {
+			backoff = 250 * time.Millisecond
+		}
+	}
+	return backoff
+}
+
+func capTitleGenMaxOutputTokens(req map[string]any, maxCap int) map[string]any {
+	if req == nil || maxCap <= 0 {
+		return req
+	}
+	cloned := make(map[string]any, len(req)+1)
+	for k, v := range req {
+		cloned[k] = v
+	}
+	cfgKey := "generationConfig"
+	if _, hasSnake := cloned["generation_config"]; hasSnake {
+		if _, hasCamel := cloned["generationConfig"]; !hasCamel {
+			cfgKey = "generation_config"
+		}
+	}
+	genCfg, ok := cloned[cfgKey].(map[string]any)
+	if !ok || genCfg == nil {
+		genCfg = map[string]any{}
+	} else {
+		clonedCfg := make(map[string]any, len(genCfg)+1)
+		for k, v := range genCfg {
+			clonedCfg[k] = v
+		}
+		genCfg = clonedCfg
+	}
+	cloned[cfgKey] = genCfg
+	key := "maxOutputTokens"
+	if cfgKey == "generation_config" {
+		key = "max_output_tokens"
+	}
+	if cur, ok := asInt(genCfg[key]); !ok || cur <= 0 || cur > maxCap {
+		genCfg[key] = maxCap
+	}
+	return cloned
+}
+
+func deriveConversationCacheSessionKey(geminiReq map[string]any) string {
+	if geminiReq == nil {
+		return ""
+	}
+	h := sha256.New()
+	if sysInst := firstMap(geminiReq["systemInstruction"], geminiReq["system_instruction"]); sysInst != nil {
+		if parts, ok := sysInst["parts"].([]any); ok {
+			h.Write([]byte(extractPartsText(parts)))
+		}
+	}
+	if contents, ok := geminiReq["contents"].([]any); ok {
+		for _, raw := range contents {
+			turn, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			parts, ok := turn["parts"].([]any)
+			if !ok {
+				continue
+			}
+			for _, rp := range parts {
+				p, ok := rp.(map[string]any)
+				if !ok {
+					continue
+				}
+				if firstMap(p["functionResponse"], p["function_response"]) != nil {
+					continue
+				}
+				if txt := asString(p["text"]); txt != "" {
+					h.Write([]byte(txt))
+					h.Write([]byte{0})
+					return hex.EncodeToString(h.Sum(nil))
+				}
+			}
+		}
+	}
+	sum := h.Sum(nil)
+	if len(sum) == 0 {
+		return ""
+	}
+	return hex.EncodeToString(sum)
 }
 
 func (s *HybridProxyServer) executeByokAttempt(
@@ -2491,7 +2609,7 @@ func (s *HybridProxyServer) executeByokAttempt(
 			targetURL, buildErr = ResolveGenAIURL(cand.BaseURL, safeGenAIModel, isStream)
 		}
 		if buildErr == nil {
-			outPayload = ApplyGenAIThinkingEffort(innerGeminiReq, effectiveEffort)
+			outPayload = ApplyGenAIThinkingEffortForModel(innerGeminiReq, effectiveEffort, actualModelID)
 			if effectiveAPIKey != "" {
 				setHTTPHeaderCaseInsensitive(reqHeaders, "x-goog-api-key", effectiveAPIKey)
 			}
@@ -2513,7 +2631,7 @@ func (s *HybridProxyServer) executeByokAttempt(
 	default:
 		targetURL, buildErr = ResolveOpenAIChatURL(cand.BaseURL, cand.ProviderID, proto)
 		if buildErr == nil {
-			outPayload, buildErr = GeminiToOpenAIRequest(innerGeminiReq, actualModelID, isStream, effectiveEffort, cand.ProviderID)
+			outPayload, buildErr = GeminiToOpenAIRequestWithProfile(innerGeminiReq, actualModelID, cand.RawJSON, isStream, effectiveEffort, cand.ProviderID)
 		}
 		if buildErr == nil {
 			SanitizeOpenAIMessages(outPayload)
@@ -2558,7 +2676,8 @@ func (s *HybridProxyServer) executeByokAttempt(
 	}
 
 	if buildErr == nil && IsOpenCodeHost(targetURL) {
-		ApplyOpenCodeCompatHeaders(reqHeaders, effectiveAPIKey)
+		sessionKey := deriveConversationCacheSessionKey(innerGeminiReq)
+		ApplyOpenCodeCompatHeadersForSession(reqHeaders, effectiveAPIKey, sessionKey)
 	}
 	for k, v := range sanitizedCustom {
 		setHTTPHeaderCaseInsensitive(reqHeaders, k, v)
@@ -2703,6 +2822,7 @@ func (s *HybridProxyServer) executeByokAttempt(
 				httpStatus:  status,
 				contentType: "application/json; charset=utf-8",
 				errorBody:   RedactSensitiveTokens(errBody, activeSecrets),
+				retryAfter:  retryAfter,
 			}
 		}
 		return attemptResult{
@@ -2876,6 +2996,7 @@ func (s *HybridProxyServer) proxyByokInference(
 	byokModelKey string,
 	cloudCodeReq map[string]any,
 	isStream bool,
+	isTitleReq bool,
 	w http.ResponseWriter,
 ) {
 	preferredProfileID, baseModelID, ok := ParseByokModelKey(byokModelKey)
@@ -2974,6 +3095,23 @@ func (s *HybridProxyServer) proxyByokInference(
 		actualModelID := ResolveModelForProfile(cand, baseModelID, originProviderID, requestedIsReasoning)
 		candEfforts, hasEfforts := FindModelSupportedEfforts(cand, actualModelID)
 		effectiveEffort := ClampEffortForSupported(requestedEffort, candEfforts, hasEfforts)
+		attemptGeminiReq := innerGeminiReq
+		var titleFallbackModels []string
+		if isTitleReq {
+			// Title generation is a tiny 2-4 word utility call: prefer a cheaper enabled
+			// model in the same profile, disable reasoning tokens, and cap maxOutputTokens.
+			if cheaperModel := PickCheaperTitleModel(cand, actualModelID); cheaperModel != "" {
+				titleFallbackModels = []string{actualModelID}
+				actualModelID = cheaperModel
+				candEfforts, hasEfforts = FindModelSupportedEfforts(cand, actualModelID)
+			}
+			if len(candEfforts) > 0 {
+				effectiveEffort = ClampEffortForSupported("none", candEfforts, hasEfforts)
+			} else {
+				effectiveEffort = ""
+			}
+			attemptGeminiReq = capTitleGenMaxOutputTokens(innerGeminiReq, 512)
+		}
 
 		poolName := "byok"
 		if IsLocalProfile(cand) {
@@ -3003,7 +3141,37 @@ func (s *HybridProxyServer) proxyByokInference(
 					})
 				}
 			}()
-			res := s.executeByokAttempt(ctx, cand, actualModelID, effectiveEffort, innerGeminiReq, isStream, cooldownMs, telW)
+			res := s.executeByokAttempt(ctx, cand, actualModelID, effectiveEffort, attemptGeminiReq, isStream, cooldownMs, telW)
+			// Bounded title-gen fallback: if a cheaper sibling model failed before committing
+			// bytes on this profile, retry once with the original selected model.
+			if isTitleReq && !telW.wroteHead && res.outcome == "TERMINAL_ERROR" && len(titleFallbackModels) > 0 {
+				fbModel := titleFallbackModels[0]
+				fbEfforts, fbHas := FindModelSupportedEfforts(cand, fbModel)
+				fbEffort := ""
+				if len(fbEfforts) > 0 {
+					fbEffort = ClampEffortForSupported("none", fbEfforts, fbHas)
+				}
+				res = s.executeByokAttempt(ctx, cand, fbModel, fbEffort, attemptGeminiReq, isStream, cooldownMs, telW)
+				if res.outcome == "SUCCEEDED" {
+					actualModelID = fbModel
+					effectiveEffort = fbEffort
+				}
+			}
+			// Single-profile / final-candidate bounded transient retry when no bytes were committed yet.
+			if !telW.wroteHead && i == len(chain)-1 && isTransientRetryableAttempt(res) {
+				backoff := computeTransientRetryBackoff(res)
+				if ctx.Err() == nil {
+					timer := time.NewTimer(backoff)
+					select {
+					case <-ctx.Done():
+						timer.Stop()
+					case <-timer.C:
+						if ctx.Err() == nil {
+							res = s.executeByokAttempt(ctx, cand, actualModelID, effectiveEffort, attemptGeminiReq, isStream, cooldownMs, telW)
+						}
+					}
+				}
+			}
 			errSnip := ""
 			if res.outcome != "SUCCEEDED" {
 				if res.decision != nil && res.decision.ShortReason != "" {
@@ -3262,7 +3430,7 @@ func (s *HybridProxyServer) handleModelInference(
 			defer tw.Finish()
 			outWriter = tw
 		}
-		s.proxyByokInference(ctx, model, reqJSON, isStream, outWriter)
+		s.proxyByokInference(ctx, model, reqJSON, isStream, isTitleReq, outWriter)
 		return nil
 	}
 

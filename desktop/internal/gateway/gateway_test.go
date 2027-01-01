@@ -2221,3 +2221,114 @@ func TestPureBYOKUnifiedGenAIForNonGenAIProfiles(t *testing.T) {
 		t.Fatalf("Anthropic upstream got model=%q", gotAntModel)
 	}
 }
+
+func TestDesktopAnthropicStopCacheControlAndMaxTokensStreamFinish(t *testing.T) {
+	// convertOpenAIToAnthropicRequest forwards stop -> stop_sequences and sets cache_control.
+	req := convertOpenAIToAnthropicRequest(map[string]any{
+		"model":      "claude-sonnet-4-20250514",
+		"max_tokens": float64(4096),
+		"stop":       []any{"END_TOKEN"},
+		"messages": []any{
+			map[string]any{"role": "system", "content": "sys"},
+			map[string]any{"role": "user", "content": "first"},
+			map[string]any{"role": "assistant", "content": "reply"},
+			map[string]any{"role": "user", "content": "second"},
+		},
+		"tools": []any{
+			map[string]any{"type": "function", "function": map[string]any{"name": "read_file", "parameters": map[string]any{"type": "object"}}},
+		},
+	}, "claude-sonnet-4-20250514", nil)
+	if req["stop_sequences"] == nil {
+		t.Fatalf("expected stop_sequences forwarded: %+v", req)
+	}
+	sysBlocks, ok := req["system"].([]any)
+	if !ok || len(sysBlocks) == 0 {
+		t.Fatalf("expected system block array with cache_control, got %#v", req["system"])
+	}
+	if cc, _ := sysBlocks[0].(map[string]any)["cache_control"].(map[string]any); cc == nil || cc["type"] != "ephemeral" {
+		t.Fatalf("expected system cache_control ephemeral, got %#v", sysBlocks[0])
+	}
+	toolsArr := req["tools"].([]any)
+	if cc, _ := toolsArr[len(toolsArr)-1].(map[string]any)["cache_control"].(map[string]any); cc == nil || cc["type"] != "ephemeral" {
+		t.Fatalf("expected last tool cache_control ephemeral, got %#v", toolsArr[len(toolsArr)-1])
+	}
+
+	// streamAnthropicSSEToOpenAI must report finish_reason=length when stop_reason=max_tokens even with an active tool block.
+	sse := strings.Join([]string{
+		`data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"tu_1","name":"read_file"}}`,
+		`data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"path\":\"a\"}"}}`,
+		`data: {"type":"message_delta","delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":5}}`,
+		`data: {"type":"message_stop"}`,
+	}, "\n\n")
+	rec := httptest.NewRecorder()
+	if err := streamAnthropicSSEToOpenAI(context.Background(), rec, strings.NewReader(sse), "claude-sonnet-4-20250514"); err != nil {
+		t.Fatalf("streamAnthropicSSEToOpenAI failed: %v", err)
+	}
+	bodyStr := rec.Body.String()
+	if !strings.Contains(bodyStr, `"finish_reason":"length"`) {
+		t.Fatalf("expected finish_reason=length on max_tokens with active tool block, got %s", bodyStr)
+	}
+}
+
+func TestDesktopAnthropicAdaptiveThinkingResponseFormatAndThinkingReplay(t *testing.T) {
+	// 1. response_format + signed thinking_blocks replay
+	req := convertOpenAIToAnthropicRequest(map[string]any{
+		"model":           "claude-opus-4-7",
+		"reasoning_effort": "xhigh",
+		"response_format": map[string]any{"type": "json_object"},
+		"messages": []any{
+			map[string]any{"role": "user", "content": "hi"},
+			map[string]any{
+				"role":              "assistant",
+				"content":           "done",
+				"reasoning_content": "",
+				"thinking_blocks": []any{
+					map[string]any{"type": "thinking", "thinking": "plan", "signature": "sig_42"},
+					map[string]any{"type": "redacted_thinking", "data": "red_99"},
+				},
+			},
+			map[string]any{"role": "user", "content": "next"},
+		},
+	}, "claude-opus-4-7", nil)
+	sysText := ""
+	if sysBlocks, ok := req["system"].([]any); ok && len(sysBlocks) > 0 {
+		sysText, _ = sysBlocks[0].(map[string]any)["text"].(string)
+	} else if s, ok := req["system"].(string); ok {
+		sysText = s
+	}
+	if !strings.Contains(sysText, "valid JSON") {
+		t.Fatalf("expected response_format JSON instruction in system prompt, got %q", sysText)
+	}
+	if think, _ := req["thinking"].(map[string]any); think == nil || think["type"] != "adaptive" {
+		t.Fatalf("expected adaptive thinking on claude-opus-4-7, got %#v", req["thinking"])
+	}
+	if oc, _ := req["output_config"].(map[string]any); oc == nil || oc["effort"] != "xhigh" {
+		t.Fatalf("expected output_config.effort=xhigh on claude-opus-4-7, got %#v", req["output_config"])
+	}
+	msgs := req["messages"].([]any)
+	asstBlocks := msgs[1].(map[string]any)["content"].([]any)
+	if len(asstBlocks) < 3 {
+		t.Fatalf("expected thinking + redacted_thinking + text blocks, got %#v", asstBlocks)
+	}
+	b0 := asstBlocks[0].(map[string]any)
+	b1 := asstBlocks[1].(map[string]any)
+	if b0["type"] != "thinking" || b0["signature"] != "sig_42" || b1["type"] != "redacted_thinking" || b1["data"] != "red_99" {
+		t.Fatalf("unexpected replayed thinking blocks: %#v %#v", b0, b1)
+	}
+
+	// 2. Legacy Claude 4.5 with profileJSON maxOutputTokens preserves headroom
+	profile := map[string]any{"models": []any{map[string]any{"modelId": "claude-sonnet-4-5-20250929", "maxOutputTokens": float64(16384)}}}
+	reqLegacy := convertOpenAIToAnthropicRequest(map[string]any{
+		"model":            "claude-sonnet-4-5-20250929",
+		"max_tokens":       float64(16384),
+		"reasoning_effort": "high",
+		"messages":         []any{map[string]any{"role": "user", "content": "hi"}},
+	}, "claude-sonnet-4-5-20250929", profile)
+	lt, _ := reqLegacy["thinking"].(map[string]any)
+	if lt == nil || lt["type"] != "enabled" {
+		t.Fatalf("expected legacy enabled thinking on 4.5, got %#v", reqLegacy["thinking"])
+	}
+	if jsonInt(reqLegacy["max_tokens"])-jsonInt(lt["budget_tokens"]) < 4096 {
+		t.Fatalf("expected >=4096 headroom on legacy 4.5, got max_tokens=%d budget=%d", jsonInt(reqLegacy["max_tokens"]), jsonInt(lt["budget_tokens"]))
+	}
+}

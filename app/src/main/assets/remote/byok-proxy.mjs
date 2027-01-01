@@ -259,9 +259,7 @@ export function isReasoningModelId(id) {
   if (!id || typeof id !== 'string') return false;
   const lower = id.toLowerCase();
   return (
-    lower.includes('o1') ||
-    lower.includes('o3') ||
-    lower.includes('o4') ||
+    /(?:^|[^a-z0-9])o[134](?=$|[^a-z0-9])/.test(lower) ||
     lower.includes('reasoner') ||
     lower.includes('-r1') ||
     lower.includes('/r1') ||
@@ -336,6 +334,54 @@ export function formatEffortDisplayName(effort) {
   }
 }
 
+export function parseClaudeMajorMinor(modelId) {
+  let m = modelId != null ? String(modelId).trim().toLowerCase() : '';
+  if (!m) return null;
+  const slash = m.lastIndexOf('/');
+  if (slash >= 0) m = m.slice(slash + 1);
+  if (!m.includes('claude')) return null;
+  const fields = m.split(/[-._:@]+/).filter(Boolean);
+  let seenClaude = false;
+  let major = 0;
+  let minor = 0;
+  let gotMajor = false;
+  for (const tok of fields) {
+    if (!seenClaude) {
+      if (tok.includes('claude')) seenClaude = true;
+      continue;
+    }
+    if (/^[0-9]+$/.test(tok)) {
+      const n = Number.parseInt(tok, 10);
+      if (!Number.isFinite(n)) continue;
+      if (!gotMajor) {
+        major = n;
+        gotMajor = true;
+        continue;
+      }
+      if (tok.length <= 2 && n < 100) {
+        minor = n;
+      }
+      break;
+    }
+  }
+  return gotMajor ? { major, minor } : null;
+}
+
+export function isAnthropicAdaptiveThinkingModel(modelId) {
+  const parsed = parseClaudeMajorMinor(modelId);
+  if (!parsed) return false;
+  return parsed.major >= 5 || (parsed.major === 4 && parsed.minor >= 6);
+}
+
+export function mapEffortToAnthropicOutputEffort(effort, modelId) {
+  let norm = normalizeEffortValue(effort);
+  if (!norm || norm === 'none') return '';
+  if (norm === 'minimal') norm = 'low';
+  const parsed = parseClaudeMajorMinor(modelId);
+  if (parsed && parsed.major === 4 && parsed.minor === 6 && norm === 'xhigh') return 'high';
+  return norm;
+}
+
 export function clampEffortForSupported(requestedEffort, supportedEfforts) {
   const normReq = normalizeEffortValue(requestedEffort);
   if (!normReq) return '';
@@ -372,6 +418,59 @@ export function parseByokModelEffort(key) {
   const markerIdx = key.lastIndexOf(BYOK_EFFORT_MARKER);
   if (markerIdx < 0) return '';
   return normalizeEffortValue(key.slice(markerIdx + BYOK_EFFORT_MARKER.length));
+}
+
+export function pickCheaperTitleModel(cand, currentModelId) {
+  if (!cand || !isPlainObject(cand.rawJson) && !Array.isArray(cand.enabledModelIds)) return '';
+  if (cand.id === 'local-huggingface' || (cand.rawJson && cand.rawJson.managedLocalLlm === true)) return '';
+  try {
+    const u = new URL(cand.baseUrl || '');
+    const h = String(u.hostname || '').toLowerCase();
+    if (h === 'localhost' || h === '127.0.0.1' || h === '::1' || h === '[::1]') return '';
+  } catch {
+    // ignore malformed URL
+  }
+  const tierOf = (modelId) => {
+    let m = String(modelId || '').trim().toLowerCase();
+    const slash = m.lastIndexOf('/');
+    if (slash >= 0) m = m.slice(slash + 1);
+    if (!m) return 2;
+    for (const heavy of ['reasoner', 'thinking', '-r1', 'pro', 'opus', 'o1', 'o3', 'o4', 'gpt-5', 'gpt-6', 'max']) {
+      if (m.includes(heavy)) return 2;
+    }
+    for (const cheap of ['flash-lite', 'nano', 'haiku', 'mini', 'lite']) {
+      if (m.includes(cheap)) return 0;
+    }
+    for (const fast of ['flash', 'small', 'fast']) {
+      if (m.includes(fast)) return 1;
+    }
+    return 2;
+  };
+  const vendorOf = (modelId) => {
+    const m = String(modelId || '').trim().toLowerCase();
+    const slash = m.lastIndexOf('/');
+    return slash > 0 ? m.slice(0, slash) : '';
+  };
+  const curTrim = String(currentModelId || '').trim();
+  if (tierOf(curTrim) < 2) return '';
+  const curVendor = vendorOf(curTrim);
+  let bestTier = 2;
+  let bestSameVendor = false;
+  let bestId = '';
+  const ids = Array.isArray(cand.enabledModelIds) ? cand.enabledModelIds : [];
+  for (const rawMid of ids) {
+    const mid = String(rawMid || '').trim();
+    if (!mid || mid === curTrim) continue;
+    const tier = tierOf(mid);
+    if (tier >= 2) continue;
+    const sameVendor = curVendor !== '' && vendorOf(mid) === curVendor;
+    if (tier < bestTier || (tier === bestTier && sameVendor && !bestSameVendor)) {
+      bestTier = tier;
+      bestSameVendor = sameVendor;
+      bestId = mid;
+    }
+  }
+  return bestId;
 }
 
 /**
@@ -1188,21 +1287,35 @@ export function resolveModelForProfile(target, requestedModelId, originProviderI
     }
   }
 
-  // 2. Normalized vendor/date-suffix match
+  // 2. Normalized vendor/date-suffix match (exact normalized first, then closest-length substring)
   const reqNorm = normalizeModelKey(req);
   if (reqNorm) {
     for (const m of target.enabledModelIds) {
-      const candNorm = normalizeModelKey(m);
-      if (candNorm === reqNorm || candNorm.includes(reqNorm) || reqNorm.includes(candNorm)) {
-        return m;
-      }
+      if (normalizeModelKey(m) === reqNorm) return m;
     }
     for (const m of target.allModelIds) {
-      const candNorm = normalizeModelKey(m);
-      if (candNorm === reqNorm || candNorm.includes(reqNorm) || reqNorm.includes(candNorm)) {
-        return m;
-      }
+      if (normalizeModelKey(m) === reqNorm) return m;
     }
+    const closestSubstring = (cands) => {
+      let best = '';
+      let bestDiff = Infinity;
+      for (const m of cands) {
+        const candNorm = normalizeModelKey(m);
+        if (!candNorm) continue;
+        if (candNorm.includes(reqNorm) || reqNorm.includes(candNorm)) {
+          const diff = Math.abs(candNorm.length - reqNorm.length);
+          if (diff < bestDiff) {
+            bestDiff = diff;
+            best = m;
+          }
+        }
+      }
+      return best;
+    };
+    const bestEnabled = closestSubstring(target.enabledModelIds);
+    if (bestEnabled) return bestEnabled;
+    const bestAll = closestSubstring(target.allModelIds);
+    if (bestAll) return bestAll;
   }
 
   // 3. Same provider family passthrough (only for validated model IDs)
@@ -2322,6 +2435,157 @@ function safeParseJsonObject(rawStr) {
   }
 }
 
+function parseStrictJsonObject(rawStr) {
+  if (typeof rawStr !== 'string' || !rawStr.trim()) return { ok: true, value: {} };
+  try {
+    const parsed = JSON.parse(rawStr.trim());
+    if (!isPlainObject(parsed)) return { ok: false, value: null };
+    return { ok: true, value: parsed };
+  } catch {
+    return { ok: false, value: null };
+  }
+}
+
+function epochCacheControl() {
+  return { type: 'ephemeral' };
+}
+
+function shouldCacheAnthropicRequest(profileJson, modelId) {
+  if (isPlainObject(profileJson) && profileJson.disablePromptCaching === true) return false;
+  const m = String(modelId || '').trim().toLowerCase();
+  if (m.includes('claude-2') || m.includes('claude-instant')) return false;
+  return true;
+}
+
+function shouldCacheOpenRouterAnthropic(providerId, modelId, profileJson) {
+  if (String(providerId || '').trim().toLowerCase() !== 'openrouter') return false;
+  if (isPlainObject(profileJson) && profileJson.disablePromptCaching === true) return false;
+  const m = String(modelId || '').trim().toLowerCase();
+  return m.startsWith('anthropic/') || m.startsWith('claude-');
+}
+
+function isAnthropicCacheableBlock(b) {
+  if (!isPlainObject(b)) return false;
+  return ['text', 'tool_use', 'tool_result', 'image', 'document'].includes(b.type);
+}
+
+function attachCacheControlToLastBlock(messages, msgIndex) {
+  if (!Array.isArray(messages) || msgIndex < 0 || msgIndex >= messages.length) return false;
+  const msg = messages[msgIndex];
+  if (!isPlainObject(msg) || !Array.isArray(msg.content)) return false;
+  for (let i = msg.content.length - 1; i >= 0; i--) {
+    const b = msg.content[i];
+    if (isAnthropicCacheableBlock(b)) {
+      b.cache_control = epochCacheControl();
+      return true;
+    }
+  }
+  return false;
+}
+
+function stripModelVendorPrefix(modelId) {
+  const m = String(modelId || '').trim().toLowerCase();
+  const slash = m.lastIndexOf('/');
+  return slash >= 0 ? m.slice(slash + 1) : m;
+}
+
+function isOpenAiReasoningModel(modelId) {
+  const m = stripModelVendorPrefix(modelId);
+  return (
+    m === 'o1' || m.startsWith('o1-') ||
+    m === 'o3' || m.startsWith('o3-') ||
+    m === 'o4' || m.startsWith('o4-') ||
+    m === 'gpt-5' || m.startsWith('gpt-5-') || m.startsWith('gpt-5.') ||
+    m === 'gpt-6' || m.startsWith('gpt-6-') || m.startsWith('gpt-6.')
+  );
+}
+
+function isStrictOpenAiOSeriesModel(modelId) {
+  const m = stripModelVendorPrefix(modelId);
+  return (
+    m === 'o1' || m.startsWith('o1-') ||
+    m === 'o3' || m.startsWith('o3-') ||
+    m === 'o4' || m.startsWith('o4-')
+  );
+}
+
+function modelRejectsNoneEffort(modelId) {
+  if (isOpenAiReasoningModel(modelId)) return true;
+  const m = stripModelVendorPrefix(modelId);
+  return m.includes('deepseek-reasoner') || m.includes('deepseek-r1');
+}
+
+function isOpenRouterReasoningReplayModel(modelId, providerId) {
+  if (String(providerId || '').trim().toLowerCase() === 'openrouter') return true;
+  const m = stripModelVendorPrefix(modelId);
+  return (
+    m.includes('deepseek') || m.includes('kimi') || m.includes('glm') ||
+    m.includes('qwen3') || m.includes('qwq') || m.includes('magistral') ||
+    m.includes('k2') || m.includes('thinking')
+  );
+}
+
+function mapGeminiToolChoice(genReq, forAnthropic = false) {
+  const toolCfg = isPlainObject(genReq?.toolConfig)
+    ? genReq.toolConfig
+    : isPlainObject(genReq?.tool_config)
+      ? genReq.tool_config
+      : null;
+  const fcc = isPlainObject(toolCfg?.functionCallingConfig)
+    ? toolCfg.functionCallingConfig
+    : isPlainObject(toolCfg?.function_calling_config)
+      ? toolCfg.function_calling_config
+      : null;
+  if (!fcc) return null;
+  const mode = String(fcc.mode || '').trim().toUpperCase();
+  const allowed = Array.isArray(fcc.allowedFunctionNames)
+    ? fcc.allowedFunctionNames
+    : Array.isArray(fcc.allowed_function_names)
+      ? fcc.allowed_function_names
+      : null;
+  if (forAnthropic) {
+    if (mode === 'NONE') return { type: 'none' };
+    if (mode === 'AUTO') return { type: 'auto' };
+    if (mode === 'ANY') {
+      if (allowed && allowed.length === 1) {
+        const onlyFn = typeof allowed[0] === 'string' ? allowed[0].trim() : '';
+        if (onlyFn) return { type: 'tool', name: onlyFn };
+      }
+      return { type: 'any' };
+    }
+    return null;
+  }
+  if (mode === 'NONE') return 'none';
+  if (mode === 'AUTO') return 'auto';
+  if (mode === 'ANY') {
+    if (allowed && allowed.length === 1) {
+      const onlyFn = typeof allowed[0] === 'string' ? allowed[0].trim() : '';
+      if (onlyFn) return { type: 'function', function: { name: onlyFn } };
+    }
+    return 'required';
+  }
+  return null;
+}
+
+function mapGeminiResponseFormat(genCfg) {
+  if (!isPlainObject(genCfg)) return null;
+  let mime = typeof genCfg.responseMimeType === 'string' ? genCfg.responseMimeType.trim() : '';
+  if (!mime && typeof genCfg.response_mime_type === 'string') mime = genCfg.response_mime_type.trim();
+  if (mime.toLowerCase() !== 'application/json') return null;
+  const respSchema = isPlainObject(genCfg.responseSchema)
+    ? genCfg.responseSchema
+    : isPlainObject(genCfg.response_schema)
+      ? genCfg.response_schema
+      : null;
+  if (respSchema) {
+    return {
+      type: 'json_schema',
+      json_schema: { name: 'response', schema: normalizeSchemaTypes(respSchema) },
+    };
+  }
+  return { type: 'json_object' };
+}
+
 export function mapEffortToAnthropicBudget(effort, maxTokens) {
   const norm = normalizeEffortValue(effort);
   if (!norm || norm === 'none') return 0;
@@ -3026,6 +3290,7 @@ export function geminiToOpenAiRequest(
   stream,
   reasoningEffort = '',
   providerId = '',
+  profileJson = null,
 ) {
   const req = isPlainObject(geminiReq) ? geminiReq : {};
   const out = {
@@ -3037,7 +3302,7 @@ export function geminiToOpenAiRequest(
   }
 
   const normEffort = normalizeEffortValue(reasoningEffort);
-  if (normEffort) {
+  if (normEffort && !(normEffort === 'none' && modelRejectsNoneEffort(actualModelId))) {
     if (String(providerId || '').toLowerCase() === 'openrouter') {
       out.reasoning = { effort: normEffort };
     } else {
@@ -3060,6 +3325,9 @@ export function geminiToOpenAiRequest(
     messages.push({ role: 'system', content: sysText });
   }
 
+  const canReplayReasoning =
+    String(providerId || '').trim().toLowerCase() !== 'openai' &&
+    isOpenRouterReasoningReplayModel(actualModelId, providerId);
   const contents = Array.isArray(req.contents) ? req.contents : [];
   const callIdTracker = createToolCallIdTracker();
   let toolSeq = 0;
@@ -3070,11 +3338,17 @@ export function geminiToOpenAiRequest(
 
     if (role === 'model' || role === 'assistant') {
       let textBuf = '';
+      let reasoningBuf = '';
       const toolCalls = [];
       const toolResponses = [];
       for (const p of turn.parts) {
         if (!isPlainObject(p)) continue;
-        if (p.thought === true) continue;
+        if (p.thought === true) {
+          if (canReplayReasoning && typeof p.text === 'string' && p.text) {
+            reasoningBuf += p.text;
+          }
+          continue;
+        }
         if (typeof p.text === 'string') {
           textBuf += p.text;
         }
@@ -3091,11 +3365,13 @@ export function geminiToOpenAiRequest(
             typeof fr.id === 'string' ? fr.id.trim() : '',
           );
           frCallId = sanitizeToolCallId(frCallId, `call_${frName}`, ++toolSeq);
-          toolResponses.push({
+          const toolMsg = {
             role: 'tool',
             tool_call_id: frCallId,
             content: stringifyToolResponse(fr.response),
-          });
+          };
+          if (frName) toolMsg.name = frName;
+          toolResponses.push(toolMsg);
           continue;
         }
         const fc = isPlainObject(p.functionCall)
@@ -3119,12 +3395,13 @@ export function geminiToOpenAiRequest(
           });
         }
       }
-      if (textBuf.length > 0 || toolCalls.length > 0) {
+      if (textBuf.length > 0 || toolCalls.length > 0 || reasoningBuf.length > 0) {
         const asst = {
           role: 'assistant',
-          content: textBuf.length > 0 ? textBuf : null,
+          content: textBuf.length > 0 ? textBuf : '',
         };
         if (toolCalls.length > 0) asst.tool_calls = toolCalls;
+        if (reasoningBuf.length > 0 && canReplayReasoning) asst.reasoning_content = reasoningBuf;
         messages.push(asst);
       }
       for (const tr of toolResponses) {
@@ -3150,11 +3427,13 @@ export function geminiToOpenAiRequest(
             typeof fr.id === 'string' ? fr.id.trim() : '',
           );
           callId = sanitizeToolCallId(callId, `call_${name}`, ++toolSeq);
-          toolResponses.push({
+          const toolMsg = {
             role: 'tool',
             tool_call_id: callId,
             content: stringifyToolResponse(fr.response),
-          });
+          };
+          if (name) toolMsg.name = name;
+          toolResponses.push(toolMsg);
           continue;
         }
         const inline = isPlainObject(p.inlineData)
@@ -3174,6 +3453,29 @@ export function geminiToOpenAiRequest(
           }
           continue;
         }
+        const fileData = isPlainObject(p.fileData)
+          ? p.fileData
+          : isPlainObject(p.file_data)
+            ? p.file_data
+            : null;
+        if (fileData) {
+          const uri = String(fileData.fileUri || fileData.file_uri || '').trim();
+          const mime = String(fileData.mimeType || fileData.mime_type || '').trim();
+          if (uri) {
+            if (
+              (mime.startsWith('image/') || !mime) &&
+              (uri.startsWith('https://') || uri.startsWith('http://') || uri.startsWith('data:'))
+            ) {
+              hasMedia = true;
+              contentBlocks.push({ type: 'image_url', image_url: { url: uri } });
+            } else {
+              const note = `[Attached file: ${uri}${mime ? ` (${mime})` : ''}]`;
+              plainText += note;
+              contentBlocks.push({ type: 'text', text: note });
+            }
+          }
+          continue;
+        }
         const txt = typeof p.text === 'string' ? p.text : '';
         if (txt) {
           plainText += txt;
@@ -3188,6 +3490,28 @@ export function geminiToOpenAiRequest(
         messages.push({ role: 'user', content: contentBlocks });
       } else if (plainText.length > 0) {
         messages.push({ role: 'user', content: plainText });
+      }
+    }
+  }
+
+  if (shouldCacheOpenRouterAnthropic(providerId, actualModelId, profileJson)) {
+    for (let i = 0; i < messages.length; i++) {
+      const m = messages[i];
+      if (m && m.role === 'system' && typeof m.content === 'string' && m.content) {
+        m.content = [{ type: 'text', text: m.content, cache_control: epochCacheControl() }];
+        break;
+      }
+    }
+    if (messages.length >= 2) {
+      const pen = messages[messages.length - 2];
+      if (pen && Array.isArray(pen.content)) {
+        for (let i = pen.content.length - 1; i >= 0; i--) {
+          const b = pen.content[i];
+          if (isPlainObject(b) && b.type === 'text') {
+            b.cache_control = epochCacheControl();
+            break;
+          }
+        }
       }
     }
   }
@@ -3226,15 +3550,25 @@ export function geminiToOpenAiRequest(
     }
   }
 
+  const toolChoice = mapGeminiToolChoice(req, false);
+  if (toolChoice != null) {
+    out.tool_choice = toolChoice;
+  }
+
   // GenerationConfig
   const genCfg = isPlainObject(req.generationConfig)
     ? req.generationConfig
     : isPlainObject(req.generation_config)
       ? req.generation_config
       : null;
+  const respFormat = mapGeminiResponseFormat(genCfg);
+  if (respFormat) {
+    out.response_format = respFormat;
+  }
   if (genCfg) {
-    const baseModelName = String(actualModelId || '').split('/').pop() || '';
-    const isOpenAiReasoning = /^(?:o1|o3|o4)(?:$|[-_.])/i.test(baseModelName);
+    const isDirectOpenAiReasoning =
+      String(providerId || '').trim().toLowerCase() === 'openai' &&
+      isOpenAiReasoningModel(actualModelId);
     const tempVal = genCfg.temperature;
     const topPVal = typeof genCfg.topP === 'number' ? genCfg.topP : genCfg.top_p;
     const maxOutVal =
@@ -3244,12 +3578,12 @@ export function geminiToOpenAiRequest(
       : Array.isArray(genCfg.stop_sequences)
         ? genCfg.stop_sequences
         : null;
-    if (!isOpenAiReasoning) {
+    if (!isDirectOpenAiReasoning) {
       if (typeof tempVal === 'number' && Number.isFinite(tempVal)) out.temperature = tempVal;
       if (typeof topPVal === 'number' && Number.isFinite(topPVal)) out.top_p = topPVal;
     }
     if (typeof maxOutVal === 'number' && Number.isFinite(maxOutVal) && maxOutVal > 0) {
-      if (isOpenAiReasoning) {
+      if (isDirectOpenAiReasoning) {
         out.max_completion_tokens = Math.trunc(maxOutVal);
       } else {
         out.max_tokens = Math.trunc(maxOutVal);
@@ -3296,12 +3630,18 @@ export function convertOpenAiJsonToCloudCode(openAiResp, approxPromptTokens = 0)
           const name = typeof fn.name === 'string' ? fn.name : '';
           const rawArgs = typeof fn.arguments === 'string' ? fn.arguments : '{}';
           approxOutputChars += rawArgs.length;
-          const argsObj = safeParseJsonObject(rawArgs);
+          const parsed = parseStrictJsonObject(rawArgs);
+          if (!parsed.ok) {
+            const warn = `[Skipped malformed tool call "${name}": invalid JSON arguments]`;
+            approxOutputChars += warn.length;
+            parts.push({ text: warn });
+            continue;
+          }
           parts.push({
             functionCall: {
               id: typeof tc.id === 'string' && tc.id ? tc.id : `call_${i}`,
               name,
-              args: argsObj,
+              args: parsed.value,
             },
           });
         }
@@ -3392,11 +3732,18 @@ export async function streamOpenAiSseToCloudCode(upstreamReadable, emitEvent, op
       const name = tcNames.get(idx);
       const id = tcIds.has(idx) ? tcIds.get(idx) : `call_${idx}`;
       const rawArgs = tcArgs.has(idx) ? tcArgs.get(idx) : '{}';
+      const parsed = parseStrictJsonObject(rawArgs);
+      if (!parsed.ok) {
+        const warn = `[Skipped malformed tool call "${name}": invalid JSON arguments]`;
+        approxOutputChars += warn.length;
+        parts.push({ text: warn });
+        continue;
+      }
       parts.push({
         functionCall: {
           id,
           name,
-          args: safeParseJsonObject(rawArgs),
+          args: parsed.value,
         },
       });
     }
@@ -3567,6 +3914,7 @@ export function geminiToAnthropicRequest(
   };
 
   let maxTokens = 0;
+  let reqMaxTokens = 0;
   const genCfg = isPlainObject(req.generationConfig)
     ? req.generationConfig
     : isPlainObject(req.generation_config)
@@ -3584,6 +3932,7 @@ export function geminiToAnthropicRequest(
         : null;
     if (typeof maxOutVal === 'number' && Number.isFinite(maxOutVal) && maxOutVal > 0) {
       maxTokens = Math.trunc(maxOutVal);
+      reqMaxTokens = maxTokens;
     }
     if (typeof tempVal === 'number' && Number.isFinite(tempVal)) {
       out.temperature = tempVal;
@@ -3595,29 +3944,57 @@ export function geminiToAnthropicRequest(
     }
   }
 
-  if (maxTokens <= 0 && isPlainObject(profileJson) && Array.isArray(profileJson.models)) {
+  let modelMaxOutput = 0;
+  if (isPlainObject(profileJson) && Array.isArray(profileJson.models)) {
     for (const m of profileJson.models) {
       if (isPlainObject(m) && m.modelId === actualModelId) {
-        maxTokens = Number(m.maxOutputTokens) || 16384;
+        modelMaxOutput = Number(m.maxOutputTokens) || 16384;
         break;
       }
     }
   }
+  if (maxTokens <= 0 && modelMaxOutput > 0) maxTokens = modelMaxOutput;
   if (maxTokens <= 0) maxTokens = 16384;
 
   const normEffort = normalizeEffortValue(reasoningEffort);
   if (normEffort && normEffort !== 'none') {
-    const budget = mapEffortToAnthropicBudget(normEffort, maxTokens);
-    if (budget > 0) {
-      if (maxTokens <= budget) {
-        maxTokens = budget + 4096;
+    if (isAnthropicAdaptiveThinkingModel(actualModelId)) {
+      const mapped = mapEffortToAnthropicOutputEffort(normEffort, actualModelId);
+      if (mapped) {
+        out.thinking = { type: 'adaptive' };
+        out.output_config = { effort: mapped };
+        delete out.temperature;
+        delete out.top_p;
       }
-      out.thinking = {
-        type: 'enabled',
-        budget_tokens: budget,
-      };
-      delete out.temperature;
-      delete out.top_p;
+    } else {
+      let budget = 0;
+      if (reqMaxTokens > 0 && reqMaxTokens <= 4096 && !profileJson) {
+        budget = mapEffortToAnthropicBudget(normEffort, maxTokens);
+      } else {
+        const desiredBudget = mapEffortToAnthropicBudget(normEffort, 0);
+        const ceiling = modelMaxOutput > 0 ? modelMaxOutput : 64000;
+        const headroom = desiredBudget >= 16384 && ceiling >= desiredBudget + 8192 ? 8192 : 4096;
+        if (maxTokens < desiredBudget + headroom) {
+          maxTokens = Math.min(ceiling, desiredBudget + headroom);
+        }
+        budget = desiredBudget;
+        if (maxTokens - budget < 4096) {
+          const half = Math.trunc(maxTokens / 2);
+          const maxHeadroom = half > 0 && half <= 4096 ? half : 4096;
+          budget = Math.max(1024, maxTokens - maxHeadroom);
+        }
+      }
+      if (budget > 0) {
+        if (maxTokens <= budget) {
+          maxTokens = budget + 4096;
+        }
+        out.thinking = {
+          type: 'enabled',
+          budget_tokens: budget,
+        };
+        delete out.temperature;
+        delete out.top_p;
+      }
     }
   }
   out.max_tokens = maxTokens;
@@ -3632,7 +4009,14 @@ export function geminiToAnthropicRequest(
     sysText = extractPartsText(sysInst.parts);
   }
   sysText = appendUpdateStepsReminder(sysText, req);
-  if (sysText) out.system = sysText;
+  const cacheEnabled = shouldCacheAnthropicRequest(profileJson, actualModelId);
+  if (sysText) {
+    if (cacheEnabled) {
+      out.system = [{ type: 'text', text: sysText, cache_control: epochCacheControl() }];
+    } else {
+      out.system = sysText;
+    }
+  }
 
   const contents = Array.isArray(req.contents) ? req.contents : [];
   const anthMessages = [];
@@ -3649,7 +4033,21 @@ export function geminiToAnthropicRequest(
 
     for (const p of turn.parts) {
       if (!isPlainObject(p)) continue;
-      if (p.thought === true) continue;
+      if (p.thought === true) {
+        const sig = typeof p.thoughtSignature === 'string' ? p.thoughtSignature.trim() : '';
+        if (sig) {
+          if (p.redactedThinking === true) {
+            assistantBlocks.push({ type: 'redacted_thinking', data: sig });
+          } else {
+            assistantBlocks.push({
+              type: 'thinking',
+              thinking: typeof p.text === 'string' ? p.text : '',
+              signature: sig,
+            });
+          }
+        }
+        continue;
+      }
 
       const fc = isPlainObject(p.functionCall)
         ? p.functionCall
@@ -3725,6 +4123,20 @@ export function geminiToAnthropicRequest(
           userBlocks.push(txtBlock);
         }
       }
+      const fileData = isPlainObject(p.fileData)
+        ? p.fileData
+        : isPlainObject(p.file_data)
+          ? p.file_data
+          : null;
+      if (fileData) {
+        const uri = String(fileData.fileUri || fileData.file_uri || '').trim();
+        const mime = String(fileData.mimeType || fileData.mime_type || '').trim();
+        if (uri) {
+          const note = `[Attached file: ${uri}${mime ? ` (${mime})` : ''}]`;
+          const tb = { type: 'text', text: note };
+          if (isAssistantTurn) assistantBlocks.push(tb); else userBlocks.push(tb);
+        }
+      }
     }
 
     if (isAssistantTurn) {
@@ -3743,6 +4155,9 @@ export function geminiToAnthropicRequest(
         appendAnthropicMessage(anthMessages, 'assistant', assistantBlocks);
       }
     }
+  }
+  if (cacheEnabled && anthMessages.length >= 2) {
+    attachCacheControlToLastBlock(anthMessages, anthMessages.length - 2);
   }
   out.messages = anthMessages;
 
@@ -3775,8 +4190,16 @@ export function geminiToAnthropicRequest(
       }
     }
     if (anthTools.length > 0) {
+      if (cacheEnabled) {
+        anthTools[anthTools.length - 1].cache_control = epochCacheControl();
+      }
       out.tools = anthTools;
     }
+  }
+
+  const anthToolChoice = mapGeminiToolChoice(req, true);
+  if (anthToolChoice) {
+    out.tool_choice = anthToolChoice;
   }
 
   return out;
@@ -3790,9 +4213,17 @@ export function convertAnthropicJsonToCloudCode(anthResp, approxPromptTokens = 0
     for (let i = 0; i < resp.content.length; i++) {
       const b = resp.content[i];
       if (!isPlainObject(b)) continue;
-      if (b.type === 'thinking' && typeof b.thinking === 'string' && b.thinking) {
-        approxOutputChars += b.thinking.length;
-        parts.push({ text: b.thinking, thought: true });
+      if (b.type === 'thinking' && (typeof b.thinking === 'string' || typeof b.signature === 'string')) {
+        const th = typeof b.thinking === 'string' ? b.thinking : '';
+        const sig = typeof b.signature === 'string' ? b.signature.trim() : '';
+        if (th || sig) {
+          approxOutputChars += th.length;
+          const part = { text: th, thought: true };
+          if (sig) part.thoughtSignature = sig;
+          parts.push(part);
+        }
+      } else if (b.type === 'redacted_thinking' && typeof b.data === 'string' && b.data.trim()) {
+        parts.push({ text: '', thought: true, thoughtSignature: b.data.trim(), redactedThinking: true });
       } else if (b.type === 'text' && typeof b.text === 'string' && b.text) {
         approxOutputChars += b.text.length;
         parts.push({ text: b.text });
@@ -3852,6 +4283,7 @@ export async function streamAnthropicSseToCloudCode(upstreamReadable, emitEvent,
   const toolIds = new Map();
   const toolNames = new Map();
   const toolInputJson = new Map();
+  const thinkingSigs = new Map();
   let inputTokens = 0;
   let cacheReadTokens = 0;
   let outputTokens = 0;
@@ -3869,6 +4301,13 @@ export async function streamAnthropicSseToCloudCode(upstreamReadable, emitEvent,
       toolNames.delete(idx);
       toolIds.delete(idx);
       toolInputJson.delete(idx);
+      const parsed = parseStrictJsonObject(rawJson);
+      if (!parsed.ok) {
+        const warn = `[Skipped malformed tool call "${name}": invalid JSON arguments]`;
+        approxOutputChars += warn.length;
+        await emitEvent({ response: buildCloudCodeResponseObject([{ text: warn }], null, null) });
+        continue;
+      }
       await emitEvent({
         response: buildCloudCodeResponseObject(
           [
@@ -3876,7 +4315,7 @@ export async function streamAnthropicSseToCloudCode(upstreamReadable, emitEvent,
               functionCall: {
                 id,
                 name,
-                args: safeParseJsonObject(rawJson),
+                args: parsed.value,
               },
             },
           ],
@@ -3928,7 +4367,20 @@ export async function streamAnthropicSseToCloudCode(upstreamReadable, emitEvent,
       } else if (type === 'content_block_start') {
         const idx = Number.isInteger(ev.index) ? ev.index : 0;
         const cb = isPlainObject(ev.content_block) ? ev.content_block : null;
-        if (cb && cb.type === 'tool_use') {
+        if (cb && cb.type === 'thinking') {
+          thinkingSigs.set(idx, typeof cb.signature === 'string' ? cb.signature.trim() : '');
+        } else if (cb && cb.type === 'redacted_thinking') {
+          const data = typeof cb.data === 'string' ? cb.data.trim() : '';
+          if (data) {
+            await emitEvent({
+              response: buildCloudCodeResponseObject(
+                [{ text: '', thought: true, thoughtSignature: data, redactedThinking: true }],
+                null,
+                null,
+              ),
+            });
+          }
+        } else if (cb && cb.type === 'tool_use') {
           toolIds.set(idx, typeof cb.id === 'string' && cb.id ? cb.id : `toolu_${idx}`);
           toolNames.set(idx, typeof cb.name === 'string' ? cb.name : '');
           toolInputJson.set(idx, '');
@@ -3942,6 +4394,8 @@ export async function streamAnthropicSseToCloudCode(upstreamReadable, emitEvent,
           await emitEvent({
             response: buildCloudCodeResponseObject([{ text: delta.thinking, thought: true }], null, null),
           });
+        } else if (delta.type === 'signature_delta' && typeof delta.signature === 'string' && delta.signature) {
+          thinkingSigs.set(idx, (thinkingSigs.get(idx) || '') + delta.signature);
         } else if (delta.type === 'text_delta' && typeof delta.text === 'string' && delta.text) {
           approxOutputChars += delta.text.length;
           await emitEvent({
@@ -3955,6 +4409,19 @@ export async function streamAnthropicSseToCloudCode(upstreamReadable, emitEvent,
         }
       } else if (type === 'content_block_stop') {
         const idx = Number.isInteger(ev.index) ? ev.index : 0;
+        if (thinkingSigs.has(idx)) {
+          const sig = thinkingSigs.get(idx);
+          thinkingSigs.delete(idx);
+          if (sig) {
+            await emitEvent({
+              response: buildCloudCodeResponseObject(
+                [{ text: '', thought: true, thoughtSignature: sig }],
+                null,
+                null,
+              ),
+            });
+          }
+        }
         if (toolNames.has(idx)) {
           const name = toolNames.get(idx);
           const id = toolIds.get(idx);
@@ -3962,21 +4429,28 @@ export async function streamAnthropicSseToCloudCode(upstreamReadable, emitEvent,
           toolNames.delete(idx);
           toolIds.delete(idx);
           toolInputJson.delete(idx);
-          await emitEvent({
-            response: buildCloudCodeResponseObject(
-              [
-                {
-                  functionCall: {
-                    id,
-                    name,
-                    args: safeParseJsonObject(rawJson),
+          const parsed = parseStrictJsonObject(rawJson);
+          if (!parsed.ok) {
+            const warn = `[Skipped malformed tool call "${name}": invalid JSON arguments]`;
+            approxOutputChars += warn.length;
+            await emitEvent({ response: buildCloudCodeResponseObject([{ text: warn }], null, null) });
+          } else {
+            await emitEvent({
+              response: buildCloudCodeResponseObject(
+                [
+                  {
+                    functionCall: {
+                      id,
+                      name,
+                      args: parsed.value,
+                    },
                   },
-                },
-              ],
-              null,
-              null,
-            ),
-          });
+                ],
+                null,
+                null,
+              ),
+            });
+          }
         }
       } else if (type === 'message_delta') {
         const delta = isPlainObject(ev.delta) ? ev.delta : null;
@@ -4090,6 +4564,44 @@ export function applyGenAiThinkingEffort(innerGeminiReq, effectiveEffort) {
     }
   }
   return genReq;
+}
+
+export function applyGenAiThinkingEffortForModel(innerGeminiReq, effectiveEffort, actualModelId) {
+  const norm = normalizeEffortValue(effectiveEffort);
+  if (!norm) return innerGeminiReq;
+  const m = stripModelVendorPrefix(actualModelId);
+  const isGemini3 = m.startsWith('gemini-3');
+  const isGemini25Pro = m.includes('gemini-2.5-pro');
+  if (!isGemini3 && !isGemini25Pro) return applyGenAiThinkingEffort(innerGeminiReq, effectiveEffort);
+  const genReq = JSON.parse(JSON.stringify(isPlainObject(innerGeminiReq) ? innerGeminiReq : {}));
+  const cfgKey =
+    Object.prototype.hasOwnProperty.call(genReq, 'generation_config') &&
+    !Object.prototype.hasOwnProperty.call(genReq, 'generationConfig')
+      ? 'generation_config'
+      : 'generationConfig';
+  if (!isPlainObject(genReq[cfgKey])) genReq[cfgKey] = {};
+  const thinkKey =
+    Object.prototype.hasOwnProperty.call(genReq[cfgKey], 'thinking_config') &&
+    !Object.prototype.hasOwnProperty.call(genReq[cfgKey], 'thinkingConfig')
+      ? 'thinking_config'
+      : 'thinkingConfig';
+  if (!isPlainObject(genReq[cfgKey][thinkKey])) genReq[cfgKey][thinkKey] = {};
+  const thinkCfg = genReq[cfgKey][thinkKey];
+  if (isGemini3) {
+    const levelKey = thinkKey === 'thinking_config' ? 'thinking_level' : 'thinkingLevel';
+    thinkCfg[levelKey] = mapEffortToGeminiLevel(norm) || 'LOW';
+    delete thinkCfg.thinkingBudget;
+    delete thinkCfg.thinking_budget;
+    return genReq;
+  }
+  const budgetKey = thinkKey === 'thinking_config' ? 'thinking_budget' : 'thinkingBudget';
+  if (norm === 'none') {
+    thinkCfg[budgetKey] = 128;
+    delete thinkCfg.thinkingLevel;
+    delete thinkCfg.thinking_level;
+    return genReq;
+  }
+  return applyGenAiThinkingEffort(innerGeminiReq, effectiveEffort);
 }
 
 export async function wrapGenAiSseToCloudCode(upstreamReadable, emitEvent, options = {}) {
@@ -5847,7 +6359,7 @@ export function createHybridProxyServer(options = {}) {
       if (proto === 'genai') {
         const safeGenAiModel = validateGenAiModelId(actualModelId);
         targetUrl = resolveGenAiUrl(cand.baseUrl, safeGenAiModel, isStream);
-        outPayload = applyGenAiThinkingEffort(innerGeminiReq, effectiveEffort);
+        outPayload = applyGenAiThinkingEffortForModel(innerGeminiReq, effectiveEffort, actualModelId);
         if (cand.apiKey) {
           reqHeaders['x-goog-api-key'] = cand.apiKey;
         }
@@ -5863,7 +6375,7 @@ export function createHybridProxyServer(options = {}) {
         }
       } else {
         targetUrl = resolveOpenAiChatUrl(cand.baseUrl, cand.providerId, proto);
-        outPayload = geminiToOpenAiRequest(innerGeminiReq, actualModelId, isStream, effectiveEffort, cand.providerId);
+        outPayload = geminiToOpenAiRequest(innerGeminiReq, actualModelId, isStream, effectiveEffort, cand.providerId, cand.rawJson);
         if (cand.apiKey) {
           reqHeaders.Authorization = `Bearer ${cand.apiKey}`;
           if (cand.providerId === 'openrouter') {
@@ -6161,11 +6673,23 @@ export function createHybridProxyServer(options = {}) {
 
     for (let i = 0; i < chain.length; i++) {
       const cand = chain[i];
-      const actualModelId = resolveModelForProfile(cand, baseModelId, expectedPrimarySpec ? expectedPrimarySpec.providerId : primary.providerId, requestedIsReasoning);
-      const candEfforts = findModelSupportedEfforts(cand, actualModelId);
-      const effectiveEffort = clampEffortForSupported(requestedEffort, candEfforts);
+      let actualModelId = resolveModelForProfile(cand, baseModelId, expectedPrimarySpec ? expectedPrimarySpec.providerId : primary.providerId, requestedIsReasoning);
+      let candEfforts = findModelSupportedEfforts(cand, actualModelId);
+      let effectiveEffort = clampEffortForSupported(requestedEffort, candEfforts);
+      let titleFallbackModel = '';
+      if (isTitleReq) {
+        const cheaperModel = pickCheaperTitleModel(cand, actualModelId);
+        if (cheaperModel) {
+          titleFallbackModel = actualModelId;
+          actualModelId = cheaperModel;
+          candEfforts = findModelSupportedEfforts(cand, actualModelId);
+          effectiveEffort = clampEffortForSupported('none', candEfforts);
+        } else {
+          effectiveEffort = clampEffortForSupported('none', candEfforts);
+        }
+      }
 
-      const attempt = await executeByokAttempt({
+      let attempt = await executeByokAttempt({
         cand,
         actualModelId,
         effectiveEffort,
@@ -6176,6 +6700,25 @@ export function createHybridProxyServer(options = {}) {
         signal,
         isTitleReq,
       });
+      if (isTitleReq && !res.headersSent && attempt.outcome === 'TERMINAL_ERROR' && titleFallbackModel) {
+        const fbEfforts = findModelSupportedEfforts(cand, titleFallbackModel);
+        const fbEffort = clampEffortForSupported('none', fbEfforts);
+        attempt = await executeByokAttempt({
+          cand,
+          actualModelId: titleFallbackModel,
+          effectiveEffort: fbEffort,
+          innerGeminiReq,
+          isStream,
+          cooldownMs,
+          res,
+          signal,
+          isTitleReq,
+        });
+        if (attempt.outcome === 'SUCCEEDED') {
+          actualModelId = titleFallbackModel;
+          effectiveEffort = fbEffort;
+        }
+      }
 
       if (attempt.outcome === 'SUCCEEDED') {
         health.recordSuccess(cand.id, Date.now());

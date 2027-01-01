@@ -238,12 +238,17 @@ object GoByokSidecar {
     }
 
     /**
-     * Clones the CloudCode request payload and pins `model` to [byokModelKey] without mutating
-     * the caller's [JSONObject].
+     * Clones the CloudCode request payload (shallow top-level copy) and pins `model` to
+     * [byokModelKey] without mutating the caller's [JSONObject] or re-parsing nested payloads.
      */
     @JvmStatic
     internal fun buildInferenceRequestBody(byokModelKey: String, cloudCodeReq: JSONObject): String {
-        val clone = JSONObject(cloudCodeReq.toString())
+        val clone = JSONObject()
+        val keys = cloudCodeReq.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            clone.put(k, cloudCodeReq.opt(k))
+        }
         clone.put("model", byokModelKey)
         return clone.toString()
     }

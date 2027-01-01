@@ -17,8 +17,10 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -787,6 +789,8 @@ func GeminiToCommandCodeRequest(geminiReq map[string]any, actualModelID string, 
 
 	maxTokens := commandCodeDefaultMaxTokens
 	var temperature any
+	var topP any
+	var stopSeqs []any
 	if geminiReq != nil {
 		if gc, ok := geminiReq["generationConfig"].(map[string]any); ok {
 			if mt := ccAsInt(gc["maxOutputTokens"]); mt > 0 {
@@ -797,6 +801,14 @@ func GeminiToCommandCodeRequest(geminiReq map[string]any, actualModelID string, 
 			}
 			if t, ok := gc["temperature"]; ok && t != nil {
 				temperature = t
+			}
+			if p, ok := gc["topP"]; ok && p != nil {
+				topP = p
+			} else if p, ok := gc["top_p"]; ok && p != nil {
+				topP = p
+			}
+			if stops := firstSlice(gc["stopSequences"], gc["stop_sequences"]); len(stops) > 0 {
+				stopSeqs = stops
 			}
 		}
 	}
@@ -814,6 +826,18 @@ func GeminiToCommandCodeRequest(geminiReq map[string]any, actualModelID string, 
 	if temperature != nil {
 		params["temperature"] = temperature
 	}
+	if topP != nil {
+		params["top_p"] = topP
+	}
+	if len(stopSeqs) > 0 {
+		params["stop"] = stopSeqs
+	}
+	if tc := geminiToOpenAIToolChoice(geminiReq); tc != nil {
+		params["tool_choice"] = tc
+	}
+	if rf := geminiToOpenAIResponseFormat(geminiReq); rf != nil {
+		params["response_format"] = rf
+	}
 	if eff := NormalizeEffortValue(reasoningEffort); eff != "" {
 		if eff == "none" {
 			params["reasoning_effort"] = "off"
@@ -826,17 +850,7 @@ func GeminiToCommandCodeRequest(geminiReq map[string]any, actualModelID string, 
 	if env == "" {
 		env = "linux"
 	}
-	config := map[string]any{
-		"workingDir":    "",
-		"date":          time.Now().UTC().Format("2006-01-02"),
-		"environment":   env,
-		"structure":     []string{},
-		"isGitRepo":     false,
-		"currentBranch": "",
-		"mainBranch":    "",
-		"gitStatus":     "",
-		"recentCommits": []string{},
-	}
+	config := buildCommandCodeWorkspaceConfig(extractCommandCodeWorkingDir(geminiReq), env, time.Now().UTC().Format("2006-01-02"))
 
 	return map[string]any{
 		"config":         config,
@@ -845,6 +859,193 @@ func GeminiToCommandCodeRequest(geminiReq map[string]any, actualModelID string, 
 		"skills":         nil,
 		"permissionMode": "standard",
 		"params":         params,
+	}
+}
+
+type commandCodeWorkspaceMeta struct {
+	workingDir    string
+	environment   string
+	structure     []string
+	isGitRepo     bool
+	currentBranch string
+	mainBranch    string
+	gitStatus     string
+	recentCommits []string
+	fetchedAt     time.Time
+}
+
+var (
+	commandCodeWorkspaceMu    sync.Mutex
+	commandCodeWorkspaceCache = make(map[string]commandCodeWorkspaceMeta)
+)
+
+func extractCommandCodeWorkingDir(geminiReq map[string]any) string {
+	if geminiReq == nil {
+		return ""
+	}
+	var sysText string
+	if sysInst, ok := geminiReq["systemInstruction"].(map[string]any); ok {
+		sysText = extractGeminiTextParts(sysInst)
+	} else if sysInst, ok := geminiReq["system_instruction"].(map[string]any); ok {
+		sysText = extractGeminiTextParts(sysInst)
+	}
+	if sysText != "" {
+		lines := strings.Split(sysText, "\n")
+		for i, rawLine := range lines {
+			line := strings.TrimSpace(rawLine)
+			if line == "" {
+				continue
+			}
+			if strings.HasPrefix(line, "Command Working Directory:") {
+				val := strings.TrimSpace(strings.TrimPrefix(line, "Command Working Directory:"))
+				val = strings.Trim(val, "`\"'")
+				if val != "" && filepath.IsAbs(val) {
+					return filepath.Clean(val)
+				}
+			}
+			if strings.HasPrefix(line, "Active Workspaces:") {
+				for j := i + 1; j < len(lines); j++ {
+					cand := strings.TrimSpace(lines[j])
+					if cand == "" {
+						continue
+					}
+					if strings.HasSuffix(cand, ":") && !filepath.IsAbs(strings.Trim(cand, "`\"'")) {
+						break
+					}
+					cand = strings.TrimLeft(cand, "-*\u2022 ")
+					cand = strings.TrimSpace(cand)
+					if spaceIdx := strings.IndexByte(cand, ' '); spaceIdx > 0 && strings.HasPrefix(cand, "/") {
+						if cand[spaceIdx+1] == '"' || strings.Contains(cand[spaceIdx+1:], "(") {
+							cand = cand[:spaceIdx]
+						}
+					}
+					cand = strings.Trim(cand, "`\"'")
+					if cand != "" && filepath.IsAbs(cand) {
+						return filepath.Clean(cand)
+					}
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func runBoundedGit(dir string, args ...string) (string, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	fullArgs := append([]string{"-c", "core.fsmonitor=false", "-c", "safe.directory=" + dir, "--no-pager", "-C", dir}, args...)
+	cmd := exec.CommandContext(ctx, "git", fullArgs...)
+	out, err := cmd.Output()
+	if err != nil {
+		return "", false
+	}
+	return strings.TrimSpace(string(out)), true
+}
+
+func collectCommandCodeWorkspaceMeta(workingDir, env string) commandCodeWorkspaceMeta {
+	meta := commandCodeWorkspaceMeta{
+		workingDir:    workingDir,
+		environment:   env,
+		structure:     []string{},
+		recentCommits: []string{},
+		fetchedAt:     time.Now(),
+	}
+	if workingDir == "" {
+		return meta
+	}
+	info, err := os.Stat(workingDir)
+	if err != nil || !info.IsDir() {
+		meta.workingDir = ""
+		return meta
+	}
+	skipNames := map[string]bool{
+		".git": true, "node_modules": true, "build": true, "target": true, ".gradle": true, "dist": true,
+	}
+	if entries, err := os.ReadDir(workingDir); err == nil {
+		names := make([]string, 0, len(entries))
+		for _, e := range entries {
+			name := e.Name()
+			if skipNames[name] {
+				continue
+			}
+			names = append(names, name)
+			if len(names) >= 30 {
+				break
+			}
+		}
+		sort.Strings(names)
+		meta.structure = names
+	}
+	gitDir := filepath.Join(workingDir, ".git")
+	if gi, err := os.Stat(gitDir); err == nil && gi.IsDir() {
+		meta.isGitRepo = true
+		if headBytes, err := os.ReadFile(filepath.Join(gitDir, "HEAD")); err == nil {
+			head := strings.TrimSpace(string(headBytes))
+			if strings.HasPrefix(head, "ref:") {
+				ref := strings.TrimSpace(strings.TrimPrefix(head, "ref:"))
+				meta.currentBranch = strings.TrimPrefix(ref, "refs/heads/")
+			} else if head != "" {
+				meta.currentBranch = "detached"
+			}
+		}
+		if _, err := os.Stat(filepath.Join(gitDir, "refs", "heads", "main")); err == nil {
+			meta.mainBranch = "main"
+		} else if _, err := os.Stat(filepath.Join(gitDir, "refs", "heads", "master")); err == nil {
+			meta.mainBranch = "master"
+		}
+		if st, ok := runBoundedGit(workingDir, "status", "--porcelain"); ok && st != "" {
+			if len(st) > 2000 {
+				st = st[:2000]
+			}
+			meta.gitStatus = st
+		}
+		if logStr, ok := runBoundedGit(workingDir, "log", "-n", "5", "--oneline"); ok && logStr != "" {
+			for _, line := range strings.Split(logStr, "\n") {
+				trimmed := strings.TrimSpace(line)
+				if trimmed != "" {
+					meta.recentCommits = append(meta.recentCommits, trimmed)
+				}
+				if len(meta.recentCommits) >= 5 {
+					break
+				}
+			}
+		}
+	}
+	return meta
+}
+
+func buildCommandCodeWorkspaceConfig(workingDir, env, date string) map[string]any {
+	var meta commandCodeWorkspaceMeta
+	if workingDir == "" {
+		meta = commandCodeWorkspaceMeta{environment: env, structure: []string{}, recentCommits: []string{}}
+	} else {
+		now := time.Now()
+		commandCodeWorkspaceMu.Lock()
+		cached, ok := commandCodeWorkspaceCache[workingDir]
+		if ok && now.Sub(cached.fetchedAt) < 15*time.Second {
+			meta = cached
+		} else {
+			meta = collectCommandCodeWorkspaceMeta(workingDir, env)
+			commandCodeWorkspaceCache[workingDir] = meta
+		}
+		commandCodeWorkspaceMu.Unlock()
+	}
+	if meta.structure == nil {
+		meta.structure = []string{}
+	}
+	if meta.recentCommits == nil {
+		meta.recentCommits = []string{}
+	}
+	return map[string]any{
+		"workingDir":    meta.workingDir,
+		"date":          date,
+		"environment":   env,
+		"structure":     meta.structure,
+		"isGitRepo":     meta.isGitRepo,
+		"currentBranch": meta.currentBranch,
+		"mainBranch":    meta.mainBranch,
+		"gitStatus":     meta.gitStatus,
+		"recentCommits": meta.recentCommits,
 	}
 }
 

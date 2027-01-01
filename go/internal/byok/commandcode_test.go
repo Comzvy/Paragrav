@@ -150,6 +150,23 @@ func TestGeminiToCommandCodeRequest(t *testing.T) {
 	if msgs[2].(map[string]any)["role"] != "tool" {
 		t.Fatalf("expected third message role=tool, got %+v", msgs[2])
 	}
+
+	// Verify stopSequences, topP, toolConfig, and responseMimeType forwarding.
+	req["generationConfig"] = map[string]any{
+		"maxOutputTokens": 4096,
+		"temperature":     0.2,
+		"topP":            0.9,
+		"stopSequences":   []any{"STOP_HERE"},
+		"responseMimeType": "application/json",
+	}
+	req["toolConfig"] = map[string]any{
+		"functionCallingConfig": map[string]any{"mode": "ANY", "allowedFunctionNames": []any{"read_file"}},
+	}
+	out2 := GeminiToCommandCodeRequest(req, "deepseek/deepseek-v4.1-flash", "high")
+	p2 := out2["params"].(map[string]any)
+	if p2["top_p"] != 0.9 || p2["stop"] == nil || p2["tool_choice"] == nil || p2["response_format"] == nil {
+		t.Fatalf("expected top_p/stop/tool_choice/response_format forwarded, got %+v", p2)
+	}
 }
 
 func TestStreamAndConvertCommandCodeNDJSON(t *testing.T) {
@@ -228,6 +245,53 @@ func TestGeminiToCommandCodeRequestModelRoleToolResponseAndIdPairing(t *testing.
 	toolPart := toolMsg["content"].([]any)[0].(map[string]any)
 	if asstPart["toolCallId"] == "" || toolPart["toolCallId"] != asstPart["toolCallId"] {
 		t.Fatalf("toolCallId mismatch: assistant=%v tool=%v", asstPart["toolCallId"], toolPart["toolCallId"])
+	}
+}
+
+func TestGeminiToCommandCodeRequestWorkspaceConfig(t *testing.T) {
+	dir := t.TempDir()
+	gitDir := filepath.Join(dir, ".git")
+	if err := os.MkdirAll(filepath.Join(gitDir, "refs", "heads", "main"), 0o755); err != nil {
+		t.Fatalf("mkdir git refs: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(gitDir, "HEAD"), []byte("ref: refs/heads/main\n"), 0o644); err != nil {
+		t.Fatalf("write HEAD: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("hi\n"), 0o644); err != nil {
+		t.Fatalf("write README: %v", err)
+	}
+	req := map[string]any{
+		"systemInstruction": map[string]any{
+			"parts": []any{map[string]any{"text": "Command Working Directory: " + dir + "\nActive Workspaces:\n- " + dir}},
+		},
+		"contents": []any{map[string]any{"role": "user", "parts": []any{map[string]any{"text": "Hi"}}}},
+	}
+	out := GeminiToCommandCodeRequest(req, "deepseek/deepseek-v4.1-flash", "high")
+	cfg, ok := out["config"].(map[string]any)
+	if !ok {
+		t.Fatalf("missing config map: %+v", out)
+	}
+	if got := asString(cfg["workingDir"]); got != dir {
+		t.Fatalf("workingDir = %q, want %q", got, dir)
+	}
+	if isGit, _ := cfg["isGitRepo"].(bool); !isGit {
+		t.Fatalf("expected isGitRepo=true, got %+v", cfg)
+	}
+	if br := asString(cfg["currentBranch"]); br != "main" {
+		t.Fatalf("currentBranch = %q, want main", br)
+	}
+	if mb := asString(cfg["mainBranch"]); mb != "main" {
+		t.Fatalf("mainBranch = %q, want main", mb)
+	}
+	structure, _ := cfg["structure"].([]string)
+	foundReadme := false
+	for _, s := range structure {
+		if s == "README.md" {
+			foundReadme = true
+		}
+	}
+	if !foundReadme {
+		t.Fatalf("expected README.md in structure, got %v", structure)
 	}
 }
 

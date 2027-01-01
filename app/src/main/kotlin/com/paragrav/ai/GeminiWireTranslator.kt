@@ -38,7 +38,7 @@ object GeminiWireTranslator {
     private const val MAX_ESTIMATE_DEPTH = 64
     private const val MAX_SCHEMA_DEPTH = 64
     internal const val MAX_STREAM_TOOL_CALLS = 128
-    internal const val MAX_TOOL_ARGS_CHARS = 1024 * 1024
+    internal const val MAX_TOOL_ARGS_CHARS = 4 * 1024 * 1024
     private const val MAX_FALLBACK_REASONING_CHARS = 64 * 1024
     private const val SSE_READER_BUFFER_CHARS = 16 * 1024
 
@@ -127,9 +127,19 @@ object GeminiWireTranslator {
         if (payload == null) {
             return 0
         }
-        val stats = LongArray(2) // [0] = textChars, [1] = imageCount
+        val stats = LongArray(3) // [0] = textChars, [1] = imageCount, [2] = denseChars
         accumulatePromptEstimate(payload, null, 0, stats)
-        val textTokens = if (stats[0] > 0L) maxOf(1L, (stats[0] + 3L) / 4L) else 0L
+        var textTokens = if (stats[0] > 0L) maxOf(1L, (stats[0] + 3L) / 4L) else 0L
+        if (stats[0] > 0L && stats[2] > 0L) {
+            val denseRatio = stats[2].toDouble() / stats[0].toDouble()
+            if (denseRatio > 0.12) {
+                val factor = 1.0 + minOf(0.35, (denseRatio - 0.12) * 0.5)
+                val adj = kotlin.math.round(textTokens.toDouble() * factor).toLong()
+                if (adj > textTokens) {
+                    textTokens = adj
+                }
+            }
+        }
         val total = textTokens + stats[1] * VISION_TOKENS_PER_IMAGE.toLong()
         if (total <= 0L) {
             return 1
@@ -186,6 +196,17 @@ object GeminiWireTranslator {
                 return
             }
             stats[0] += node.length + 2L
+            if (node.isNotEmpty()) {
+                var dense = 0
+                for (ch in node) {
+                    if (ch.code > 127) {
+                        dense += 2
+                    } else if (ch in "{}[]()<>\";\\=|&!?`#~^") {
+                        dense += 1
+                    }
+                }
+                stats[2] += dense.toLong()
+            }
             return
         }
         stats[0] += node.toString().length.toLong()
@@ -410,6 +431,53 @@ object GeminiWireTranslator {
         return if (sb.isEmpty()) "${fallbackPrefix}_$seq" else sb.toString()
     }
 
+    private fun parseClaudeMajorMinor(modelId: String?): Pair<Int, Int>? {
+        var m = modelId?.trim()?.lowercase(Locale.US) ?: return null
+        val slash = m.lastIndexOf('/')
+        if (slash >= 0) m = m.substring(slash + 1)
+        if (!m.contains("claude")) return null
+        val fields = m.split(Regex("[-._:@]+")).filter { it.isNotEmpty() }
+        var seenClaude = false
+        var major = 0
+        var minor = 0
+        var gotMajor = false
+        for (tok in fields) {
+            if (!seenClaude) {
+                if (tok.contains("claude")) seenClaude = true
+                continue
+            }
+            if (tok.all { it in '0'..'9' }) {
+                val n = tok.toIntOrNull() ?: continue
+                if (!gotMajor) {
+                    major = n
+                    gotMajor = true
+                    continue
+                }
+                if (tok.length <= 2 && n < 100) {
+                    minor = n
+                }
+                break
+            }
+        }
+        return if (gotMajor) Pair(major, minor) else null
+    }
+
+    @JvmStatic
+    fun isAnthropicAdaptiveThinkingModel(modelId: String?): Boolean {
+        val (major, minor) = parseClaudeMajorMinor(modelId) ?: return false
+        return major >= 5 || (major == 4 && minor >= 6)
+    }
+
+    @JvmStatic
+    fun mapEffortToAnthropicOutputEffort(effort: String?, modelId: String?): String {
+        var norm = AiProfileStore.normalizeEffortValue(effort)
+        if (norm.isEmpty() || "none" == norm) return ""
+        if ("minimal" == norm) norm = "low"
+        val (major, minor) = parseClaudeMajorMinor(modelId) ?: Pair(0, 0)
+        if (major == 4 && minor == 6 && "xhigh" == norm) return "high"
+        return norm
+    }
+
     @JvmStatic
     fun mapEffortToAnthropicBudget(effort: String?, maxTokens: Int): Int {
         val norm = AiProfileStore.normalizeEffortValue(effort)
@@ -444,14 +512,137 @@ object GeminiWireTranslator {
         }
     }
 
+    private fun epochCacheControl(): JSONObject = JSONObject().put("type", "ephemeral")
+
+    private fun shouldCacheAnthropicRequest(profileJson: JSONObject?, modelId: String): Boolean {
+        if (profileJson != null && profileJson.optBoolean("disablePromptCaching", false)) {
+            return false
+        }
+        val m = modelId.trim().lowercase(Locale.US)
+        if (m.contains("claude-2") || m.contains("claude-instant")) {
+            return false
+        }
+        return true
+    }
+
+    private fun shouldCacheOpenRouterAnthropic(providerId: String?, modelId: String, profileJson: JSONObject?): Boolean {
+        if (!"openrouter".equals(providerId?.trim(), ignoreCase = true)) {
+            return false
+        }
+        if (profileJson != null && profileJson.optBoolean("disablePromptCaching", false)) {
+            return false
+        }
+        val m = modelId.trim().lowercase(Locale.US)
+        return m.startsWith("anthropic/") || m.startsWith("claude-")
+    }
+
+    private fun blockSupportsCacheControl(block: JSONObject?): Boolean {
+        if (block == null) return false
+        return when (optNonNullString(block, "type")) {
+            "text", "tool_use", "tool_result", "image", "document" -> true
+            else -> false
+        }
+    }
+
+    private fun attachCacheControlToLastBlock(messages: JSONArray, msgIndex: Int): Boolean {
+        if (msgIndex < 0 || msgIndex >= messages.length()) return false
+        val msg = messages.optJSONObject(msgIndex) ?: return false
+        val blocks = msg.optJSONArray("content") ?: return false
+        for (i in blocks.length() - 1 downTo 0) {
+            val b = blocks.optJSONObject(i) ?: continue
+            if (blockSupportsCacheControl(b)) {
+                b.put("cache_control", epochCacheControl())
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun attachCacheControlToLastOpenRouterTextBlock(messages: JSONArray, msgIndex: Int): Boolean {
+        if (msgIndex < 0 || msgIndex >= messages.length()) return false
+        val msg = messages.optJSONObject(msgIndex) ?: return false
+        val blocks = msg.optJSONArray("content") ?: return false
+        for (i in blocks.length() - 1 downTo 0) {
+            val b = blocks.optJSONObject(i) ?: continue
+            if (optNonNullString(b, "type") == "text") {
+                b.put("cache_control", epochCacheControl())
+                return true
+            }
+        }
+        return false
+    }
+
+    @JvmStatic
+    fun isOpenAIReasoningModel(modelId: String?): Boolean {
+        var m = modelId?.trim()?.lowercase(Locale.US) ?: return false
+        val slash = m.lastIndexOf('/')
+        if (slash >= 0) m = m.substring(slash + 1)
+        return m == "o1" || m.startsWith("o1-") ||
+            m == "o3" || m.startsWith("o3-") ||
+            m == "o4" || m.startsWith("o4-") ||
+            m == "gpt-5" || m.startsWith("gpt-5-") || m.startsWith("gpt-5.") ||
+            m == "gpt-6" || m.startsWith("gpt-6-") || m.startsWith("gpt-6.")
+    }
+
+    @JvmStatic
+    fun isStrictOpenAIOSeriesModel(modelId: String?): Boolean {
+        var m = modelId?.trim()?.lowercase(Locale.US) ?: return false
+        val slash = m.lastIndexOf('/')
+        if (slash >= 0) m = m.substring(slash + 1)
+        return m == "o1" || m.startsWith("o1-") ||
+            m == "o3" || m.startsWith("o3-") ||
+            m == "o4" || m.startsWith("o4-")
+    }
+
+    @JvmStatic
+    fun modelRejectsNoneEffort(modelId: String?): Boolean {
+        if (isOpenAIReasoningModel(modelId)) return true
+        var m = modelId?.trim()?.lowercase(Locale.US) ?: return false
+        val slash = m.lastIndexOf('/')
+        if (slash >= 0) m = m.substring(slash + 1)
+        return m.contains("deepseek-reasoner") || m.contains("deepseek-r1")
+    }
+
+    private fun isOpenRouterReasoningReplayModel(modelId: String, providerId: String?): Boolean {
+        if ("openrouter".equals(providerId?.trim(), ignoreCase = true)) return true
+        var m = modelId.trim().lowercase(Locale.US)
+        val slash = m.lastIndexOf('/')
+        if (slash >= 0) m = m.substring(slash + 1)
+        return m.contains("deepseek") || m.contains("kimi") || m.contains("glm") ||
+            m.contains("qwen3") || m.contains("qwq") || m.contains("magistral") ||
+            m.contains("k2") || m.contains("thinking")
+    }
+
+    private fun mapGeminiToolChoice(genReq: JSONObject): JSONObject? {
+        val toolCfg = genReq.optJSONObject("toolConfig") ?: genReq.optJSONObject("tool_config") ?: return null
+        val fcc = toolCfg.optJSONObject("functionCallingConfig") ?: toolCfg.optJSONObject("function_calling_config") ?: return null
+        return when (optNonNullString(fcc, "mode").trim().uppercase(Locale.US)) {
+            "NONE" -> JSONObject().put("type", "none")
+            "AUTO" -> JSONObject().put("type", "auto")
+            "ANY" -> {
+                val allowed = fcc.optJSONArray("allowedFunctionNames")
+                    ?: fcc.optJSONArray("allowed_function_names")
+                if (allowed != null && allowed.length() == 1) {
+                    val onlyFn = allowed.optString(0, "").trim()
+                    if (onlyFn.isNotEmpty()) {
+                        JSONObject().put("type", "tool").put("name", onlyFn)
+                    } else {
+                        JSONObject().put("type", "any")
+                    }
+                } else {
+                    JSONObject().put("type", "any")
+                }
+            }
+            else -> null
+        }
+    }
+
     // -------------------------------------------------------------------------
     // Gemini -> OpenAI
     // -------------------------------------------------------------------------
 
-    @JvmStatic
-    @Throws(Exception::class)
     fun geminiToOpenAiRequest(geminiReq: JSONObject, actualModelId: String, stream: Boolean): JSONObject {
-        return geminiToOpenAiRequest(geminiReq, actualModelId, stream, "", "")
+        return geminiToOpenAiRequest(geminiReq, actualModelId, null, stream, "", "")
     }
 
     @JvmStatic
@@ -459,6 +650,19 @@ object GeminiWireTranslator {
     fun geminiToOpenAiRequest(
         geminiReq: JSONObject,
         actualModelId: String,
+        stream: Boolean,
+        reasoningEffort: String?,
+        providerId: String?
+    ): JSONObject {
+        return geminiToOpenAiRequest(geminiReq, actualModelId, null, stream, reasoningEffort, providerId)
+    }
+
+    @JvmStatic
+    @Throws(Exception::class)
+    fun geminiToOpenAiRequest(
+        geminiReq: JSONObject,
+        actualModelId: String,
+        profileJson: JSONObject?,
         stream: Boolean,
         reasoningEffort: String?,
         providerId: String?
@@ -473,10 +677,12 @@ object GeminiWireTranslator {
         }
         val normEffort = AiProfileStore.normalizeEffortValue(reasoningEffort)
         if (normEffort.isNotEmpty()) {
-            if ("openrouter".equals(providerId, ignoreCase = true)) {
-                out.put("reasoning", JSONObject().put("effort", normEffort))
-            } else {
-                out.put("reasoning_effort", normEffort)
+            if (!("none" == normEffort && modelRejectsNoneEffort(actualModelId))) {
+                if ("openrouter".equals(providerId, ignoreCase = true)) {
+                    out.put("reasoning", JSONObject().put("effort", normEffort))
+                } else {
+                    out.put("reasoning_effort", normEffort)
+                }
             }
         }
 
@@ -492,6 +698,8 @@ object GeminiWireTranslator {
             }
         }
 
+        val canReplayReasoning = !"openai".equals(providerId, ignoreCase = true) &&
+            isOpenRouterReasoningReplayModel(actualModelId, providerId)
         val contents = geminiReq.optJSONArray("contents")
         val pendingCallIdsByName = HashMap<String, ArrayDeque<String>>()
         val lastSeenCallIdByName = HashMap<String, String>()
@@ -505,11 +713,18 @@ object GeminiWireTranslator {
 
                 if ("model" == role || "assistant" == role) {
                     val textBuf = StringBuilder()
+                    val reasoningBuf = StringBuilder()
                     val toolCalls = JSONArray()
                     val toolResponses = JSONArray()
                     for (j in 0 until parts.length()) {
                         val p = parts.optJSONObject(j) ?: continue
-                        if (p.optBoolean("thought", false)) continue
+                        if (p.optBoolean("thought", false)) {
+                            if (canReplayReasoning) {
+                                val th = optNonNullString(p, "text")
+                                if (th.isNotEmpty()) reasoningBuf.append(th)
+                            }
+                            continue
+                        }
                         if (p.has("text")) {
                             textBuf.append(optNonNullString(p, "text"))
                         }
@@ -558,12 +773,15 @@ object GeminiWireTranslator {
                             toolCalls.put(tc)
                         }
                     }
-                    if (textBuf.isNotEmpty() || toolCalls.length() > 0) {
+                    if (textBuf.isNotEmpty() || toolCalls.length() > 0 || reasoningBuf.isNotEmpty()) {
                         val asst = JSONObject()
                         asst.put("role", "assistant")
                         asst.put("content", if (textBuf.isNotEmpty()) textBuf.toString() else "")
                         if (toolCalls.length() > 0) {
                             asst.put("tool_calls", toolCalls)
+                        }
+                        if (reasoningBuf.isNotEmpty() && canReplayReasoning) {
+                            asst.put("reasoning_content", reasoningBuf.toString())
                         }
                         messages.put(asst)
                     }
@@ -674,6 +892,24 @@ object GeminiWireTranslator {
                 }
             }
         }
+        if (shouldCacheOpenRouterAnthropic(providerId, actualModelId, profileJson)) {
+            for (i in 0 until messages.length()) {
+                val m = messages.optJSONObject(i) ?: continue
+                if (optNonNullString(m, "role") == "system") {
+                    val sysStr = optNonNullString(m, "content")
+                    if (sysStr.isNotEmpty()) {
+                        m.put("content", JSONArray().put(JSONObject()
+                            .put("type", "text")
+                            .put("text", sysStr)
+                            .put("cache_control", epochCacheControl())))
+                    }
+                    break
+                }
+            }
+            if (messages.length() >= 2) {
+                attachCacheControlToLastOpenRouterTextBlock(messages, messages.length() - 2)
+            }
+        }
         out.put("messages", messages)
 
         // Tools
@@ -743,11 +979,21 @@ object GeminiWireTranslator {
 
         // GenerationConfig
         val genCfg = geminiReq.optJSONObject("generationConfig") ?: geminiReq.optJSONObject("generation_config")
+        val isDirectOpenAIReasoning = "openai".equals(providerId, ignoreCase = true) &&
+            isOpenAIReasoningModel(actualModelId)
         if (genCfg != null) {
-            optFiniteDouble(genCfg, "temperature")?.let { out.put("temperature", it) }
-            optFiniteDouble(genCfg, "topP", "top_p")?.let { out.put("top_p", it) }
+            if (!isDirectOpenAIReasoning) {
+                optFiniteDouble(genCfg, "temperature")?.let { out.put("temperature", it) }
+                optFiniteDouble(genCfg, "topP", "top_p")?.let { out.put("top_p", it) }
+            }
             val maxOut = optPositiveInt(genCfg, "maxOutputTokens", "max_output_tokens")
-            if (maxOut > 0) out.put("max_tokens", maxOut)
+            if (maxOut > 0) {
+                if (isDirectOpenAIReasoning) {
+                    out.put("max_completion_tokens", maxOut)
+                } else {
+                    out.put("max_tokens", maxOut)
+                }
+            }
             val stops = genCfg.optJSONArray("stopSequences") ?: genCfg.optJSONArray("stop_sequences")
             if (stops != null && stops.length() > 0) out.put("stop", stops)
 
@@ -2303,9 +2549,11 @@ object GeminiWireTranslator {
         out.put("stream", stream)
 
         var maxTokens = 0
+        var reqMaxTokens = 0
         val genCfg = geminiReq.optJSONObject("generationConfig") ?: geminiReq.optJSONObject("generation_config")
         if (genCfg != null) {
             maxTokens = optPositiveInt(genCfg, "maxOutputTokens", "max_output_tokens")
+            reqMaxTokens = maxTokens
             // Anthropic rejects specifying both temperature and top_p; prefer temperature.
             val temp = optFiniteDouble(genCfg, "temperature")
             val topP = optFiniteDouble(genCfg, "topP", "top_p")
@@ -2317,41 +2565,76 @@ object GeminiWireTranslator {
             val stops = genCfg.optJSONArray("stopSequences") ?: genCfg.optJSONArray("stop_sequences")
             if (stops != null && stops.length() > 0) out.put("stop_sequences", stops)
         }
-        if (maxTokens <= 0 && profileJson != null) {
+        var modelMaxOutput = 0
+        if (profileJson != null) {
             val mArr = profileJson.optJSONArray("models")
             if (mArr != null) {
                 for (i in 0 until mArr.length()) {
                     val m = mArr.optJSONObject(i)
                     if (m != null && actualModelId == m.optString("modelId")) {
-                        maxTokens = m.optLong("maxOutputTokens", 16384L).toInt()
+                        modelMaxOutput = m.optLong("maxOutputTokens", 16384L).toInt()
                         break
                     }
                 }
             }
         }
+        if (maxTokens <= 0 && modelMaxOutput > 0) maxTokens = modelMaxOutput
         if (maxTokens <= 0) maxTokens = 16384
         val normEffort = AiProfileStore.normalizeEffortValue(reasoningEffort)
         if (normEffort.isNotEmpty() && "none" != normEffort) {
-            val budget = mapEffortToAnthropicBudget(normEffort, maxTokens)
-            if (budget > 0) {
-                if (maxTokens <= budget) {
-                    maxTokens = budget + 4096
+            if (isAnthropicAdaptiveThinkingModel(actualModelId)) {
+                val mapped = mapEffortToAnthropicOutputEffort(normEffort, actualModelId)
+                if (mapped.isNotEmpty()) {
+                    out.put("thinking", JSONObject().put("type", "adaptive"))
+                    out.put("output_config", JSONObject().put("effort", mapped))
+                    out.remove("temperature")
+                    out.remove("top_p")
                 }
-                val thinking = JSONObject()
-                thinking.put("type", "enabled")
-                thinking.put("budget_tokens", budget)
-                out.put("thinking", thinking)
-                out.remove("temperature")
-                out.remove("top_p")
+            } else {
+                var budget = 0
+                if (reqMaxTokens > 0 && reqMaxTokens <= 4096 && profileJson == null) {
+                    budget = mapEffortToAnthropicBudget(normEffort, maxTokens)
+                } else {
+                    val desiredBudget = mapEffortToAnthropicBudget(normEffort, 0)
+                    val ceiling = if (modelMaxOutput > 0) modelMaxOutput else 64000
+                    val headroom = if (desiredBudget >= 16384 && ceiling >= desiredBudget + 8192) 8192 else 4096
+                    if (maxTokens < desiredBudget + headroom) {
+                        maxTokens = minOf(ceiling, desiredBudget + headroom)
+                    }
+                    budget = desiredBudget
+                    if (maxTokens - budget < 4096) {
+                        val maxHeadroom = if (maxTokens / 2 in 1..4096) maxTokens / 2 else 4096
+                        budget = maxOf(1024, maxTokens - maxHeadroom)
+                    }
+                }
+                if (budget > 0) {
+                    if (maxTokens <= budget) {
+                        maxTokens = budget + 4096
+                    }
+                    val thinking = JSONObject()
+                    thinking.put("type", "enabled")
+                    thinking.put("budget_tokens", budget)
+                    out.put("thinking", thinking)
+                    out.remove("temperature")
+                    out.remove("top_p")
+                }
             }
         }
         out.put("max_tokens", maxTokens)
 
+        val cacheEnabled = shouldCacheAnthropicRequest(profileJson, actualModelId)
         val sysInst = geminiReq.optJSONObject("systemInstruction") ?: geminiReq.optJSONObject("system_instruction")
         if (sysInst != null) {
             val sysText = extractPartsText(sysInst.optJSONArray("parts"))
             if (sysText.isNotEmpty()) {
-                out.put("system", sysText)
+                if (cacheEnabled) {
+                    out.put("system", JSONArray().put(JSONObject()
+                        .put("type", "text")
+                        .put("text", sysText)
+                        .put("cache_control", epochCacheControl())))
+                } else {
+                    out.put("system", sysText)
+                }
             }
         }
 
@@ -2373,7 +2656,22 @@ object GeminiWireTranslator {
                 val toolResultBlocks = JSONArray()
                 for (j in 0 until parts.length()) {
                     val p = parts.optJSONObject(j) ?: continue
-                    if (p.optBoolean("thought", false)) continue
+                    if (p.optBoolean("thought", false)) {
+                        val sig = optNonNullString(p, "thoughtSignature").trim()
+                        if (sig.isNotEmpty()) {
+                            if (p.optBoolean("redactedThinking", false)) {
+                                assistantBlocks.put(JSONObject()
+                                    .put("type", "redacted_thinking")
+                                    .put("data", sig))
+                            } else {
+                                assistantBlocks.put(JSONObject()
+                                    .put("type", "thinking")
+                                    .put("thinking", optNonNullString(p, "text"))
+                                    .put("signature", sig))
+                            }
+                        }
+                        continue
+                    }
                     val fc = p.optJSONObject("functionCall") ?: p.optJSONObject("function_call")
                     if (fc != null) {
                         val name = optNonNullString(fc, "name").trim()
@@ -2431,6 +2729,19 @@ object GeminiWireTranslator {
                         }
                         continue
                     }
+                    val fileData = p.optJSONObject("fileData") ?: p.optJSONObject("file_data")
+                    if (fileData != null) {
+                        var uri = optNonNullString(fileData, "fileUri").trim()
+                        if (uri.isEmpty()) uri = optNonNullString(fileData, "file_uri").trim()
+                        var mime = optNonNullString(fileData, "mimeType").trim()
+                        if (mime.isEmpty()) mime = optNonNullString(fileData, "mime_type").trim()
+                        if (uri.isNotEmpty()) {
+                            val note = "[Attached file: $uri" + (if (mime.isNotEmpty()) " ($mime)" else "") + "]"
+                            val tb = JSONObject().put("type", "text").put("text", note)
+                            if (isAssistantTurn) assistantBlocks.put(tb) else userBlocks.put(tb)
+                        }
+                        continue
+                    }
                     val txt = optNonNullString(p, "text")
                     if (txt.isNotEmpty()) {
                         val tb = JSONObject()
@@ -2467,11 +2778,13 @@ object GeminiWireTranslator {
             }
         }
         // Anthropic requires non-empty messages starting with role "user".
+        val finalMessages: JSONArray
         if (anthMessages.length() == 0) {
             val fallbackUser = JSONObject()
                 .put("role", "user")
                 .put("content", JSONArray().put(JSONObject().put("type", "text").put("text", " ")))
             anthMessages.put(fallbackUser)
+            finalMessages = anthMessages
         } else if ("user" != anthMessages.optJSONObject(0)?.optString("role", "")) {
             val prefixed = JSONArray()
             prefixed.put(
@@ -2482,11 +2795,14 @@ object GeminiWireTranslator {
             for (k in 0 until anthMessages.length()) {
                 prefixed.put(anthMessages.get(k))
             }
-            out.put("messages", prefixed)
+            finalMessages = prefixed
+        } else {
+            finalMessages = anthMessages
         }
-        if (!out.has("messages")) {
-            out.put("messages", anthMessages)
+        if (cacheEnabled && finalMessages.length() >= 2) {
+            attachCacheControlToLastBlock(finalMessages, finalMessages.length() - 2)
         }
+        out.put("messages", finalMessages)
 
         // Tools
         val gTools = geminiReq.optJSONArray("tools")
@@ -2516,6 +2832,9 @@ object GeminiWireTranslator {
                 }
             }
             if (anthTools.length() > 0) {
+                if (cacheEnabled) {
+                    anthTools.optJSONObject(anthTools.length() - 1)?.put("cache_control", epochCacheControl())
+                }
                 out.put("tools", anthTools)
                 val toolCfg = geminiReq.optJSONObject("toolConfig") ?: geminiReq.optJSONObject("tool_config")
                 val fcc = toolCfg?.optJSONObject("functionCallingConfig")
@@ -2690,6 +3009,7 @@ object GeminiWireTranslator {
         val toolNames = TreeMap<Int, String>()
         val toolInputJson = HashMap<Int, StringBuilder>()
         val toolOverflowed = HashSet<Int>()
+        val thinkingSigs = HashMap<Int, StringBuilder>()
         var totalToolBlocksSeen = 0
         var inputTokens = 0
         var cacheReadTokens = 0
@@ -2736,18 +3056,42 @@ object GeminiWireTranslator {
                         "content_block_start" -> {
                             val idx = ev.optInt("index", 0)
                             val cb = ev.optJSONObject("content_block")
-                            if (cb != null && "tool_use" == optNonNullString(cb, "type")) {
-                                if (totalToolBlocksSeen < MAX_STREAM_TOOL_CALLS) {
-                                    totalToolBlocksSeen++
-                                    val cbId = optNonNullString(cb, "id")
-                                    toolIds[idx] = if (cbId.isEmpty()) "toolu_$idx" else cbId
-                                    toolNames[idx] = optNonNullString(cb, "name")
-                                    val initialInput = cb.optJSONObject("input")
-                                    val sb = StringBuilder()
-                                    if (initialInput != null && initialInput.length() > 0) {
-                                        sb.append(initialInput.toString())
+                            if (cb != null) {
+                                when (optNonNullString(cb, "type")) {
+                                    "thinking" -> {
+                                        val sb = StringBuilder()
+                                        val sig = optNonNullString(cb, "signature").trim()
+                                        if (sig.isNotEmpty()) sb.append(sig)
+                                        thinkingSigs[idx] = sb
                                     }
-                                    toolInputJson[idx] = sb
+                                    "redacted_thinking" -> {
+                                        val data = optNonNullString(cb, "data").trim()
+                                        if (data.isNotEmpty()) {
+                                            val p = JSONObject()
+                                            p.put("text", "")
+                                            p.put("thought", true)
+                                            p.put("thoughtSignature", data)
+                                            p.put("redactedThinking", true)
+                                            synchronized(writeLock) {
+                                                writeCloudCodePartsEvent(clientOut, JSONArray().put(p), null, null, metrics, nativeGenAi)
+                                                lastWireWriteMs.set(System.currentTimeMillis())
+                                            }
+                                        }
+                                    }
+                                    "tool_use" -> {
+                                        if (totalToolBlocksSeen < MAX_STREAM_TOOL_CALLS) {
+                                            totalToolBlocksSeen++
+                                            val cbId = optNonNullString(cb, "id")
+                                            toolIds[idx] = if (cbId.isEmpty()) "toolu_$idx" else cbId
+                                            toolNames[idx] = optNonNullString(cb, "name")
+                                            val initialInput = cb.optJSONObject("input")
+                                            val sb = StringBuilder()
+                                            if (initialInput != null && initialInput.length() > 0) {
+                                                sb.append(initialInput.toString())
+                                            }
+                                            toolInputJson[idx] = sb
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -2766,6 +3110,12 @@ object GeminiWireTranslator {
                                             writeCloudCodePartsEvent(clientOut, JSONArray().put(p), null, null, metrics, nativeGenAi)
                                             lastWireWriteMs.set(System.currentTimeMillis())
                                         }
+                                    }
+                                }
+                                "signature_delta" -> {
+                                    val sig = optNonNullString(delta, "signature")
+                                    if (sig.isNotEmpty()) {
+                                        thinkingSigs.getOrPut(idx) { StringBuilder() }.append(sig)
                                     }
                                 }
                                 "text_delta" -> {
@@ -2797,6 +3147,17 @@ object GeminiWireTranslator {
                         }
                         "content_block_stop" -> {
                             val idx = ev.optInt("index", 0)
+                            val sigSb = thinkingSigs.remove(idx)
+                            if (sigSb != null && sigSb.isNotEmpty()) {
+                                val p = JSONObject()
+                                p.put("text", "")
+                                p.put("thought", true)
+                                p.put("thoughtSignature", sigSb.toString())
+                                synchronized(writeLock) {
+                                    writeCloudCodePartsEvent(clientOut, JSONArray().put(p), null, null, metrics, nativeGenAi)
+                                    lastWireWriteMs.set(System.currentTimeMillis())
+                                }
+                            }
                             if (toolNames.containsKey(idx)) {
                                 val name = toolNames.remove(idx) ?: ""
                                 val id = toolIds.remove(idx) ?: "toolu_$idx"
@@ -2951,11 +3312,24 @@ object GeminiWireTranslator {
                 when (optNonNullString(b, "type")) {
                     "thinking" -> {
                         val th = optNonNullString(b, "thinking")
-                        if (th.isNotEmpty()) {
+                        val sig = optNonNullString(b, "signature").trim()
+                        if (th.isNotEmpty() || sig.isNotEmpty()) {
                             approxOutputChars += th.length
                             val p = JSONObject()
                             p.put("text", th)
                             p.put("thought", true)
+                            if (sig.isNotEmpty()) p.put("thoughtSignature", sig)
+                            parts.put(p)
+                        }
+                    }
+                    "redacted_thinking" -> {
+                        val data = optNonNullString(b, "data").trim()
+                        if (data.isNotEmpty()) {
+                            val p = JSONObject()
+                            p.put("text", "")
+                            p.put("thought", true)
+                            p.put("thoughtSignature", data)
+                            p.put("redactedThinking", true)
                             parts.put(p)
                         }
                     }
@@ -3367,6 +3741,49 @@ object GeminiWireTranslator {
             .put("stream", true)
         if (genCfg != null && genCfg.has("temperature")) {
             params.put("temperature", genCfg.optDouble("temperature"))
+        }
+        val topP = if (genCfg != null && genCfg.has("topP") && !genCfg.isNull("topP")) {
+            genCfg.optDouble("topP")
+        } else if (genCfg != null && genCfg.has("top_p") && !genCfg.isNull("top_p")) {
+            genCfg.optDouble("top_p")
+        } else {
+            Double.NaN
+        }
+        if (topP.isFinite()) {
+            params.put("top_p", topP)
+        }
+        if (genCfg != null) {
+            val stops = genCfg.optJSONArray("stopSequences") ?: genCfg.optJSONArray("stop_sequences")
+            if (stops != null && stops.length() > 0) params.put("stop", stops)
+        }
+        val ccToolChoice = mapGeminiToolChoice(geminiReq)
+        if (ccToolChoice != null) {
+            when (ccToolChoice.optString("type", "")) {
+                "none" -> params.put("tool_choice", "none")
+                "auto" -> params.put("tool_choice", "auto")
+                "any" -> params.put("tool_choice", "required")
+                "tool" -> {
+                    val fnName = ccToolChoice.optString("name", "").trim()
+                    if (fnName.isNotEmpty()) {
+                        params.put("tool_choice", JSONObject().put("type", "function").put("function", JSONObject().put("name", fnName)))
+                    }
+                }
+            }
+        }
+        if (genCfg != null) {
+            var respMime = optNonNullString(genCfg, "responseMimeType").trim()
+            if (respMime.isEmpty()) respMime = optNonNullString(genCfg, "response_mime_type").trim()
+            if ("application/json".equals(respMime, ignoreCase = true)) {
+                val respSchema = genCfg.optJSONObject("responseSchema") ?: genCfg.optJSONObject("response_schema")
+                val respFmt = JSONObject()
+                if (respSchema != null) {
+                    respFmt.put("type", "json_schema")
+                    respFmt.put("json_schema", JSONObject().put("name", "response").put("schema", normalizeSchemaTypes(respSchema)))
+                } else {
+                    respFmt.put("type", "json_object")
+                }
+                params.put("response_format", respFmt)
+            }
         }
         val eff = reasoningEffort?.trim()?.lowercase(Locale.US).orEmpty()
         if (eff.isNotEmpty()) {

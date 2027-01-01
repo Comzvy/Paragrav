@@ -1086,6 +1086,41 @@ func ccAsInt(v any) int {
 	}
 }
 
+// ExtractCachedTokens extracts prompt-cache read tokens from CommandCode / AI SDK
+// usage objects (e.g. inputTokenDetails.cacheReadTokens) with fallbacks for
+// OpenAI, Anthropic, and DeepSeek cache fields.
+func ccExtractCachedTokens(usage map[string]any) int {
+	if usage == nil {
+		return 0
+	}
+	for _, detailsKey := range []string{"inputTokenDetails", "input_tokens_details", "prompt_tokens_details", "promptTokensDetails"} {
+		if details, ok := usage[detailsKey].(map[string]any); ok && details != nil {
+			for _, key := range []string{"cacheReadTokens", "cache_read_tokens", "cachedInputTokens", "cached_input_tokens", "cached_tokens", "cachedTokens"} {
+				if v := ccAsInt(details[key]); v > 0 {
+					return v
+				}
+			}
+		}
+	}
+	if raw, ok := usage["raw"].(map[string]any); ok && raw != nil {
+		for _, key := range []string{"prompt_cache_hit_tokens", "cache_read_input_tokens", "cached_tokens", "cacheReadTokens"} {
+			if v := ccAsInt(raw[key]); v > 0 {
+				return v
+			}
+		}
+	}
+	for _, key := range []string{
+		"cacheReadTokens", "cache_read_input_tokens", "cache_read_tokens",
+		"cachedInputTokens", "cached_input_tokens", "cachedTokens", "cached_tokens",
+		"prompt_cache_hit_tokens", "cached_content_tokens", "cachedContentTokenCount",
+	} {
+		if v := ccAsInt(usage[key]); v > 0 {
+			return v
+		}
+	}
+	return 0
+}
+
 func firstNonEmptyMapString(m map[string]any, keys ...string) string {
 	for _, k := range keys {
 		if s := strings.TrimSpace(asString(m[k])); s != "" {
@@ -1360,6 +1395,7 @@ func StreamCommandCodeNDJSONToCloudCode(r io.Reader, emit EventEmitter, opts Str
 
 	promptTokens := opts.ApproxPromptTokens
 	outputTokens := 0
+	cachedTokens := 0
 	finishReason := "STOP"
 	sawFinish := false
 	sawNonWhitespaceReasoning := false
@@ -1510,6 +1546,9 @@ func StreamCommandCodeNDJSONToCloudCode(r io.Reader, emit EventEmitter, opts Str
 				if outTok := ccAsInt(total["outputTokens"]); outTok > 0 {
 					outputTokens = outTok
 				}
+				if caTok := ccExtractCachedTokens(total); caTok > 0 {
+					cachedTokens = caTok
+				}
 			}
 		case "error":
 			msg := "CommandCode stream error"
@@ -1532,6 +1571,14 @@ func StreamCommandCodeNDJSONToCloudCode(r io.Reader, emit EventEmitter, opts Str
 	if !sawFinish {
 		return errors.New("CommandCode stream ended without a finish event")
 	}
+	usageMetadata := map[string]any{
+		"promptTokenCount":     promptTokens,
+		"candidatesTokenCount": outputTokens,
+		"totalTokenCount":      promptTokens + outputTokens,
+	}
+	if cachedTokens > 0 {
+		usageMetadata["cachedContentTokenCount"] = cachedTokens
+	}
 	return emit(map[string]any{
 		"response": map[string]any{
 			"candidates": []any{
@@ -1540,11 +1587,7 @@ func StreamCommandCodeNDJSONToCloudCode(r io.Reader, emit EventEmitter, opts Str
 					"finishReason": finishReason,
 				},
 			},
-			"usageMetadata": map[string]any{
-				"promptTokenCount":     promptTokens,
-				"candidatesTokenCount": outputTokens,
-				"totalTokenCount":      promptTokens + outputTokens,
-			},
+			"usageMetadata": usageMetadata,
 		},
 	})
 }
@@ -1557,6 +1600,7 @@ func ConvertCommandCodeNDJSONToCloudCode(ndjsonBytes []byte, approxPromptTokens 
 	var thoughtBuf strings.Builder
 	promptTokens := approxPromptTokens
 	outputTokens := 0
+	cachedTokens := 0
 	finishReason := "STOP"
 
 	flushThought := func() {
@@ -1583,6 +1627,9 @@ func ConvertCommandCodeNDJSONToCloudCode(ndjsonBytes []byte, approxPromptTokens 
 			}
 			if ot := ccAsInt(um["candidatesTokenCount"]); ot > 0 {
 				outputTokens = ot
+			}
+			if ct := ccAsInt(um["cachedContentTokenCount"]); ct > 0 {
+				cachedTokens = ct
 			}
 		}
 		cands, _ := resp["candidates"].([]any)
@@ -1621,6 +1668,14 @@ func ConvertCommandCodeNDJSONToCloudCode(ndjsonBytes []byte, approxPromptTokens 
 
 	flushThought()
 	flushText()
+	usageMetadata := map[string]any{
+		"promptTokenCount":     promptTokens,
+		"candidatesTokenCount": outputTokens,
+		"totalTokenCount":      promptTokens + outputTokens,
+	}
+	if cachedTokens > 0 {
+		usageMetadata["cachedContentTokenCount"] = cachedTokens
+	}
 	return map[string]any{
 		"response": map[string]any{
 			"candidates": []any{
@@ -1633,11 +1688,7 @@ func ConvertCommandCodeNDJSONToCloudCode(ndjsonBytes []byte, approxPromptTokens 
 					},
 				},
 			},
-			"usageMetadata": map[string]any{
-				"promptTokenCount":     promptTokens,
-				"candidatesTokenCount": outputTokens,
-				"totalTokenCount":      promptTokens + outputTokens,
-			},
+			"usageMetadata": usageMetadata,
 		},
 	}, nil
 }

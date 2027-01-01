@@ -1518,12 +1518,7 @@ func ParseUsageFromJSONPayload(raw []byte) UsageSnapshot {
 		if outTok == 0 {
 			outTok, _ = asInt(usage["output_tokens"])
 		}
-		caTok, _ := asInt(usage["cache_read_input_tokens"])
-		if caTok == 0 {
-			if details, ok := usage["prompt_tokens_details"].(map[string]any); ok && details != nil {
-				caTok, _ = asInt(details["cached_tokens"])
-			}
-		}
+		caTok := ccExtractCachedTokens(usage)
 		reasTok, _ := asInt(usage["reasoning_tokens"])
 		if reasTok == 0 {
 			if details, ok := usage["completion_tokens_details"].(map[string]any); ok && details != nil {

@@ -895,6 +895,7 @@ object AiTelemetryStore {
                     .put("tokPerSec", r.tokPerSec)
                     .put("retryCount", r.retryCount)
                 if (r.reasoningTokens > 0L) obj.put("reasoningTokens", r.reasoningTokens)
+                if (r.promptIncludesCache) obj.put("promptIncludesCache", true)
                 if (r.errorSnippet.isNotEmpty()) obj.put("errorSnippet", r.errorSnippet)
                 recentArr.put(obj)
                 if (recentArr.length() >= recentLimit) break
@@ -1255,11 +1256,7 @@ object AiTelemetryStore {
                             .let { if (it > 0L) it else usage.optLong("input_tokens", 0L) }
                         val outT = usage.optLong("completion_tokens", 0L)
                             .let { if (it > 0L) it else usage.optLong("output_tokens", 0L) }
-                        val caT = usage.optLong("cache_read_input_tokens", 0L)
-                            .let {
-                                if (it > 0L) it
-                                else usage.optJSONObject("prompt_tokens_details")?.optLong("cached_tokens", 0L) ?: 0L
-                            }
+                        val caT = GeminiWireTranslator.extractCachedTokensFromUsage(usage).toLong()
                         val reasT = usage.optLong("reasoning_tokens", 0L)
                             .let {
                                 if (it > 0L) it

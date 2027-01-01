@@ -1411,6 +1411,29 @@ class GeminiWireTranslatorTest {
             "internal whitespace in real reasoning preserved",
             parts.length() == 1 && parts.getJSONObject(0).optString("text") == "Let me"
         )
+
+        // CommandCode cache token extraction (AI SDK inputTokenDetails.cacheReadTokens + fallbacks).
+        val cacheNdjson = listOf(
+            """{"type":"text-delta","text":"hi"}""",
+            """{"type":"finish","finishReason":"stop","totalUsage":{"inputTokens":1000,"outputTokens":50,"inputTokenDetails":{"cacheReadTokens":850,"noCacheTokens":150}}}"""
+        ).joinToString("\n")
+        val cacheStreamOut = ByteArrayOutputStream()
+        GeminiWireTranslator.streamCommandCodeNdjsonToCloudCode(
+            ByteArrayInputStream(cacheNdjson.toByteArray(StandardCharsets.UTF_8)), cacheStreamOut, null, 10
+        )
+        val cacheEvents = extractSseResponses(String(cacheStreamOut.toByteArray(), StandardCharsets.UTF_8))
+        val cacheUm = cacheEvents.last().getJSONObject("usageMetadata")
+        assertEq("CommandCode stream cachedContentTokenCount", 850, cacheUm.optInt("cachedContentTokenCount", 0))
+        val cacheAgg = GeminiWireTranslator.convertCommandCodeNdjsonToCloudCode(cacheNdjson, 10)
+        val aggUm = cacheAgg.getJSONObject("response").getJSONObject("usageMetadata")
+        assertEq("CommandCode convert cachedContentTokenCount", 850, aggUm.optInt("cachedContentTokenCount", 0))
+
+        val fallbackUsage = JSONObject("""{"prompt_tokens":600,"completion_tokens":40,"prompt_tokens_details":{"cached_tokens":420}}""")
+        assertEq("fallback prompt_tokens_details cached_tokens", 420, GeminiWireTranslator.extractCachedTokensFromUsage(fallbackUsage))
+        val rawUsage = JSONObject("""{"inputTokens":600,"outputTokens":40,"raw":{"prompt_cache_hit_tokens":333}}""")
+        assertEq("fallback raw prompt_cache_hit_tokens", 333, GeminiWireTranslator.extractCachedTokensFromUsage(rawUsage))
+        val anthUsage = JSONObject("""{"inputTokens":600,"outputTokens":40,"cache_read_input_tokens":222}""")
+        assertEq("fallback cache_read_input_tokens", 222, GeminiWireTranslator.extractCachedTokensFromUsage(anthUsage))
     }
 
     @Throws(Exception::class)

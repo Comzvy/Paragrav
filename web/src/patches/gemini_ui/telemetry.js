@@ -2177,7 +2177,7 @@ function renderAgyTelObservatory(doc, isPoll, resetScroll) {
         card.appendChild(meta);
 
         if (expanded) {
-          var cacheDenom = Number(r.inputTokens || 0) + Number(r.cachedTokens || 0);
+          var cacheDenom = r.promptIncludesCache ? Number(r.inputTokens || 0) : (Number(r.inputTokens || 0) + Number(r.cachedTokens || 0));
           var cPct = cacheDenom > 0 ? Math.round((Number(r.cachedTokens || 0) / cacheDenom) * 100) : 0;
           var pills = doc.createElement('div');
           pills.className = 'agy-tel-legend';

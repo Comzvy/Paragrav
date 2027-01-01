@@ -3629,6 +3629,7 @@ object AiModelManager {
                 var toolIndex = -1
                 var inputTokens = 0
                 var outputTokens = 0
+                var cachedTokens = 0
                 var finishSeen = false
                 var lastFinishReason = "stop"
                 var emittedOutput = false
@@ -3698,6 +3699,8 @@ object AiModelManager {
                                         val outTok = total.optInt("outputTokens", 0)
                                         if (inTok > 0) inputTokens = inTok
                                         if (outTok > 0) outputTokens = outTok
+                                        val caTok = GeminiWireTranslator.extractCachedTokensFromUsage(total)
+                                        if (caTok > 0) cachedTokens = caTok
                                     }
                                 }
                                 "error" -> {
@@ -3723,6 +3726,11 @@ object AiModelManager {
                     JSONObject().put("prompt_tokens", inputTokens)
                         .put("completion_tokens", outputTokens)
                         .put("total_tokens", inputTokens + outputTokens)
+                        .apply {
+                            if (cachedTokens > 0) {
+                                put("prompt_tokens_details", JSONObject().put("cached_tokens", cachedTokens))
+                            }
+                        }
                 } else null
                 writeOpenAiSseChunk(clientOut, msgId, created, actualModelId, JSONObject(), if (finishSeen || emittedOutput) lastFinishReason else "stop", usageObj)
                 CloudCodeHybridProxy.writeHttpChunk(clientOut, SSE_DONE_BYTES)
@@ -3736,6 +3744,7 @@ object AiModelManager {
                 var finishReason = "stop"
                 var inputTokens = 0
                 var outputTokens = 0
+                var cachedTokens = 0
                 if (bodyText.isNotBlank()) {
                     // Try single JSON object first; otherwise parse NDJSON lines.
                     val trimmedBody = bodyText.trim()
@@ -3777,6 +3786,8 @@ object AiModelManager {
                                 if (total != null) {
                                     inputTokens = total.optInt("inputTokens", inputTokens)
                                     outputTokens = total.optInt("outputTokens", outputTokens)
+                                    val caTok = GeminiWireTranslator.extractCachedTokensFromUsage(total)
+                                    if (caTok > 0) cachedTokens = caTok
                                 }
                             }
                         }
@@ -3803,13 +3814,14 @@ object AiModelManager {
                         )
                     )
                 if (inputTokens > 0 || outputTokens > 0) {
-                    oaiResp.put(
-                        "usage",
-                        JSONObject()
-                            .put("prompt_tokens", inputTokens)
-                            .put("completion_tokens", outputTokens)
-                            .put("total_tokens", inputTokens + outputTokens)
-                    )
+                    val usageObj = JSONObject()
+                        .put("prompt_tokens", inputTokens)
+                        .put("completion_tokens", outputTokens)
+                        .put("total_tokens", inputTokens + outputTokens)
+                    if (cachedTokens > 0) {
+                        usageObj.put("prompt_tokens_details", JSONObject().put("cached_tokens", cachedTokens))
+                    }
+                    oaiResp.put("usage", usageObj)
                 }
                 val respBytes = oaiResp.toString().toByteArray(StandardCharsets.UTF_8)
                 val header = "HTTP/1.1 200 OK\r\n" +

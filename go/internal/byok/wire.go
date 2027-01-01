@@ -914,19 +914,7 @@ func OpenAIUsageToGemini(usage map[string]any) map[string]any {
 		"candidatesTokenCount": comp,
 		"totalTokenCount":      total,
 	}
-	cached, _ := asInt(usage["cached_content_tokens"])
-	if cached <= 0 {
-		if details, ok := usage["prompt_tokens_details"].(map[string]any); ok {
-			cached, _ = asInt(details["cached_tokens"])
-		}
-	}
-	if cached <= 0 {
-		cached, _ = asInt(usage["cached_tokens"])
-	}
-	if cached <= 0 {
-		cached, _ = asInt(usage["cache_read_input_tokens"])
-	}
-	if cached > 0 {
+	if cached := ccExtractCachedTokens(usage); cached > 0 {
 		out["cachedContentTokenCount"] = cached
 	}
 	return out

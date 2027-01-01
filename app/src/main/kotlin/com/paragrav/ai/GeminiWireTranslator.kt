@@ -3514,17 +3514,39 @@ object GeminiWireTranslator {
         um.put("promptTokenCount", prompt)
         um.put("candidatesTokenCount", comp)
         um.put("totalTokenCount", total)
-        var cached = usage.optInt("cached_content_tokens", 0)
-        if (cached <= 0) {
-            val details = usage.optJSONObject("prompt_tokens_details")
-            if (details != null) {
-                cached = details.optInt("cached_tokens", 0)
-            }
-        }
+        val cached = extractCachedTokensFromUsage(usage)
         if (cached > 0) {
             um.put("cachedContentTokenCount", cached)
         }
         return um
+    }
+
+    @JvmStatic
+    internal fun extractCachedTokensFromUsage(usage: JSONObject?): Int {
+        if (usage == null) return 0
+        for (detailKey in arrayOf("inputTokenDetails", "input_tokens_details", "prompt_tokens_details", "promptTokensDetails")) {
+            val details = usage.optJSONObject(detailKey) ?: continue
+            for (key in arrayOf("cacheReadTokens", "cache_read_tokens", "cachedInputTokens", "cached_input_tokens", "cached_tokens", "cachedTokens")) {
+                val v = details.optInt(key, 0)
+                if (v > 0) return v
+            }
+        }
+        val raw = usage.optJSONObject("raw")
+        if (raw != null) {
+            for (key in arrayOf("prompt_cache_hit_tokens", "cache_read_input_tokens", "cached_tokens", "cacheReadTokens")) {
+                val v = raw.optInt(key, 0)
+                if (v > 0) return v
+            }
+        }
+        for (key in arrayOf(
+            "cacheReadTokens", "cache_read_input_tokens", "cache_read_tokens",
+            "cachedInputTokens", "cached_input_tokens", "cachedTokens", "cached_tokens",
+            "prompt_cache_hit_tokens", "cached_content_tokens", "cachedContentTokenCount"
+        )) {
+            val v = usage.optInt(key, 0)
+            if (v > 0) return v
+        }
+        return 0
     }
 
     private fun mapOpenAiFinishReason(reason: String): String {
@@ -3831,6 +3853,7 @@ object GeminiWireTranslator {
         val reader = BufferedReader(InputStreamReader(upstream, StandardCharsets.UTF_8), 16 * 1024)
         var promptTokens = approxPromptTokens
         var outputTokens = 0
+        var cachedTokens = 0
         var finishReason = "STOP"
         var sawFinish = false
         var hasOutput = false
@@ -3985,6 +4008,8 @@ object GeminiWireTranslator {
                         val outTok = total.optInt("outputTokens", 0)
                         if (inTok > 0) promptTokens = inTok
                         if (outTok > 0) outputTokens = outTok
+                        val caTok = extractCachedTokensFromUsage(total)
+                        if (caTok > 0) cachedTokens = caTok
                     }
                 }
                 "error" -> {
@@ -4013,6 +4038,11 @@ object GeminiWireTranslator {
             throw IOException("CommandCode returned an empty response stream")
         }
         if (sawFinish || hasOutput) {
+            val usageMetadata = JSONObject()
+                .put("promptTokenCount", promptTokens)
+                .put("candidatesTokenCount", outputTokens)
+                .put("totalTokenCount", promptTokens + outputTokens)
+            if (cachedTokens > 0) usageMetadata.put("cachedContentTokenCount", cachedTokens)
             emitWrapper(
                 JSONObject().put(
                     "response",
@@ -4023,13 +4053,7 @@ object GeminiWireTranslator {
                                 JSONObject().put("index", 0).put("finishReason", finishReason)
                             )
                         )
-                        .put(
-                            "usageMetadata",
-                            JSONObject()
-                                .put("promptTokenCount", promptTokens)
-                                .put("candidatesTokenCount", outputTokens)
-                                .put("totalTokenCount", promptTokens + outputTokens)
-                        )
+                        .put("usageMetadata", usageMetadata)
                 )
             )
         }
@@ -4043,6 +4067,7 @@ object GeminiWireTranslator {
         val thoughtBuf = StringBuilder()
         var promptTokens = approxPromptTokens
         var outputTokens = 0
+        var cachedTokens = 0
         var finishReason = "STOP"
 
         fun flushThought() {
@@ -4105,12 +4130,19 @@ object GeminiWireTranslator {
                         val outTok = total.optInt("outputTokens", 0)
                         if (inTok > 0) promptTokens = inTok
                         if (outTok > 0) outputTokens = outTok
+                        val caTok = extractCachedTokensFromUsage(total)
+                        if (caTok > 0) cachedTokens = caTok
                     }
                 }
             }
         }
         flushThought()
         flushText()
+        val usageMetadata = JSONObject()
+            .put("promptTokenCount", promptTokens)
+            .put("candidatesTokenCount", outputTokens)
+            .put("totalTokenCount", promptTokens + outputTokens)
+        if (cachedTokens > 0) usageMetadata.put("cachedContentTokenCount", cachedTokens)
 
         return JSONObject().put(
             "response",
@@ -4124,13 +4156,7 @@ object GeminiWireTranslator {
                             .put("content", JSONObject().put("role", "model").put("parts", parts))
                     )
                 )
-                .put(
-                    "usageMetadata",
-                    JSONObject()
-                        .put("promptTokenCount", promptTokens)
-                        .put("candidatesTokenCount", outputTokens)
-                        .put("totalTokenCount", promptTokens + outputTokens)
-                )
+                .put("usageMetadata", usageMetadata)
         )
     }
 

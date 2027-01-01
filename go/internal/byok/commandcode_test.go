@@ -201,12 +201,50 @@ func TestStreamAndConvertCommandCodeNDJSON(t *testing.T) {
 	if um["promptTokenCount"] != 12 || um["candidatesTokenCount"] != 34 {
 		t.Fatalf("unexpected usageMetadata: %+v", um)
 	}
+	if _, hasCached := um["cachedContentTokenCount"]; hasCached {
+		t.Fatalf("expected no cachedContentTokenCount when no cache reported, got %+v", um)
+	}
 	parts := resp["candidates"].([]any)[0].(map[string]any)["content"].(map[string]any)["parts"].([]any)
 	if len(parts) != 3 {
 		t.Fatalf("expected 3 aggregated parts (thought, merged text, tool), got %d: %+v", len(parts), parts)
 	}
 	if parts[1].(map[string]any)["text"] != "Hello world" {
 		t.Fatalf("expected merged text 'Hello world', got %+v", parts[1])
+	}
+
+	// Verify CommandCode AI SDK cacheReadTokens and fallback cache fields propagate to usageMetadata.
+	cacheCases := []struct {
+		name      string
+		totalJSON string
+		wantCache int
+	}{
+		{"ai-sdk inputTokenDetails.cacheReadTokens", `{"inputTokens":500,"outputTokens":40,"inputTokenDetails":{"cacheReadTokens":420,"noCacheTokens":80}}`, 420},
+		{"openai prompt_tokens_details.cached_tokens", `{"inputTokens":500,"outputTokens":40,"prompt_tokens_details":{"cached_tokens":310}}`, 310},
+		{"anthropic cache_read_input_tokens", `{"inputTokens":500,"outputTokens":40,"cache_read_input_tokens":275}`, 275},
+		{"deepseek raw prompt_cache_hit_tokens", `{"inputTokens":500,"outputTokens":40,"raw":{"prompt_cache_hit_tokens":190}}`, 190},
+		{"flat cachedInputTokens", `{"inputTokens":500,"outputTokens":40,"cachedInputTokens":123}`, 123},
+	}
+	for _, tc := range cacheCases {
+		stream := `{"type":"text-delta","text":"ok"}` + "\n" + `{"type":"finish","finishReason":"stop","totalUsage":` + tc.totalJSON + `}`
+		var evs []map[string]any
+		if err := StreamCommandCodeNDJSONToCloudCode(strings.NewReader(stream), func(ev map[string]any) error {
+			evs = append(evs, ev)
+			return nil
+		}, StreamOptions{ApproxPromptTokens: 5}); err != nil {
+			t.Fatalf("%s stream error: %v", tc.name, err)
+		}
+		finishUM := evs[len(evs)-1]["response"].(map[string]any)["usageMetadata"].(map[string]any)
+		if finishUM["cachedContentTokenCount"] != tc.wantCache {
+			t.Fatalf("%s stream cachedContentTokenCount = %v, want %d (um=%+v)", tc.name, finishUM["cachedContentTokenCount"], tc.wantCache, finishUM)
+		}
+		aggCase, err := ConvertCommandCodeNDJSONToCloudCode([]byte(stream), 5)
+		if err != nil {
+			t.Fatalf("%s convert error: %v", tc.name, err)
+		}
+		caseUM := aggCase["response"].(map[string]any)["usageMetadata"].(map[string]any)
+		if caseUM["cachedContentTokenCount"] != tc.wantCache {
+			t.Fatalf("%s convert cachedContentTokenCount = %v, want %d (um=%+v)", tc.name, caseUM["cachedContentTokenCount"], tc.wantCache, caseUM)
+		}
 	}
 
 	if _, err := ConvertCommandCodeNDJSONToCloudCode([]byte(`{"type":"error","error":"insufficient credits"}`+"\n"), 0); err == nil {

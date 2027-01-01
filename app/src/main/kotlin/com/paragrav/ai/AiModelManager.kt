@@ -4237,7 +4237,7 @@ object AiModelManager {
             }
         )
         if (normEffort.isNotEmpty() && "none" != normEffort) {
-            applyEffortToAnthropicRequest(out, normEffort, model, profileJson)
+            applyEffortToAnthropicRequest(out, normEffort, model, prov)
         }
 
         return out

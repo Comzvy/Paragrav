@@ -1,15 +1,13 @@
 {
-  "version": "v1.1.6-rc.22",
-  "version_code": 72,
+  "version": "v1.1.6-rc.23",
+  "version_code": 73,
   "core_version": "v2.43.1",
   "build_id": "2.43.1-4643048328658944",
   "android_bridge_methods": 132,
   "remote_bridge_methods": 19,
   "splash_bridge_methods": 3,
   "highlights": [
-    "Updates Sheet & Markdown Table Controls Polish (f177e9a): Replaced duplicate percentage badges on the Updates sheet header and Paragrav row with \"Downloading\" in NativeUpdatesSheet.kt, keeping a single % indicator beside the progress bar.",
-    "AI Telemetry Hardening & Compile Fixes (4875b6f, 586cf59): Hardened secret redaction, status filters, gzip/abort capture, and Observatory UI updates across AiTelemetryStore.kt, CloudCodeHybridProxy.kt, GoByokSidecar.kt, go/internal/byok/, and web/src/patches/gemini_ui/telemetry.js, and resolved Kotlin compile issues in AiModelManager.kt and AiTelemetryStore.kt.",
-    "Mobile Model Selector Pill Label (b5c8361): Showed the full DeepSeek label on the mobile model selector pill (web/src/patches/gemini_ui/composer.js, dom-hooks.js).",
-    "Desktop Local AI Strata Integration (7c5e414, ad414de): Integrated the headless Strata engine into Desktop Local AI (desktop/internal/localai/, web/src/patches/ai_models_menu/) and parallelized Ollama/Strata discovery."
+    "BYOK, Third-Party AI Wire Parity & Performance Fixes (bda457c, 2463805, 48b2567): Activated Anthropic & OpenRouter Anthropic prompt caching (cache_control: { type: \"ephemeral\" }, max 3 breakpoints) across Go (go/internal/byok/), Android Kotlin (GeminiWireTranslator.kt), Desktop (desktop/internal/gateway/), and Remote MJS (byok-proxy.mjs), with disablePromptCaching honored everywhere including OpenRouter.",
+    "First-Run Notice Cards Ambient Glass Readability (fca8e2a): Improved contrast and legibility of the first-run Turbo and API key notice cards on the Ambient Glass theme."
   ]
 }

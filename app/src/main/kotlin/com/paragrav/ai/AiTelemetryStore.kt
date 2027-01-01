@@ -930,9 +930,9 @@ object AiTelemetryStore {
                     effReq = rSum
                     effTok = tSum
                 } else {
-                    val sl = extractBracketStatus(b)
-                    effReq = sl?.req ?: 0L
-                    effTok = sl?.totT ?: 0L
+                    val matchedReq = bucketMatchesStatusFilter(b, statusFilter)
+                    effReq = matchedReq ?: 0L
+                    effTok = if (matchedReq != null) b.totalTokens else 0L
                 }
                 if (effReq <= 0L && effTok <= 0L) continue
                 val rc = (dayReqs[b.bucketKey] ?: 0L) + effReq
@@ -1354,6 +1354,19 @@ object AiTelemetryStore {
         if (genOut > 0L && rec.tpsDurMs > 0L) {
             st.tpsOutputTokens += genOut
             st.tpsDurationMs += rec.tpsDurMs
+        }
+    }
+
+    private fun bucketMatchesStatusFilter(bucket: Bucket, statusFilter: String): Long? {
+        if (bucket.requestCount <= 0L) return null
+        val isOkOnly = bucket.okCount == bucket.requestCount
+        val isErrOnly = bucket.errorCount == bucket.requestCount
+        val isRlOnly = bucket.rateLimitCount == bucket.requestCount
+        return when (statusFilter) {
+            "ok", "degraded" -> if (isOkOnly) bucket.okCount else null
+            "error" -> if (isErrOnly) bucket.errorCount else null
+            "rate_limit" -> if (isRlOnly) bucket.rateLimitCount else null
+            else -> null
         }
     }
 

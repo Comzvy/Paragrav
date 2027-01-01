@@ -2990,7 +2990,7 @@ object AiModelManager {
                     requestedEffort,
                     AiProfileStore.findModelSupportedEfforts(cand, modelForEffort)
                 )
-                val poolName = if (explicitLocalHf || CloudCodeHybridProxy.isLocalProfile(cand)) "local" else "byok"
+                val poolName = if (CloudCodeHybridProxy.isLocalProfile(cand)) "local" else "byok"
                 val acctLabel = cand.name.ifBlank { cand.providerId.ifBlank { "Custom API Key" } }
                 if ("genai" == cand.wireProtocol) {
                     val attemptBody = applyEffortToGenAiRequestBody(effectiveRequestBody, effectiveEffort)
@@ -3012,7 +3012,7 @@ object AiModelManager {
                             accountId = "$poolName:${cand.id}",
                             accountLabel = acctLabel,
                             pool = poolName,
-                            isHybrid = isHybridReq,
+                            isHybrid = false,
                             status = natStatus,
                             retryCount = i,
                             errorSnippet = natErrSnip,
@@ -3073,7 +3073,7 @@ object AiModelManager {
                         accountId = "$poolName:${cand.id}",
                         accountLabel = acctLabel,
                         pool = poolName,
-                        isHybrid = isHybridReq,
+                        isHybrid = false,
                         status = byokStatus,
                         retryCount = i,
                         errorSnippet = byokErrSnip,

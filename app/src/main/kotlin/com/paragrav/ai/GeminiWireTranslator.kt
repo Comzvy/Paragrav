@@ -1362,13 +1362,13 @@ object GeminiWireTranslator {
         var toolTokens = 0
         val toolsNode = inner.opt("tools")
         if (toolsNode != null) {
-            val toolStats = LongArray(2)
+            val toolStats = LongArray(3)
             accumulatePromptEstimate(toolsNode, "tools", 0, toolStats)
             val rawToolToks = if (toolStats[0] > 0L) maxOf(1L, (toolStats[0] + 3L) / 4L) else 0L
             toolTokens = minOf(toolsCap.toLong(), rawToolToks).toInt()
         }
 
-        val contentStats = LongArray(2)
+        val contentStats = LongArray(3)
         val contentsNode = inner.opt("contents")
         if (contentsNode != null) {
             accumulatePromptEstimate(contentsNode, "contents", 0, contentStats)

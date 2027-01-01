@@ -751,14 +751,15 @@ class GatewayAuthEnvTest {
             .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", "hi")))
         val anthConvOut = AiModelManager.convertOpenAiToAnthropicRequest(anthConvInput, "claude-sonnet-4", null)
         assertTrue("anthropic thinking enabled", anthConvOut.optJSONObject("thinking") != null)
-        assertEq("anthropic thinking budget", 7168, anthConvOut.optJSONObject("thinking")!!.optInt("budget_tokens"))
+        assertEq("anthropic thinking budget", 16384, anthConvOut.optJSONObject("thinking")!!.optInt("budget_tokens"))
+        assertEq("anthropic bumps max_tokens for high headroom", 24576, anthConvOut.optInt("max_tokens"))
         assertFalse("anthropic thinking strips temperature", anthConvOut.has("temperature"))
         assertFalse("anthropic thinking strips top_p", anthConvOut.has("top_p"))
 
         val anthTinyMax = JSONObject().put("max_tokens", 512)
         AiModelManager.applyEffortToAnthropicRequest(anthTinyMax, "medium")
-        assertEq("anthropic tiny max budget_tokens", 1024, anthTinyMax.optJSONObject("thinking")!!.optInt("budget_tokens"))
-        assertEq("anthropic bumps max_tokens above budget", 1024 + 4096, anthTinyMax.optInt("max_tokens"))
+        assertEq("anthropic tiny max budget_tokens", 8192, anthTinyMax.optJSONObject("thinking")!!.optInt("budget_tokens"))
+        assertEq("anthropic bumps max_tokens above budget", 8192 + 4096, anthTinyMax.optInt("max_tokens"))
 
         // 7. applyEffortToGenAiRequestBody
         val genHigh = AiModelManager.applyEffortToGenAiRequestBody("""{"contents":[]}""", "high")

@@ -880,7 +880,7 @@ class GeminiWireTranslatorTest {
         val fragJson = "a".repeat(65536)
         val overflowSse = StringBuilder()
         overflowSse.append("data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"tc_big\",\"function\":{\"name\":\"write_file\",\"arguments\":\"{\\\"s\\\":\\\"\"}}]}}]}\n\n")
-        for (k in 0 until 18) {
+        for (k in 0 until 66) {
             overflowSse.append("data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"")
                 .append(fragJson).append("\"}}]}}]}\n\n")
         }

@@ -35,6 +35,25 @@ func TestFirstRunUxSourceInvariants(t *testing.T) {
 	if strings.Contains(src, ":has(") {
 		t.Fatal("first_run.js must not use :has()")
 	}
+	if !strings.Contains(src, "var(--popover, var(--card, #ffffff))") || !strings.Contains(src, "var(--popover, var(--card, #1e1f20))") {
+		t.Fatal("first_run.js floating notice cards must use --popover before --card so Ambient Glass keeps text legible")
+	}
+	ambientStyles, err := os.ReadFile(filepath.Join(repoRoot, "web", "src", "patches", "ambient_theme", "styles.js"))
+	if err != nil {
+		t.Fatalf("read ambient_theme/styles.js: %v", err)
+	}
+	ambientSrc := string(ambientStyles)
+	for _, want := range []string{
+		"#agy-first-run-key-card",
+		"#agy-first-run-turbo-card",
+		"var(--agy-amb-tooltip-bg)",
+		"var(--agy-amb-overlay-backdrop)",
+		".agy-first-run-btn:not(.agy-first-run-btn-primary)",
+	} {
+		if !strings.Contains(ambientSrc, want) {
+			t.Fatalf("ambient_theme/styles.js missing first-run overlay rule token %q", want)
+		}
+	}
 
 	modal, err := os.ReadFile(filepath.Join(repoRoot, "web", "src", "patches", "ai_models_menu", "modal.js"))
 	if err != nil {

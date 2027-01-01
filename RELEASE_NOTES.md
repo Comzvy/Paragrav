@@ -4,6 +4,24 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.6-rc.22
+
+Paragrav `v1.1.6-rc.22` (`versionCode 72`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.6-rc.21`, `v1.1.6-rc.20`, `v1.1.5`, and earlier `v1.x` releases.
+
+- **Updates Sheet & Markdown Table Controls Polish (`f177e9a`):**
+  - Replaced duplicate percentage badges on the Updates sheet header and **Paragrav** row with `"Downloading"` in `NativeUpdatesSheet.kt`, keeping a single `%` indicator beside the progress bar.
+  - Sized `.md-table-action-btn` cleanly to `26×26px` (`14px` icon) and excluded it from the `48px` coarse-pointer touch-target override in `web/src/patches/gemini_ui/surfaces.js`.
+  - Added touch-device auto-hide when idle (`@media (hover: none), (pointer: coarse)`) with event-driven reveal on table `scroll`, `touchmove`, and action-bar `click` (staying open while the table menu is expanded, hiding after 2s idle) in `web/src/patches/gemini_ui/dom-hooks.js`.
+  - Added CSS contract and Node VM runtime tests in `go/internal/builder/webpatch/md_table_actions_test.go`.
+- **AI Telemetry Hardening & Compile Fixes (`4875b6f`, `586cf59`):**
+  - Hardened secret redaction, status filters, gzip/abort capture, and Observatory UI updates across `AiTelemetryStore.kt`, `CloudCodeHybridProxy.kt`, `GoByokSidecar.kt`, `go/internal/byok/`, and `web/src/patches/gemini_ui/telemetry.js`, and resolved Kotlin compile issues in `AiModelManager.kt` and `AiTelemetryStore.kt`.
+- **Mobile Model Selector Pill Label (`b5c8361`):**
+  - Showed the full DeepSeek label on the mobile model selector pill (`web/src/patches/gemini_ui/composer.js`, `dom-hooks.js`).
+- **Desktop Local AI Strata Integration (`7c5e414`, `ad414de`):**
+  - Integrated the headless Strata engine into Desktop Local AI (`desktop/internal/localai/`, `web/src/patches/ai_models_menu/`) and parallelized Ollama/Strata discovery.
+
+---
+
 ## v1.1.6-rc.21
 
 Paragrav `v1.1.6-rc.21` (`versionCode 71`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.6-rc.20`, `v1.1.6-rc.19`, `v1.1.5`, and earlier `v1.x` releases.

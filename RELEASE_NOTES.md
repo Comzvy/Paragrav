@@ -4,6 +4,21 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.6-rc.23
+
+Paragrav `v1.1.6-rc.23` (`versionCode 73`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.6-rc.22`, `v1.1.6-rc.21`, `v1.1.5`, and earlier `v1.x` releases.
+
+- **BYOK, Third-Party AI Wire Parity & Performance Fixes (`bda457c`, `2463805`, `48b2567`):**
+  - Activated Anthropic & OpenRouter Anthropic prompt caching (`cache_control: { type: "ephemeral" }`, max 3 breakpoints) across Go (`go/internal/byok/`), Android Kotlin (`GeminiWireTranslator.kt`), Desktop (`desktop/internal/gateway/`), and Remote MJS (`byok-proxy.mjs`), with `disablePromptCaching` honored everywhere including OpenRouter.
+  - Added Anthropic **adaptive thinking** (`thinking: { type: "adaptive" }` + `output_config: { effort }`) for Claude 4.6/4.7+/5+ (no legacy `budget_tokens`), fixed `budget_tokens` vs `max_tokens` output headroom (>= 4,096 tokens) on legacy Claude models, and preserved `thinking` signatures / `redacted_thinking` / `reasoning_content` across tool turns.
+  - Fixed OpenAI reasoning models (`o1`/`o3`/`o4`/`gpt-5`/`gpt-6`: `max_completion_tokens`, strip `temperature`/`top_p`, omit `reasoning_effort: "none"`) and GenAI thinking controls (`thinkingLevel` for Gemini 3, `thinkingBudget: 128` for Gemini 2.5 Pro on `"none"`).
+  - Cleaned fabricated fallback effort lists (`go/pkg/byok/models.go`, `AiModelManager.kt`), stopped auto-compacting custom loopback endpoints (`ShouldCompactLocalPrompt`), fixed `429` exhaustion misclassification and model resolution downgrades, added cheaper title-generation model auto-switch, populated CommandCode workspace metadata (`workingDir`/structure/git info with TTL cache), removed redundant JSON deep clones, and added bounded 1× transient retry in Go & Kotlin.
+  - Completed Desktop `openai_anthropic.go` parity (`response_format`, `stop_sequences`, `finish_reason: "length"` priority, signed `thinking_blocks` replay) and added unit tests across Go, Desktop, MJS, and Kotlin.
+- **First-Run Notice Cards Ambient Glass Readability (`fca8e2a`):**
+  - Improved contrast and legibility of the first-run Turbo and API key notice cards on the Ambient Glass theme.
+
+---
+
 ## v1.1.6-rc.22
 
 Paragrav `v1.1.6-rc.22` (`versionCode 72`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.6-rc.21`, `v1.1.6-rc.20`, `v1.1.5`, and earlier `v1.x` releases.

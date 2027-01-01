@@ -154,7 +154,7 @@ object NativeUpdatesSheet {
             val coreUpdateAvail = cs.optBoolean("updateAvailable", false)
 
             val (badgeText, badgeTone) = when {
-                phase == "downloading" -> "${st.progressPercent.coerceIn(0, 100)}%" to NativeBottomSheet.BadgeTone.ACCENT
+                phase == "downloading" -> "Downloading" to NativeBottomSheet.BadgeTone.ACCENT
                 phase == "verifying" -> "Verifying" to NativeBottomSheet.BadgeTone.ACCENT
                 phase == "ready" -> "Ready" to NativeBottomSheet.BadgeTone.SUCCESS
                 phase == "error" -> "Error" to NativeBottomSheet.BadgeTone.DANGER
@@ -275,7 +275,7 @@ object NativeUpdatesSheet {
                 setTextColor(p.textPrimary)
             }
             val (rowBadgeText, rowBadgeTone) = when {
-                phase == "downloading" -> "${st.progressPercent.coerceIn(0, 100)}%" to NativeBottomSheet.BadgeTone.ACCENT
+                phase == "downloading" -> "Downloading" to NativeBottomSheet.BadgeTone.ACCENT
                 phase == "verifying" -> "Verifying" to NativeBottomSheet.BadgeTone.ACCENT
                 phase == "ready" -> "Ready" to NativeBottomSheet.BadgeTone.SUCCESS
                 phase == "error" -> "Error" to NativeBottomSheet.BadgeTone.DANGER

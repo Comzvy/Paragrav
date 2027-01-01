@@ -33,6 +33,47 @@ var _gemSettingsAnimCleanup = null;
 var _gemLastLeftOpen = false;
 var _gemLastRightOpen = false;
 var _gemLastSettingsDrawerOpen = false;
+var _gemTableActionTimers = (typeof WeakMap === 'function') ? new WeakMap() : null;
+var _gemTableActionIdleMs = 2000;
+var _gemTableScrollBound = false;
+
+function gemScheduleHideTableActions(host) {
+  if (!host || !_gemTableActionTimers) return;
+  try {
+    var prev = _gemTableActionTimers.get(host);
+    if (prev !== undefined && prev !== null) {
+      clearTimeout(prev);
+    }
+    var timer = setTimeout(function () {
+      try {
+        var menuOpen = false;
+        if (typeof host.querySelector === 'function') {
+          menuOpen = Boolean(host.querySelector('[data-testid="markdown-table-menu"][aria-expanded="true"]'));
+        }
+        if (menuOpen) {
+          gemScheduleHideTableActions(host);
+          return;
+        }
+        _gemTableActionTimers.delete(host);
+        if (typeof host.removeAttribute === 'function') {
+          host.removeAttribute('data-agy-table-active');
+        }
+      } catch (_) {}
+    }, _gemTableActionIdleMs);
+    _gemTableActionTimers.set(host, timer);
+  } catch (_) {}
+}
+
+function gemRevealTableActions(host) {
+  if (!host) return;
+  try {
+    if (typeof host.getAttribute === 'function' && typeof host.setAttribute === 'function' &&
+        host.getAttribute('data-agy-table-active') !== '1') {
+      host.setAttribute('data-agy-table-active', '1');
+    }
+  } catch (_) {}
+  gemScheduleHideTableActions(host);
+}
 
 var SIDEBAR_CLASSES = {
   SETTINGS_SHELL: 'agy-gem-settings-shell',
@@ -2842,6 +2883,31 @@ function installGeminiDomHooks(docArg) {
         } else {
           runScroll();
         }
+      } catch (_) {}
+    }, true);
+  }
+
+  if (!_gemTableScrollBound && typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    _gemTableScrollBound = true;
+    doc.addEventListener('scroll', function (ev) {
+      try {
+        var target = ev && ev.target;
+        if (!target || target.nodeType !== 1 || !target.classList || !target.classList.contains('md-table-scroll')) return;
+        var host = gemSafeClosest(target, '.md-table-host');
+        if (host) gemRevealTableActions(host);
+      } catch (_) {}
+    }, true);
+    doc.addEventListener('touchmove', function (ev) {
+      try {
+        var host = gemSafeClosest(ev && ev.target, '.md-table-host');
+        if (host) gemRevealTableActions(host);
+      } catch (_) {}
+    }, { capture: true, passive: true });
+    doc.addEventListener('click', function (ev) {
+      try {
+        if (!gemSafeClosest(ev && ev.target, '.md-table-host > .sticky')) return;
+        var host = gemSafeClosest(ev && ev.target, '.md-table-host');
+        if (host) gemRevealTableActions(host);
       } catch (_) {}
     }, true);
   }

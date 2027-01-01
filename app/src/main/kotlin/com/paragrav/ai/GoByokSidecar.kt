@@ -50,6 +50,12 @@ object GoByokSidecar {
     @Volatile private var endpoint: StartupInfo? = null
     @Volatile private var authToken: String? = null
 
+    private val diskTelemetryCacheLock = Any()
+    private var diskTelemetryCachePath: String = ""
+    private var diskTelemetryCacheMtime: Long = -1L
+    private var diskTelemetryCacheLen: Long = -1L
+    private var diskTelemetryCacheJson: JSONObject? = null
+
     /**
      * Resolves the Go BYOK executable under `prefix/bin`, preferring the unified multicall
      * `agy-svc` binary and falling back to standalone `agy-byok-proxy`.
@@ -372,7 +378,7 @@ object GoByokSidecar {
         if (info != null && isLoopbackUrl(info.cloudCodeUrl)) {
             val rawUrl = buildTelemetryUrl(info, raw = true)
             if (rawUrl != null) {
-                val resp = httpGetJson(rawUrl, timeoutMs = 1_500)
+                val resp = httpGetJson(rawUrl, timeoutMs = 400)
                 if (resp != null) {
                     resp.optJSONObject("live")?.let { live ->
                         activeStreams = live.optInt("activeStreams", 0).coerceAtLeast(0)
@@ -391,10 +397,31 @@ object GoByokSidecar {
         if (rawJson == null && filesDir != null) {
             val diskFile = sidecarTelemetryFile(filesDir)
             if (diskFile.isFile && diskFile.length() > 0L) {
-                rawJson = try {
-                    JSONObject(diskFile.readText(StandardCharsets.UTF_8))
-                } catch (_: Throwable) {
-                    null
+                val path = diskFile.absolutePath
+                val mtime = diskFile.lastModified()
+                val len = diskFile.length()
+                synchronized(diskTelemetryCacheLock) {
+                    if (
+                        diskTelemetryCacheJson != null &&
+                        diskTelemetryCachePath == path &&
+                        diskTelemetryCacheMtime == mtime &&
+                        diskTelemetryCacheLen == len
+                    ) {
+                        rawJson = diskTelemetryCacheJson
+                    } else {
+                        val parsed = try {
+                            JSONObject(diskFile.readText(StandardCharsets.UTF_8))
+                        } catch (_: Throwable) {
+                            null
+                        }
+                        if (parsed != null) {
+                            diskTelemetryCachePath = path
+                            diskTelemetryCacheMtime = mtime
+                            diskTelemetryCacheLen = len
+                            diskTelemetryCacheJson = parsed
+                            rawJson = parsed
+                        }
+                    }
                 }
             }
         }
@@ -419,6 +446,12 @@ object GoByokSidecar {
             if (resetUrl != null) {
                 httpPostEmpty(resetUrl, timeoutMs = 1_500)
             }
+        }
+        synchronized(diskTelemetryCacheLock) {
+            diskTelemetryCachePath = ""
+            diskTelemetryCacheMtime = -1L
+            diskTelemetryCacheLen = -1L
+            diskTelemetryCacheJson = null
         }
         if (filesDir != null) {
             try {

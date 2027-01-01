@@ -21,6 +21,7 @@ import (
 	"regexp"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -152,6 +153,10 @@ type ServerOptions struct {
 	MaxRequestBodyBytes int64
 	Health              *AiProfileHealth
 	Logger              Logger
+
+	// ActiveGoogleAccount optionally reports the currently active Google account
+	// (id, label) for telemetry attribution instead of the default google:active.
+	ActiveGoogleAccount func() (id, label string)
 
 	// EnsureLocalModel is an optional callback invoked before dialing a managed
 	// local LLM profile (e.g. local-huggingface) so the host runtime can
@@ -1399,6 +1404,7 @@ type HybridProxyServer struct {
 	getExternalState    func() (map[string]any, map[string]int)
 	health              *AiProfileHealth
 	telemetry           *TelemetryStore
+	activeGoogleAccount func() (id, label string)
 	logger              Logger
 
 	ensureMu         sync.RWMutex
@@ -1498,6 +1504,7 @@ func NewHybridProxyServer(opts ServerOptions) (*HybridProxyServer, error) {
 		getExternalState:    opts.GetState,
 		health:              health,
 		telemetry:           NewTelemetryStore(DefaultTelemetryPathForConfig(opts.ConfigPath)),
+		activeGoogleAccount: opts.ActiveGoogleAccount,
 		logger:              logger,
 		ensureLocalModel:    opts.EnsureLocalModel,
 		beforeCatalogInject: opts.BeforeCatalogInject,
@@ -2115,13 +2122,27 @@ func (s *HybridProxyServer) forwardToGoogleUpstream(
 	var dnsStart time.Time
 	var dnsAuthMs int64
 	reqModel := ""
+	googleAcctID := "google:active"
+	googleAcctLabel := "Google Account"
+	if trackTelemetry && s.activeGoogleAccount != nil {
+		if id, label := s.activeGoogleAccount(); strings.TrimSpace(id) != "" {
+			googleAcctID = strings.TrimSpace(id)
+			if strings.TrimSpace(label) != "" {
+				googleAcctLabel = strings.TrimSpace(label)
+			}
+		}
+	}
 	if trackTelemetry && s.telemetry != nil {
 		reqModel = ExtractModelFromRequestJSON(plainBodyBuf)
 		telW = newTelemetryCaptureWriter(w, s.telemetry, streamLikely)
 		w = telW
 		dnsStart = time.Now()
 	}
-	resp, cancel, err := s.openGoogleUpstreamWithFallback(ctx, method, subPath, r.Header, plainBodyBuf, timeout, streamLikely, nil)
+	var headerOverrides map[string]string
+	if trackTelemetry && streamLikely {
+		headerOverrides = map[string]string{"Accept-Encoding": "identity"}
+	}
+	resp, cancel, err := s.openGoogleUpstreamWithFallback(ctx, method, subPath, r.Header, plainBodyBuf, timeout, streamLikely, headerOverrides)
 	if telW != nil {
 		dnsAuthMs = time.Since(dnsStart).Milliseconds()
 	}
@@ -2131,8 +2152,8 @@ func (s *HybridProxyServer) forwardToGoogleUpstream(
 				ModelID:      reqModel,
 				ModelLabel:   reqModel,
 				Provider:     "google",
-				AccountID:    "google:active",
-				AccountLabel: "Google Account",
+				AccountID:    googleAcctID,
+				AccountLabel: googleAcctLabel,
 				Pool:         "google",
 				Status:       http.StatusBadGateway,
 				DNSAuthMs:    dnsAuthMs,
@@ -2153,17 +2174,31 @@ func (s *HybridProxyServer) forwardToGoogleUpstream(
 	bodyless := strings.EqualFold(method, http.MethodHead) || status == http.StatusNoContent || status == http.StatusNotModified
 	isLoadCodeAssist := strings.Contains(subPath, "loadCodeAssist") && status >= 200 && status < 300
 	isStream := !bodyless && !isLoadCodeAssist && (strings.Contains(strings.ToLower(ct), "text/event-stream") || isStreamingPath(subPath))
+	streamFailed := false
+	streamErrMsg := ""
 	if telW != nil {
 		defer func() {
+			recStatus := status
+			errSnippet := ""
+			if streamFailed {
+				if recStatus < 400 {
+					recStatus = http.StatusBadGateway
+				}
+				errSnippet = streamErrMsg
+				if errSnippet == "" {
+					errSnippet = "stream aborted before completion"
+				}
+			}
 			telW.finalize(TelemetryRecord{
 				ModelID:      reqModel,
 				ModelLabel:   reqModel,
 				Provider:     "google",
-				AccountID:    "google:active",
-				AccountLabel: "Google Account",
+				AccountID:    googleAcctID,
+				AccountLabel: googleAcctLabel,
 				Pool:         "google",
-				Status:       status,
+				Status:       recStatus,
 				DNSAuthMs:    dnsAuthMs,
+				ErrorSnippet: errSnippet,
 			})
 		}()
 	}
@@ -2188,6 +2223,8 @@ func (s *HybridProxyServer) forwardToGoogleUpstream(
 			n, rErr := resp.Body.Read(buf)
 			if n > 0 {
 				if _, wErr := w.Write(buf[:n]); wErr != nil {
+					streamFailed = true
+					streamErrMsg = wErr.Error()
 					return nil
 				}
 				if hasFlusher {
@@ -2198,6 +2235,8 @@ func (s *HybridProxyServer) forwardToGoogleUpstream(
 				if errors.Is(rErr, io.EOF) {
 					return nil
 				}
+				streamFailed = true
+				streamErrMsg = rErr.Error()
 				panic(http.ErrAbortHandler)
 			}
 		}
@@ -2207,7 +2246,16 @@ func (s *HybridProxyServer) forwardToGoogleUpstream(
 	if !bodyless {
 		respBuf, err = readLimitedBody(resp.Body, s.maxRequestBodyBytes)
 		if err != nil {
+			if telW != nil {
+				streamFailed = true
+				streamErrMsg = err.Error()
+			}
 			return err
+		}
+	}
+	if telW != nil && len(respBuf) > 0 && status < 400 && ce != "" && IsSupportedContentEncoding(ce) {
+		if plain, decErr := DecodeEncodedBuffer(respBuf, ce, s.maxRequestBodyBytes); decErr == nil {
+			telW.observeDecoded(plain)
 		}
 	}
 	hdr := w.Header()
@@ -3370,11 +3418,18 @@ func (s *HybridProxyServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			writeJSONResponse(w, http.StatusOK, s.telemetry.RawSnapshot(), nil)
 			return
 		}
+		limitVal := 0
+		if rawLimit := strings.TrimSpace(qv.Get("limit")); rawLimit != "" {
+			if parsedLimit, perr := strconv.Atoi(rawLimit); perr == nil {
+				limitVal = parsedLimit
+			}
+		}
 		snap := s.telemetry.Query(TelemetryQuery{
 			Range:   qv.Get("range"),
 			Model:   qv.Get("model"),
 			Account: qv.Get("account"),
 			Status:  qv.Get("status"),
+			Limit:   limitVal,
 		})
 		writeJSONResponse(w, http.StatusOK, snap, nil)
 		return

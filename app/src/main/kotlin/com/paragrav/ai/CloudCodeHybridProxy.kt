@@ -3227,13 +3227,31 @@ object CloudCodeHybridProxy {
         metrics?.markActivity()
         if (upstreamIn != null) {
             val buf = ByteArray(IO_BUF_SIZE)
+            val gzipBuffer = if (telemetry != null && isGzipped(contentEncoding)) {
+                ByteArrayOutputStream(IO_BUF_SIZE)
+            } else {
+                null
+            }
             while (true) {
                 val n = upstreamIn.read(buf)
                 if (n == -1) break
                 if (n == 0) continue
-                telemetry?.observeRaw(buf, 0, n)
+                if (gzipBuffer != null) {
+                    if (gzipBuffer.size() < 2 * 1024 * 1024) {
+                        gzipBuffer.write(buf, 0, minOf(n, 2 * 1024 * 1024 - gzipBuffer.size()))
+                    }
+                } else {
+                    telemetry?.observeRaw(buf, 0, n)
+                }
                 writeHttpChunk(clientOut, buf, 0, n)
                 metrics?.recordChunk(n)
+            }
+            if (gzipBuffer != null && gzipBuffer.size() > 0) {
+                try {
+                    val plain = gunzip(gzipBuffer.toByteArray())
+                    telemetry?.observeRaw(plain, 0, plain.size)
+                } catch (_: Throwable) {
+                }
             }
         }
         // Emit terminating chunk strictly on clean EOF so mid-stream upstream aborts
@@ -3316,25 +3334,84 @@ object CloudCodeHybridProxy {
 
             if (isTitleReq && status in 200..299) {
                 if (isStream && !isLoadCodeAssist) {
-                    val (prefix, eof) = TitleGenOptimizer.readBoundedPrefix(streamIn)
-                    if (eof) {
-                        val plain = TitleGenOptimizer.maybeGunzipBounded(prefix, ce) ?: prefix
-                        val sanitized = TitleGenOptimizer.sanitizeTranslatedBufferedBody(plain, true)
-                        if (sanitized != null) {
-                            writeRawResponseWithEncoding(clientOut, status, ct, null, sanitized)
+                    val telCap = if (trackTelemetry) {
+                        AiTelemetryStore.CaptureOutputStream(
+                            clientOut,
+                            isStream = true,
+                            startMsOverride = dnsStartMs,
+                        )
+                    } else {
+                        null
+                    }
+                    try {
+                        val (prefix, eof) = TitleGenOptimizer.readBoundedPrefix(streamIn)
+                        if (eof) {
+                            val plain = TitleGenOptimizer.maybeGunzipBounded(prefix, ce) ?: prefix
+                            val sanitized = TitleGenOptimizer.sanitizeTranslatedBufferedBody(plain, true)
+                            if (sanitized != null) {
+                                telCap?.observeRaw(sanitized, 0, sanitized.size)
+                                writeRawResponseWithEncoding(clientOut, status, ct, null, sanitized)
+                            } else {
+                                if (isGzipped(ce)) {
+                                    try {
+                                        val decoded = gunzip(prefix)
+                                        telCap?.observeRaw(decoded, 0, decoded.size)
+                                    } catch (_: Throwable) {
+                                    }
+                                } else {
+                                    telCap?.observeRaw(prefix, 0, prefix.size)
+                                }
+                                writeRawResponseWithEncoding(clientOut, status, ct, ce, prefix)
+                            }
                             return
                         }
-                        writeRawResponseWithEncoding(clientOut, status, ct, ce, prefix)
+                        val fullStream = java.io.SequenceInputStream(java.io.ByteArrayInputStream(prefix), streamIn)
+                        writeChunkedStreamResponse(status, ct, ce, fullStream, clientOut, streamMetrics, telCap)
                         return
+                    } finally {
+                        telCap?.finish(
+                            app,
+                            AiTelemetryStore.Record(
+                                modelId = reqModel.ifBlank { "unknown" },
+                                modelLabel = reqModel,
+                                provider = "google",
+                                accountId = "google:${active?.id ?: "active"}",
+                                accountLabel = active?.email?.ifBlank { null } ?: "Google Account",
+                                pool = "google",
+                                status = status,
+                                dnsAuthMs = dnsAuthMs,
+                            ),
+                        )
                     }
-                    val fullStream = java.io.SequenceInputStream(java.io.ByteArrayInputStream(prefix), streamIn)
-                    writeChunkedStreamResponse(status, ct, ce, fullStream, clientOut, streamMetrics)
-                    return
                 }
                 val respBytes = readAllBytes(streamIn)
                 if (!isLoadCodeAssist) {
                     val sanitized = TitleGenOptimizer.sanitizeResponseBytes(respBytes, ce, false)
                     if (sanitized != null) {
+                        if (trackTelemetry && status < 400 && sanitized.isNotEmpty()) {
+                            val telCap = AiTelemetryStore.CaptureOutputStream(
+                                clientOut,
+                                isStream = false,
+                                startMsOverride = dnsStartMs,
+                            )
+                            try {
+                                telCap.observeRaw(sanitized, 0, sanitized.size)
+                            } finally {
+                                telCap.finish(
+                                    app,
+                                    AiTelemetryStore.Record(
+                                        modelId = reqModel.ifBlank { "unknown" },
+                                        modelLabel = reqModel,
+                                        provider = "google",
+                                        accountId = "google:${active?.id ?: "active"}",
+                                        accountLabel = active?.email?.ifBlank { null } ?: "Google Account",
+                                        pool = "google",
+                                        status = status,
+                                        dnsAuthMs = dnsAuthMs,
+                                    ),
+                                )
+                            }
+                        }
                         writeRawResponse(clientOut, status, ct, sanitized)
                         return
                     }
@@ -3355,18 +3432,24 @@ object CloudCodeHybridProxy {
                     } catch (_: Exception) {
                     }
                 }
-                writeRawResponseWithEncoding(clientOut, status, ct, ce, respBytes)
-                return
-            }
-            if (isStream && !isLoadCodeAssist) {
                 if (trackTelemetry) {
                     val telCap = AiTelemetryStore.CaptureOutputStream(
                         clientOut,
-                        isStream = true,
+                        isStream = false,
                         startMsOverride = dnsStartMs,
                     )
                     try {
-                        writeChunkedStreamResponse(status, ct, ce, streamIn, clientOut, streamMetrics, telCap)
+                        if (status < 400 && respBytes.isNotEmpty()) {
+                            val plainBody = try {
+                                if (isGzipped(ce)) gunzip(respBytes) else respBytes
+                            } catch (_: Exception) {
+                                respBytes
+                            }
+                            if (plainBody.isNotEmpty()) {
+                                telCap.observeRaw(plainBody, 0, plainBody.size)
+                            }
+                        }
+                        writeRawResponseWithEncoding(clientOut, status, ct, ce, respBytes)
                     } finally {
                         telCap.finish(
                             app,
@@ -3379,6 +3462,42 @@ object CloudCodeHybridProxy {
                                 pool = "google",
                                 status = status,
                                 dnsAuthMs = dnsAuthMs,
+                            ),
+                        )
+                    }
+                } else {
+                    writeRawResponseWithEncoding(clientOut, status, ct, ce, respBytes)
+                }
+                return
+            }
+            if (isStream && !isLoadCodeAssist) {
+                if (trackTelemetry) {
+                    val telCap = AiTelemetryStore.CaptureOutputStream(
+                        clientOut,
+                        isStream = true,
+                        startMsOverride = dnsStartMs,
+                    )
+                    var streamErr: Throwable? = null
+                    try {
+                        writeChunkedStreamResponse(status, ct, ce, streamIn, clientOut, streamMetrics, telCap)
+                    } catch (t: Throwable) {
+                        streamErr = t
+                        throw t
+                    } finally {
+                        val errMsg = streamErr?.let { it.message?.ifBlank { it.javaClass.simpleName } ?: it.javaClass.simpleName } ?: ""
+                        val recStatus = if (streamErr != null && status < 400) 502 else status
+                        telCap.finish(
+                            app,
+                            AiTelemetryStore.Record(
+                                modelId = reqModel.ifBlank { "unknown" },
+                                modelLabel = reqModel,
+                                provider = "google",
+                                accountId = "google:${active?.id ?: "active"}",
+                                accountLabel = active?.email?.ifBlank { null } ?: "Google Account",
+                                pool = "google",
+                                status = recStatus,
+                                dnsAuthMs = dnsAuthMs,
+                                errorSnippet = if (streamErr != null) errMsg.ifEmpty { "stream aborted before completion" } else "",
                             ),
                         )
                     }
@@ -3546,6 +3665,7 @@ object CloudCodeHybridProxy {
         }
         var incomingAuth = ""
         var hasContentType = false
+        val forceIdentityEncoding = subPath.startsWith("/v1internal:streamGenerateContent")
         if (headers != null) {
             for ((k, v) in headers) {
                 val kl = k.lowercase(Locale.US)
@@ -3557,12 +3677,16 @@ object CloudCodeHybridProxy {
                     hasContentType = true
                 }
                 if ("host" == kl || "content-length" == kl || "connection" == kl ||
-                    "content-encoding" == kl || "transfer-encoding" == kl
+                    "content-encoding" == kl || "transfer-encoding" == kl ||
+                    (forceIdentityEncoding && "accept-encoding" == kl)
                 ) {
                     continue
                 }
                 conn.setRequestProperty(k, v)
             }
+        }
+        if (forceIdentityEncoding) {
+            conn.setRequestProperty("Accept-Encoding", "identity")
         }
         val effectiveAuth = resolveEffectiveAuthorizationHeader(incomingAuth, accessToken, strictOAuthPassthrough)
         if (effectiveAuth.isNotEmpty()) {

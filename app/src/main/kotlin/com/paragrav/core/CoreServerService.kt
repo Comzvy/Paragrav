@@ -10,6 +10,7 @@ import android.os.Looper
 import android.util.Log
 import com.paragrav.BuildConfig
 import com.paragrav.ai.AiModelManager
+import com.paragrav.ai.AiTelemetryStore
 import com.paragrav.ai.CloudCodeHybridProxy
 import com.paragrav.ai.GoByokSidecar
 import com.paragrav.ai.local.LocalLlmManager
@@ -453,6 +454,10 @@ class CoreServerService : Service() {
             gatewayServer?.stop()
             browserCdpRouter?.stop()
             if (!superseded) {
+                try {
+                    AiTelemetryStore.flush(this)
+                } catch (_: Throwable) {
+                }
                 try {
                     GoByokSidecar.stop()
                 } catch (_: Throwable) {

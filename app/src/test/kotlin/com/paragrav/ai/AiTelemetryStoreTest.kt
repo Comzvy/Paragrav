@@ -254,6 +254,235 @@ class AiTelemetryStoreTest {
         assertEquals("http://127.0.0.1:45999/telemetry?raw=1", GoByokSidecar.buildTelemetryUrl(info, raw = true))
         assertEquals("http://127.0.0.1:45999/telemetry?range=month", GoByokSidecar.buildTelemetryUrl(info, raw = false))
         assertEquals("http://127.0.0.1:45999/telemetry/reset", GoByokSidecar.buildTelemetryResetUrl(info))
+        assertEquals("http://127.0.0.1:45999/telemetry/reset", GoByokSidecar.buildTelemetryResetUrl(info))
         assertEquals("runtime/ai_telemetry_v1.json", GoByokSidecar.sidecarTelemetryFile(File(".")).path.removePrefix("./"))
+    }
+
+    @Test
+    fun redactsExtendedCredentialsInErrorSnippet() {
+        val rawErr = "auth failed Bearer ya29.a0AfH6SMB1234567890 x-goog-api-key: AIzaSyD1234567890abcdef123 api_key=mysecretvalue123?key=AIzaSyQueryKey1234567890 hf_abcd12345678 gsk_abcdefgh1234 r8_testtoken12345 sk-abcdefghij123456"
+        AiTelemetryStore.record(
+            null,
+            AiTelemetryStore.Record(
+                id = "redact_1",
+                modelId = "gemini-3.5-flash-lite",
+                provider = "google",
+                accountId = "google:a1",
+                pool = "google",
+                status = 401,
+                errorSnippet = rawErr,
+            ),
+        )
+        val snap = JSONObject(AiTelemetryStore.queryJson(null, """{"range":"hour","limit":10}"""))
+        val snippet = snap.getJSONArray("recent").getJSONObject(0).getString("errorSnippet")
+        assertTrue("expected ya29 redacted: $snippet", !snippet.contains("ya29.a0AfH6SMB1234567890"))
+        assertTrue("expected AIza redacted: $snippet", !snippet.contains("AIzaSyD1234567890abcdef123"))
+        assertTrue("expected x-goog-api-key value redacted: $snippet", !snippet.contains("mysecretvalue123"))
+        assertTrue("expected query key redacted: $snippet", !snippet.contains("AIzaSyQueryKey1234567890"))
+        assertTrue("expected hf_ redacted: $snippet", !snippet.contains("hf_abcd12345678"))
+        assertTrue("expected gsk_ redacted: $snippet", !snippet.contains("gsk_abcdefgh1234"))
+        assertTrue("expected r8_ redacted: $snippet", !snippet.contains("r8_testtoken12345"))
+        assertTrue("expected sk- redacted: $snippet", !snippet.contains("sk-abcdefghij123456"))
+    }
+
+    @Test
+    fun statusFilterAggregatesOnlyMatchingStatusInMixedBucketAndHeatmap() {
+        val nowMs = System.currentTimeMillis()
+        val hourKey = SimpleDateFormat("yyyy-MM-dd'T'HH", Locale.US)
+            .apply { timeZone = TimeZone.getTimeZone("UTC") }.format(Date(nowMs))
+        val hourTs = (nowMs / 3_600_000L) * 3_600_000L
+        val dayKey = utcDay(nowMs)
+        val dayTs = utcDayStart(nowMs)
+        val mixedStatus = JSONObject()
+            .put(
+                "ok",
+                JSONObject()
+                    .put("in", 100L).put("out", 50L).put("ca", 0L).put("tot", 150L).put("cin", 100L)
+                    .put("req", 1L).put("lat", 1000L).put("ttft", 50L).put("tc", 1L)
+                    .put("tps", 100.0).put("tpsc", 1L).put("tpso", 50L).put("tpsd", 1000L),
+            )
+            .put(
+                "error",
+                JSONObject()
+                    .put("in", 10L).put("out", 0L).put("ca", 0L).put("tot", 10L).put("cin", 10L)
+                    .put("req", 1L).put("lat", 200L).put("ttft", 50L).put("tc", 1L)
+                    .put("tps", 100.0).put("tpsc", 1L).put("tpso", 50L).put("tpsd", 1000L),
+            )
+        val bucketSuffix = JSONObject()
+            .put("m", "gemini-3.5-flash-lite").put("ml", "gemini-3.5-flash-lite")
+            .put("pr", "google").put("a", "google:a1").put("al", "Google").put("p", "google")
+            .put("in", 110L).put("out", 50L).put("ca", 0L).put("tot", 160L)
+            .put("req", 2L).put("ok", 1L).put("err", 1L).put("rl", 0L)
+            .put("lat", 1200L).put("ttft", 100L).put("tc", 2L)
+            .put("tps", 200.0).put("tpsc", 2L).put("tpso", 100L).put("tpsd", 2000L)
+            .put("ls", 500).put("lm", nowMs - 20_000L)
+            .put("s", mixedStatus)
+
+        val hourlyRaw = JSONObject().put(
+            "hourkey",
+            JSONObject(bucketSuffix.toString()).put("b", hourKey).put("t", hourTs),
+        )
+        val dailyRaw = JSONObject().put(
+            "daykey",
+            JSONObject(bucketSuffix.toString()).put("b", dayKey).put("t", dayTs),
+        )
+        val sidecar = AiTelemetryStore.SidecarTelemetryPayload(
+            rawJson = JSONObject().put("hourly", hourlyRaw).put("daily", dailyRaw).put("recent", JSONArray()),
+        )
+
+        val errDay = JSONObject(AiTelemetryStore.queryJson(null, """{"range":"day","status":"error"}""", sidecar))
+        val errSum = errDay.getJSONObject("summary")
+        assertEquals(1L, errSum.getLong("requestCount"))
+        assertEquals(1L, errSum.getLong("errorCount"))
+        assertEquals(10L, errSum.getLong("totalTokens"))
+
+        val heatErrToday = errDay.getJSONArray("heatmap").getJSONObject(29)
+        assertEquals(1L, heatErrToday.getLong("requestCount"))
+        assertEquals(10L, heatErrToday.getLong("totalTokens"))
+
+        val okMonth = JSONObject(AiTelemetryStore.queryJson(null, """{"range":"month","status":"ok"}""", sidecar))
+        val okSum = okMonth.getJSONObject("summary")
+        assertEquals(1L, okSum.getLong("requestCount"))
+        assertEquals(0L, okSum.getLong("errorCount"))
+        assertEquals(150L, okSum.getLong("totalTokens"))
+        assertEquals(1L, okMonth.getJSONArray("heatmap").getJSONObject(29).getLong("requestCount"))
+    }
+
+    private fun utcDay(ts: Long): String =
+        SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }.format(Date(ts))
+
+    private fun utcDayStart(ts: Long): Long = (ts / 86_400_000L) * 86_400_000L
+
+    @Test
+    fun recentFilteredByRangeAndLimit() {
+        val nowMs = System.currentTimeMillis()
+        AiTelemetryStore.record(null, AiTelemetryStore.Record(id = "old_1", tsMs = nowMs - 5L * 3_600_000L, modelId = "m1"))
+        AiTelemetryStore.record(null, AiTelemetryStore.Record(id = "recent_1", tsMs = nowMs - 10_000L, modelId = "m1"))
+        AiTelemetryStore.record(null, AiTelemetryStore.Record(id = "recent_2", tsMs = nowMs - 5_000L, modelId = "m1"))
+
+        val hourSnap = JSONObject(AiTelemetryStore.queryJson(null, """{"range":"hour"}"""))
+        val hourRecs = hourSnap.getJSONArray("recent")
+        assertEquals(2, hourRecs.length())
+        assertEquals("recent_2", hourRecs.getJSONObject(0).getString("id"))
+
+        val limited = JSONObject(AiTelemetryStore.queryJson(null, """{"range":"day","limit":1}"""))
+        assertEquals(1, limited.getJSONArray("recent").length())
+    }
+
+    @Test
+    fun reasoningTokensAndCacheHitRateAndAccountSeriesTps() {
+        val out1 = ByteArrayOutputStream()
+        val cap1 = AiTelemetryStore.CaptureOutputStream(out1, isStream = false, startMsOverride = System.currentTimeMillis() - 1_000L)
+        val geminiBody = """{"response":{"modelVersion":"gemini-3.5-pro","usageMetadata":{"promptTokenCount":1000,"candidatesTokenCount":100,"thoughtsTokenCount":200,"cachedContentTokenCount":400,"totalTokenCount":1300}}}"""
+            .toByteArray(StandardCharsets.UTF_8)
+        cap1.observeRaw(geminiBody, 0, geminiBody.size)
+        cap1.finish(
+            null,
+            AiTelemetryStore.Record(
+                modelId = "gemini-3.5-pro",
+                provider = "google",
+                accountId = "google:acct_cache",
+                pool = "google",
+                status = 200,
+            ),
+        )
+
+        val out2 = ByteArrayOutputStream()
+        val cap2 = AiTelemetryStore.CaptureOutputStream(out2, isStream = false, startMsOverride = System.currentTimeMillis() - 1_000L)
+        val anthBody = """{"model":"claude-sonnet-4","usage":{"input_tokens":600,"output_tokens":100,"cache_read_input_tokens":400}}"""
+            .toByteArray(StandardCharsets.UTF_8)
+        cap2.observeRaw(anthBody, 0, anthBody.size)
+        cap2.finish(
+            null,
+            AiTelemetryStore.Record(
+                modelId = "claude-sonnet-4",
+                provider = "commandcode",
+                accountId = "byok:acct_anth",
+                pool = "byok",
+                status = 200,
+            ),
+        )
+
+        val snap = JSONObject(AiTelemetryStore.queryJson(null, """{"range":"day"}"""))
+        assertEquals(40.0, snap.getJSONObject("summary").getDouble("cacheHitRate"), 0.1)
+
+        val models = snap.getJSONArray("models")
+        var sawGemini = false
+        for (i in 0 until models.length()) {
+            val m = models.getJSONObject(i)
+            if (m.getString("modelId") == "gemini-3.5-pro") {
+                sawGemini = true
+                assertEquals(40.0, m.getDouble("cacheHitRate"), 0.1)
+            }
+        }
+        assertTrue("expected gemini model in breakdown", sawGemini)
+
+        val accts = snap.getJSONArray("accounts")
+        assertTrue("expected accounts breakdown", accts.length() >= 2)
+        for (i in 0 until accts.length()) {
+            val a = accts.getJSONObject(i)
+            assertTrue("accounts entry must include seriesTps", a.has("seriesTps"))
+            assertTrue("seriesTps must be non-empty", a.getJSONArray("seriesTps").length() > 0)
+        }
+    }
+
+    @Test
+    fun liveTpsStaysZeroIdleAndSumsLocalWithSidecarWhenBothStreaming() {
+        AiTelemetryStore.record(
+            null,
+            AiTelemetryStore.Record(
+                id = "idle_1",
+                modelId = "gemini-3.5-flash-lite",
+                provider = "google",
+                accountId = "google:a1",
+                pool = "google",
+                status = 200,
+                outputTokens = 100L,
+                totalLatencyMs = 1000L,
+                tokPerSec = 100.0,
+            ),
+        )
+        val idleSnap = JSONObject(AiTelemetryStore.queryJson(null, """{"range":"day"}"""))
+        assertEquals(0.0, idleSnap.getJSONObject("live").getDouble("liveTokPerSec"), 0.01)
+
+        val endLocal = AiTelemetryStore.beginStream()
+        AiTelemetryStore.updateLiveTps(45.0)
+        val sidecarPayload = AiTelemetryStore.SidecarTelemetryPayload(
+            rawJson = JSONObject().put("hourly", JSONObject()).put("daily", JSONObject()).put("recent", JSONArray()),
+            activeStreams = 1,
+            liveTokPerSec = 30.0,
+        )
+        val bothSnap = JSONObject(AiTelemetryStore.queryJson(null, """{"range":"day"}""", sidecarPayload))
+        assertEquals(2, bothSnap.getJSONObject("live").getInt("activeStreams"))
+        assertEquals(75.0, bothSnap.getJSONObject("live").getDouble("liveTokPerSec"), 0.1)
+        endLocal()
+    }
+
+    @Test
+    fun emptyLatencySamplesDoNotFabricateP95() {
+        val nowMs = System.currentTimeMillis()
+        val hourFmt = SimpleDateFormat("yyyy-MM-dd'T'HH", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }
+        val olderTs = nowMs - 5L * 3_600_000L
+        val hourBucket = JSONObject()
+            .put(
+                "old",
+                JSONObject()
+                    .put("b", hourFmt.format(Date(olderTs))).put("t", (olderTs / 3_600_000L) * 3_600_000L)
+                    .put("m", "m-old").put("ml", "m-old").put("pr", "google").put("a", "google:a1").put("al", "Google").put("p", "google")
+                    .put("in", 0L).put("out", 0L).put("ca", 0L).put("tot", 0L)
+                    .put("req", 1L).put("ok", 1L).put("err", 0L).put("rl", 0L)
+                    .put("lat", 4000L).put("ttft", 0L).put("tc", 0L)
+                    .put("tps", 0.0).put("tpsc", 0L).put("tpso", 0L).put("tpsd", 0L)
+                    .put("ls", 200).put("lm", olderTs),
+            )
+        val sidecar = AiTelemetryStore.SidecarTelemetryPayload(
+            rawJson = JSONObject().put("hourly", hourBucket).put("daily", JSONObject()).put("recent", JSONArray()),
+        )
+        val snap = JSONObject(AiTelemetryStore.queryJson(null, """{"range":"day"}""", sidecar))
+        val sum = snap.getJSONObject("summary")
+        assertEquals(4000L, sum.getLong("avgLatencyMs"))
+        assertEquals(4000L, sum.getLong("p50Ms"))
+        assertEquals(0L, sum.getLong("p95Ms"))
+        assertEquals(0, sum.getInt("latencySampleCount"))
     }
 }

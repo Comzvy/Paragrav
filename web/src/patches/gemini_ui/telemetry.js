@@ -45,7 +45,11 @@ var agyTelState = {
   compareMode: 'models', // 'models' | 'accounts'
   expandedReqId: '',
   selectedBarIdx: -1,
+  selectedHmDate: '',
   confirmReset: false,
+  fetchError: false,
+  prevFocusEl: null,
+  headerMissCount: 0,
   lastSnap: null,
   lastStatus: 'ok',
   pollTimer: 0,
@@ -112,27 +116,35 @@ function emptyAgyTelSnapshot(rng) {
   };
 }
 
-function fetchAgyTelSnapshot(overrideQuery) {
+function fetchAgyTelSnapshot(overrideQuery, opts) {
   var q = {
     range: (overrideQuery && overrideQuery.range) || agyTelState.range,
     model: (overrideQuery && overrideQuery.model !== undefined) ? overrideQuery.model : agyTelState.model,
     account: (overrideQuery && overrideQuery.account !== undefined) ? overrideQuery.account : agyTelState.account,
     status: (overrideQuery && overrideQuery.status !== undefined) ? overrideQuery.status : agyTelState.status
   };
+  if (overrideQuery && overrideQuery.limit !== undefined) {
+    q.limit = overrideQuery.limit;
+  }
+  var silentGlobal = Boolean(opts && opts.silentGlobal);
   try {
     if (typeof window !== 'undefined' && window.Android && typeof window.Android.getAiTelemetry === 'function') {
       var raw = window.Android.getAiTelemetry(getAgyTelBridgeToken(), JSON.stringify(q));
       if (raw && typeof raw === 'string') {
         var parsed = JSON.parse(raw);
         if (parsed && parsed.ok) {
-          agyTelState.lastSnap = parsed;
+          agyTelState.fetchError = false;
           agyTelState.lastStatus = (parsed.live && parsed.live.status) || 'ok';
+          if (!silentGlobal) {
+            agyTelState.lastSnap = parsed;
+          }
           updateAgyTelHeaderDots(typeof document !== 'undefined' ? document : null);
           return parsed;
         }
       }
     }
   } catch (_) {}
+  agyTelState.fetchError = true;
   var fallback = agyTelState.lastSnap || emptyAgyTelSnapshot(q.range);
   return fallback;
 }
@@ -144,9 +156,11 @@ function resetAgyTelHistory() {
       if (ok) {
         agyTelState.lastSnap = emptyAgyTelSnapshot(agyTelState.range);
         agyTelState.lastStatus = 'ok';
-        agyTelState.expandedReqId = '';
-        agyTelState.selectedBarIdx = -1;
-        updateAgyTelHeaderDots(typeof document !== 'undefined' ? document : null);
+      agyTelState.expandedReqId = '';
+      agyTelState.selectedBarIdx = -1;
+      agyTelState.selectedHmDate = '';
+      agyTelState.fetchError = false;
+      updateAgyTelHeaderDots(typeof document !== 'undefined' ? document : null);
         return true;
       }
     }
@@ -732,8 +746,19 @@ function getAgyTelCss() {
     '.agy-tel-hm-cell {',
     '  aspect-ratio: 1 / 1;',
     '  border-radius: 4px;',
+    '  border: 1px solid transparent;',
+    '  padding: 0;',
+    '  appearance: none;',
+    '  cursor: pointer;',
     '  background: color-mix(in srgb, var(--muted-foreground, #6b7280) 13%, transparent);',
     '}',
+    '.agy-tel-hm-cell.is-selected {',
+    '  border-color: var(--primary, #3185FF);',
+    '  box-shadow: 0 0 0 1px var(--primary, #3185FF);',
+    '}',
+    '.dark .agy-tel-live-pill, .theme-dark .agy-tel-live-pill { color: #86EFAC; }',
+    '.dark .agy-tel-err-box, .theme-dark .agy-tel-err-box { color: #FCA5A5; }',
+    '.dark .agy-tel-pill-btn.is-danger, .theme-dark .agy-tel-pill-btn.is-danger { color: #FCA5A5; }',
     '.agy-tel-hm-cell.lvl-1 { background: color-mix(in srgb, #3185FF 25%, transparent); }',
     '.agy-tel-hm-cell.lvl-2 { background: color-mix(in srgb, #3185FF 50%, transparent); }',
     '.agy-tel-hm-cell.lvl-3 { background: color-mix(in srgb, #3185FF 76%, transparent); }',
@@ -835,14 +860,30 @@ function createAgyTelHeaderButton(doc, onClick) {
   return btn;
 }
 
+function stopAgyTelHeaderPoll() {
+  if (agyTelState.headerPollTimer) {
+    clearInterval(agyTelState.headerPollTimer);
+    agyTelState.headerPollTimer = 0;
+  }
+  agyTelState.headerMissCount = 0;
+}
+
 function startAgyTelHeaderPoll(doc) {
   if (agyTelState.headerPollTimer) return;
+  agyTelState.headerMissCount = 0;
   agyTelState.headerPollTimer = setInterval(function () {
     try {
       if (!doc || doc.visibilityState === 'hidden') return;
       if (agyTelState.sheetOpen || agyTelState.modalOpen || agyTelState.pickerOpen) return;
-      if (!doc.querySelector('.agy-tel-hdr-dot')) return;
-      fetchAgyTelSnapshot();
+      if (!doc.querySelector('.agy-tel-hdr-dot')) {
+        agyTelState.headerMissCount += 1;
+        if (agyTelState.headerMissCount >= 3) {
+          stopAgyTelHeaderPoll();
+        }
+        return;
+      }
+      agyTelState.headerMissCount = 0;
+      fetchAgyTelSnapshot({ range: 'day', model: 'all', account: 'all', status: 'all' }, { silentGlobal: true });
     } catch (_) {}
   }, AGY_TEL_HEADER_POLL_MS);
 }
@@ -907,14 +948,38 @@ function buildTelSnapSig(snap, extra) {
     sum.tokPerSec || 0,
     sum.avgLatencyMs || 0,
     sum.ttftMs || 0,
+    sum.p50Ms || 0,
+    sum.p95Ms || 0,
+    sum.cacheHitRate || 0,
+    sum.successRate || 0,
     sum.errorCount || 0,
     sum.rateLimitCount || 0,
     sum.serviceStatus || '',
+    (snap.models || []).length,
+    (snap.accounts || []).length,
     rec.length,
     firstId,
     (flt.models || []).length,
-    (flt.accounts || []).length
+    (flt.accounts || []).length,
+    agyTelState.fetchError ? 'E' : 'N',
+    agyTelState.selectedHmDate || ''
   ].join('|');
+}
+
+function fmtTelSlotLabel(pt, range) {
+  if (pt && Number(pt.tsMs || 0) > 0) {
+    var d = new Date(Number(pt.tsMs));
+    if (!isNaN(d.getTime())) {
+      var mm = String(d.getMinutes()).padStart(2, '0');
+      var hh = String(d.getHours()).padStart(2, '0');
+      var mo = String(d.getMonth() + 1).padStart(2, '0');
+      var dd = String(d.getDate()).padStart(2, '0');
+      if (range === 'hour') return hh + ':' + mm;
+      if (range === 'month') return mo + '/' + dd;
+      return hh + ':00';
+    }
+  }
+  return (pt && pt.label) ? String(pt.label) : '';
 }
 
 function makeStackedBar(doc, inTok, outTok, caTok) {
@@ -963,7 +1028,7 @@ function makeSparklineSvg(doc, series, height) {
   return wrap.firstChild;
 }
 
-function makeAreaChartCard(doc, title, series) {
+function makeAreaChartCard(doc, title, series, range) {
   var card = doc.createElement('div');
   card.className = 'agy-tel-card';
   var hdr = doc.createElement('div');
@@ -1004,7 +1069,7 @@ function makeAreaChartCard(doc, title, series) {
     picks.forEach(function (idx) {
       var px = (idx / (series.length - 1)) * w;
       var anchor = idx === 0 ? 'start' : (idx === series.length - 1 ? 'end' : 'middle');
-      tickHtml += '<text x="' + px.toFixed(1) + '" y="' + (h - 3) + '" text-anchor="' + anchor + '" fill="currentColor" opacity="0.55" font-size="9">' + escapeTelHtml(series[idx].label || '') + '</text>';
+      tickHtml += '<text x="' + px.toFixed(1) + '" y="' + (h - 3) + '" text-anchor="' + anchor + '" fill="currentColor" opacity="0.55" font-size="9">' + escapeTelHtml(fmtTelSlotLabel(series[idx], range || agyTelState.range)) + '</text>';
     });
   }
   var svgWrap = doc.createElement('div');
@@ -1040,7 +1105,7 @@ function makeStackedBarChartCard(doc, title, series, rerenderFn) {
     var sb = series[selIdx];
     var tip = doc.createElement('span');
     tip.className = 'agy-tel-tooltip';
-    tip.textContent = sb.label + ' · ' + fmtTelNum(Number(sb.inputTokens || 0) + Number(sb.outputTokens || 0) + Number(sb.cachedTokens || 0)) + ' tok';
+    tip.textContent = fmtTelSlotLabel(sb, agyTelState.range) + ' · ' + fmtTelNum(Number(sb.inputTokens || 0) + Number(sb.outputTokens || 0) + Number(sb.cachedTokens || 0)) + ' tok';
     hdr.appendChild(tip);
   }
   card.appendChild(hdr);
@@ -1053,8 +1118,8 @@ function makeStackedBarChartCard(doc, title, series, rerenderFn) {
     '<span class="agy-tel-leg-item"><span class="agy-tel-leg-dot" style="background:#7C3AED"></span>Cache</span>';
   card.appendChild(leg);
 
-  var bars = (series || []).slice(-16);
-  var offset = (series || []).length - bars.length;
+  var bars = series ? series.slice() : [];
+  var offset = 0;
   var maxSum = 1;
   bars.forEach(function (b) {
     var s = Number(b.inputTokens || 0) + Number(b.outputTokens || 0) + Number(b.cachedTokens || 0);
@@ -1062,7 +1127,8 @@ function makeStackedBarChartCard(doc, title, series, rerenderFn) {
   });
 
   var chart = doc.createElement('div');
-  chart.style.cssText = 'display:flex;align-items:flex-end;gap:4px;height:112px;padding-top:6px;';
+  chart.style.cssText = 'display:flex;align-items:flex-end;gap:2px;height:112px;padding-top:6px;';
+  var labelStep = Math.max(1, Math.ceil(bars.length / 6));
   bars.forEach(function (b, idx) {
     var realIdx = offset + idx;
     var inT = Number(b.inputTokens || 0);
@@ -1074,7 +1140,7 @@ function makeStackedBarChartCard(doc, title, series, rerenderFn) {
     col.style.cssText = 'appearance:none;border:0;background:transparent;padding:0;flex:1 1 0;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;height:100%;cursor:pointer;min-width:0;';
     var pct = Math.max(tot > 0 ? 6 : 2, (tot / maxSum) * 86);
     var barBox = doc.createElement('div');
-    barBox.style.cssText = 'width:100%;max-width:16px;border-radius:4px 4px 2px 2px;overflow:hidden;display:flex;flex-direction:column-reverse;height:' + pct.toFixed(1) + '%;opacity:' + (selIdx === realIdx || selIdx < 0 ? '1' : '0.45') + ';';
+    barBox.style.cssText = 'width:100%;max-width:14px;border-radius:4px 4px 2px 2px;overflow:hidden;display:flex;flex-direction:column-reverse;height:' + pct.toFixed(1) + '%;opacity:' + (selIdx === realIdx || selIdx < 0 ? '1' : '0.45') + ';';
     if (tot <= 0) {
       barBox.style.background = 'color-mix(in srgb, var(--muted-foreground, #6b7280) 18%, transparent)';
     } else {
@@ -1095,8 +1161,8 @@ function makeStackedBarChartCard(doc, title, series, rerenderFn) {
       }
     }
     var lbl = doc.createElement('span');
-    lbl.style.cssText = 'font-size:9px;color:var(--muted-foreground,#6b7280);margin-top:3px;height:11px;white-space:nowrap;';
-    lbl.textContent = (idx % 4 === 0 || idx === bars.length - 1) ? (b.label || '') : '';
+    lbl.style.cssText = 'font-size:9px;color:var(--muted-foreground,#6b7280);margin-top:3px;height:11px;white-space:nowrap;overflow:hidden;';
+    lbl.textContent = (idx % labelStep === 0 || idx === bars.length - 1) ? fmtTelSlotLabel(b, agyTelState.range) : '';
     col.appendChild(barBox);
     col.appendChild(lbl);
     col.addEventListener('click', function () {
@@ -1109,7 +1175,7 @@ function makeStackedBarChartCard(doc, title, series, rerenderFn) {
   return card;
 }
 
-function makeMultiLineChartCard(doc, title, models, series) {
+function makeMultiLineChartCard(doc, title, models, series, entityKind) {
   var card = doc.createElement('div');
   card.className = 'agy-tel-card';
   var t = doc.createElement('span');
@@ -1118,10 +1184,11 @@ function makeMultiLineChartCard(doc, title, models, series) {
   card.appendChild(t);
 
   var topModels = (models || []).slice(0, 4);
+  var kindLabel = entityKind === 'accounts' ? 'account' : 'model';
   if (!topModels.length) {
     var empty = doc.createElement('div');
     empty.className = 'agy-tel-kpi-sub';
-    empty.textContent = 'No model throughput data in this range yet.';
+    empty.textContent = 'No ' + kindLabel + ' throughput data in this range yet.';
     card.appendChild(empty);
     return card;
   }
@@ -1131,7 +1198,10 @@ function makeMultiLineChartCard(doc, title, models, series) {
     var col = AGY_TEL_COLORS.lines[idx % AGY_TEL_COLORS.lines.length];
     var sp = doc.createElement('span');
     sp.className = 'agy-tel-leg-item';
-    sp.innerHTML = '<span class="agy-tel-leg-dot" style="background:' + col + '"></span>' + escapeTelHtml(m.modelLabel || m.modelId) + ' (' + Number(m.tokPerSec || 0).toFixed(0) + ')';
+    var disp = entityKind === 'accounts'
+      ? (m.accountLabel || m.accountId || 'Unknown')
+      : (m.modelLabel || m.modelId || 'Unknown');
+    sp.innerHTML = '<span class="agy-tel-leg-dot" style="background:' + col + '"></span>' + escapeTelHtml(disp) + ' (' + Number(m.tokPerSec || 0).toFixed(0) + ')';
     leg.appendChild(sp);
   });
   card.appendChild(leg);
@@ -1162,7 +1232,7 @@ function makeMultiLineChartCard(doc, title, models, series) {
     [0, Math.floor((series.length - 1) / 2), series.length - 1].forEach(function (idx) {
       var px = (idx / (series.length - 1)) * w;
       var anchor = idx === 0 ? 'start' : (idx === series.length - 1 ? 'end' : 'middle');
-      ticks += '<text x="' + px.toFixed(1) + '" y="' + (h - 2) + '" text-anchor="' + anchor + '" fill="currentColor" opacity="0.55" font-size="9">' + escapeTelHtml(series[idx].label || '') + '</text>';
+      ticks += '<text x="' + px.toFixed(1) + '" y="' + (h - 2) + '" text-anchor="' + anchor + '" fill="currentColor" opacity="0.55" font-size="9">' + escapeTelHtml(fmtTelSlotLabel(series[idx], agyTelState.range)) + '</text>';
     });
   }
   var wrap = doc.createElement('div');
@@ -1462,8 +1532,23 @@ function makeStatusBanner(doc, summary, live) {
   } else {
     txt.textContent = 'All services operational · ' + Number(summary.successRate || 100).toFixed(1) + '% OK';
   }
+  if (agyTelState.fetchError) {
+    txt.textContent += ' · Sync delayed';
+  }
   banner.appendChild(txt);
   return banner;
+}
+
+function utf8ToBase64(str) {
+  if (typeof TextEncoder !== 'undefined' && typeof btoa === 'function') {
+    var bytes = new TextEncoder().encode(String(str));
+    var bin = '';
+    for (var i = 0; i < bytes.length; i++) {
+      bin += String.fromCharCode(bytes[i]);
+    }
+    return btoa(bin);
+  }
+  return btoa(String(str));
 }
 
 function exportAgyTel(format) {
@@ -1472,6 +1557,16 @@ function exportAgyTel(format) {
   var mime = 'application/json';
   var ext = 'json';
   if (format === 'csv') {
+    var csvSnap = fetchAgyTelSnapshot({
+      range: agyTelState.range,
+      model: agyTelState.model,
+      account: agyTelState.account,
+      status: agyTelState.status,
+      limit: 1000
+    }, { silentGlobal: true });
+    if (csvSnap && (csvSnap.ok || (csvSnap.recent && csvSnap.recent.length))) {
+      snap = csvSnap;
+    }
     mime = 'text/csv';
     ext = 'csv';
     var lines = ['timestamp,model,account,pool,status,tok_per_sec,input_tokens,output_tokens,cached_tokens,total_tokens,ttft_ms,total_latency_ms,retries'];
@@ -1499,7 +1594,7 @@ function exportAgyTel(format) {
   var fileName = 'paragrav-telemetry-' + agyTelState.range + '-' + Date.now() + '.' + ext;
   try {
     if (typeof window !== 'undefined' && window.Android && typeof window.Android.saveBlob === 'function') {
-      var b64 = btoa(unescape(encodeURIComponent(content)));
+      var b64 = utf8ToBase64(content);
       window.Android.saveBlob(getAgyTelBridgeToken(), 'data:' + mime + ';base64,' + b64, fileName, mime);
       return;
     }
@@ -1520,6 +1615,9 @@ function exportAgyTel(format) {
 
 function csvCell(v) {
   var s = String(v === undefined || v === null ? '' : v);
+  if (/^[=+\-@\t\r]/.test(s)) {
+    s = "'" + s;
+  }
   if (s.indexOf(',') >= 0 || s.indexOf('"') >= 0 || s.indexOf('\n') >= 0) {
     return '"' + s.replace(/"/g, '""') + '"';
   }
@@ -1762,10 +1860,11 @@ function updateAgyTelLivePulse(doc, isPoll, resetScroll) {
     (snap.recent || []).slice(0, 6).forEach(function (r) {
       var row = doc.createElement('div');
       row.className = 'agy-tel-row';
-      var bCls = 'agy-tel-badge' + (r.statusCategory === 'rate_limit' ? ' is-rl' : (r.statusCategory === 'error' ? ' is-err' : ''));
+      var bCls = 'agy-tel-badge' + (r.statusCategory === 'rate_limit' ? ' is-rl' : (r.statusCategory === 'degraded' ? ' is-rl' : (r.statusCategory === 'error' ? ' is-err' : '')));
+      var badgeText = (r.status || 200) + (r.statusCategory === 'degraded' ? ' slow' : '');
       row.innerHTML =
         '<div class="agy-tel-row-l"><div class="agy-tel-row-name">' + escapeTelHtml(r.modelLabel || r.modelId) +
-        ' <span class="' + bCls + '">' + (r.status || 200) + '</span></div>' +
+        ' <span class="' + bCls + '">' + badgeText + '</span></div>' +
         '<span class="agy-tel-kpi-sub">' + escapeTelHtml(r.accountLabel || r.pool) + ' · ' + fmtTelRelTime(r.tsMs) + '</span></div>' +
         '<div class="agy-tel-row-r"><strong>' + Number(r.tokPerSec || 0).toFixed(0) + ' tok/s · ' + fmtTelLat(r.totalLatencyMs) + '</strong>' +
         fmtTelNum(r.inputTokens) + ' in · ' + fmtTelNum(r.outputTokens) + ' out</div>';
@@ -1790,17 +1889,35 @@ function closeAgyTelSheet() {
   }
 }
 
+function handleAgyTelGlobalEscape(ev) {
+  if (ev && ev.key === 'Escape') {
+    if (agyTelState.pickerOpen) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      closeAgyTelPicker();
+    } else if (agyTelState.modalOpen) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      closeAgyTelObservatory();
+    }
+  }
+}
+
 function openAgyTelObservatory(doc, initialTab) {
   ensureAgyTelStyles(doc);
   closeAgyTelPicker();
   if (initialTab) agyTelState.obsTab = initialTab;
   var existing = doc.getElementById(AGY_TEL_MODAL_ID);
   if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
+  if (doc && doc.activeElement && typeof doc.activeElement.focus === 'function') {
+    agyTelState.prevFocusEl = doc.activeElement;
+  }
 
   var backdrop = doc.createElement('div');
   backdrop.id = AGY_TEL_MODAL_ID;
   backdrop.className = 'agy-tel-modal-backdrop';
   backdrop.setAttribute('role', 'dialog');
+  backdrop.setAttribute('aria-modal', 'true');
   backdrop.setAttribute('aria-label', 'AI Observatory');
   stopTelBubbleOutside(backdrop);
 
@@ -1811,6 +1928,9 @@ function openAgyTelObservatory(doc, initialTab) {
   agyTelState.sheetDoc = doc;
   doc.body.appendChild(backdrop);
 
+  if (doc && typeof doc.addEventListener === 'function') {
+    doc.addEventListener('keydown', handleAgyTelGlobalEscape, true);
+  }
   renderAgyTelObservatory(doc, false, true);
   ensureAgyTelPolling();
 }
@@ -1820,10 +1940,19 @@ function closeAgyTelObservatory() {
   agyTelState.modalOpen = false;
   agyTelState.modalRefs = null;
   agyTelState.lastModalSig = '';
+  var doc = agyTelState.sheetDoc || (typeof document !== 'undefined' ? document : null);
+  if (doc && typeof doc.removeEventListener === 'function') {
+    doc.removeEventListener('keydown', handleAgyTelGlobalEscape, true);
+  }
   if (agyTelState.modalEl && agyTelState.modalEl.parentNode) {
     agyTelState.modalEl.parentNode.removeChild(agyTelState.modalEl);
   }
   agyTelState.modalEl = null;
+  var prevFocus = agyTelState.prevFocusEl;
+  agyTelState.prevFocusEl = null;
+  if (prevFocus && typeof prevFocus.focus === 'function') {
+    try { prevFocus.focus(); } catch (_) {}
+  }
   if (!agyTelState.sheetOpen && agyTelState.pollTimer) {
     clearInterval(agyTelState.pollTimer);
     agyTelState.pollTimer = 0;
@@ -1986,15 +2115,16 @@ function renderAgyTelObservatory(doc, isPoll, resetScroll) {
     [
       { lbl: 'TTFT', val: sum.ttftMs, color: '#0D9488' },
       { lbl: 'P50', val: sum.p50Ms, color: '#3185FF' },
-      { lbl: 'P95', val: sum.p95Ms, color: '#F59E0B' }
+      { lbl: 'P95', val: sum.p95Ms, color: '#F59E0B', missing: sum.requestCount > 0 && !Number(sum.p95Ms || 0) }
     ].forEach(function (item) {
       var pr = doc.createElement('div');
       pr.className = 'agy-tel-pct-row';
-      var pct = Math.min(100, Math.max(item.val > 0 ? 6 : 0, (Number(item.val || 0) / maxL) * 100));
+      var pct = item.missing ? 0 : Math.min(100, Math.max(item.val > 0 ? 6 : 0, (Number(item.val || 0) / maxL) * 100));
+      var valTxt = item.missing ? '—' : fmtTelLat(item.val);
       pr.innerHTML =
         '<span class="agy-tel-kpi-sub">' + item.lbl + '</span>' +
         '<div class="agy-tel-pct-track"><div class="agy-tel-pct-fill" style="width:' + pct.toFixed(1) + '%;background:' + item.color + '"></div></div>' +
-        '<span style="text-align:right;font-weight:600">' + fmtTelLat(item.val) + '</span>';
+        '<span style="text-align:right;font-weight:600">' + valTxt + '</span>';
       latCard.appendChild(pr);
     });
     frag.appendChild(latCard);
@@ -2027,16 +2157,17 @@ function renderAgyTelObservatory(doc, isPoll, resetScroll) {
       reqs.forEach(function (r) {
         var expanded = agyTelState.expandedReqId === r.id;
         var card = doc.createElement('div');
-        var stCls = r.statusCategory === 'rate_limit' ? ' is-rl' : (r.statusCategory === 'error' ? ' is-err' : '');
+        var stCls = (r.statusCategory === 'rate_limit' || r.statusCategory === 'degraded') ? ' is-rl' : (r.statusCategory === 'error' ? ' is-err' : '');
         card.className = 'agy-tel-req-card' + stCls + (expanded ? ' is-expanded' : '');
 
-        var bCls = 'agy-tel-badge' + (r.statusCategory === 'rate_limit' ? ' is-rl' : (r.statusCategory === 'error' ? ' is-err' : ''));
+        var bCls = 'agy-tel-badge' + ((r.statusCategory === 'rate_limit' || r.statusCategory === 'degraded') ? ' is-rl' : (r.statusCategory === 'error' ? ' is-err' : ''));
+        var badgeTxt = (r.status || 200) + (r.statusCategory === 'degraded' ? ' slow' : '');
         var top = doc.createElement('div');
         top.className = 'agy-tel-card-hdr';
         top.innerHTML =
           '<div class="agy-tel-row-name">' + escapeTelHtml(r.modelLabel || r.modelId) +
           ' <span class="agy-tel-badge is-pool">' + escapeTelHtml(r.accountLabel || r.pool) + '</span>' +
-          ' <span class="' + bCls + '">' + (r.status || 200) + '</span></div>' +
+          ' <span class="' + bCls + '">' + badgeTxt + '</span></div>' +
           '<span class="agy-tel-kpi-sub">' + fmtTelRelTime(r.tsMs) + '</span>';
         card.appendChild(top);
 
@@ -2071,7 +2202,7 @@ function renderAgyTelObservatory(doc, isPoll, resetScroll) {
           var wfLeg = doc.createElement('div');
           wfLeg.className = 'agy-tel-legend';
           wfLeg.innerHTML =
-            '<span class="agy-tel-leg-item"><span class="agy-tel-leg-dot" style="background:#94A3B8"></span>DNS/Auth ' + fmtTelLat(dns) + '</span>' +
+            '<span class="agy-tel-leg-item"><span class="agy-tel-leg-dot" style="background:#94A3B8"></span>Connect/Headers ' + fmtTelLat(dns) + '</span>' +
             '<span class="agy-tel-leg-item"><span class="agy-tel-leg-dot" style="background:#3185FF"></span>TTFT ' + fmtTelLat(waitT) + '</span>' +
             '<span class="agy-tel-leg-item"><span class="agy-tel-leg-dot" style="background:#0D9488"></span>Stream ' + fmtTelLat(strm) + '</span>';
           card.appendChild(wfLeg);
@@ -2108,18 +2239,46 @@ function renderAgyTelObservatory(doc, isPoll, resetScroll) {
       modeRow.appendChild(b);
     });
     frag.appendChild(modeRow);
-    frag.appendChild(makeMultiLineChartCard(doc, 'Speed Comparison (tok/s)', snap.models, snap.series));
+    var compareList = agyTelState.compareMode === 'accounts' ? (snap.accounts || []) : (snap.models || []);
+    var compareTitle = agyTelState.compareMode === 'accounts' ? 'Account Speed Comparison (tok/s)' : 'Model Speed Comparison (tok/s)';
+    frag.appendChild(makeMultiLineChartCard(doc, compareTitle, compareList, snap.series, agyTelState.compareMode));
 
     var hmCard = doc.createElement('div');
     hmCard.className = 'agy-tel-card';
-    hmCard.innerHTML = '<div class="agy-tel-card-hdr"><span class="agy-tel-card-title">Activity Heatmap (30 Days)</span><span class="agy-tel-kpi-sub">Less → More</span></div>';
+    var hmHdr = doc.createElement('div');
+    hmHdr.className = 'agy-tel-card-hdr';
+    var hmTitle = doc.createElement('span');
+    hmTitle.className = 'agy-tel-card-title';
+    hmTitle.textContent = 'Activity Heatmap (30 Days)';
+    var hmSub = doc.createElement('span');
+    hmSub.className = 'agy-tel-kpi-sub';
+    hmSub.textContent = 'Less → More';
+    var hmDays = snap.heatmap || [];
+    if (agyTelState.selectedHmDate) {
+      for (var hi = 0; hi < hmDays.length; hi++) {
+        if (hmDays[hi].date === agyTelState.selectedHmDate) {
+          hmSub.textContent = hmDays[hi].date + ' · ' + (hmDays[hi].requestCount || 0) + ' req · ' + fmtTelNum(hmDays[hi].totalTokens || 0) + ' tok';
+          break;
+        }
+      }
+    }
+    hmHdr.appendChild(hmTitle);
+    hmHdr.appendChild(hmSub);
+    hmCard.appendChild(hmHdr);
     var hmGrid = doc.createElement('div');
     hmGrid.className = 'agy-tel-heatmap';
-    (snap.heatmap || []).forEach(function (d) {
-      var c = doc.createElement('div');
-      c.className = 'agy-tel-hm-cell' + (d.level > 0 ? (' lvl-' + d.level) : '');
-      c.title = (d.date || '') + ': ' + (d.requestCount || 0) + ' req · ' + fmtTelNum(d.totalTokens || 0) + ' tok';
-      hmGrid.appendChild(c);
+    hmDays.forEach(function (d) {
+      var cell = doc.createElement('button');
+      cell.type = 'button';
+      var selDay = agyTelState.selectedHmDate === d.date;
+      cell.className = 'agy-tel-hm-cell' + (d.level > 0 ? (' lvl-' + d.level) : '') + (selDay ? ' is-selected' : '');
+      cell.setAttribute('aria-label', (d.date || '') + ': ' + (d.requestCount || 0) + ' req · ' + fmtTelNum(d.totalTokens || 0) + ' tok');
+      cell.title = (d.date || '') + ': ' + (d.requestCount || 0) + ' req · ' + fmtTelNum(d.totalTokens || 0) + ' tok';
+      cell.addEventListener('click', function () {
+        agyTelState.selectedHmDate = (agyTelState.selectedHmDate === d.date) ? '' : d.date;
+        rerender();
+      });
+      hmGrid.appendChild(cell);
     });
     hmCard.appendChild(hmGrid);
     frag.appendChild(hmCard);
@@ -2194,6 +2353,7 @@ if (typeof window !== 'undefined') {
     closeObservatory: closeAgyTelObservatory,
     refresh: fetchAgyTelSnapshot,
     reset: resetAgyTelHistory,
-    updateHeaderDots: updateAgyTelHeaderDots
+    updateHeaderDots: updateAgyTelHeaderDots,
+    stopHeaderPoll: stopAgyTelHeaderPoll
   };
 }

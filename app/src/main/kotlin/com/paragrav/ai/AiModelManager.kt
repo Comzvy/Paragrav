@@ -2990,9 +2990,34 @@ object AiModelManager {
                     requestedEffort,
                     AiProfileStore.findModelSupportedEfforts(cand, modelForEffort)
                 )
+                val poolName = if (explicitLocalHf || CloudCodeHybridProxy.isLocalProfile(cand)) "local" else "byok"
+                val acctLabel = cand.name.ifBlank { cand.providerId.ifBlank { "Custom API Key" } }
                 if ("genai" == cand.wireProtocol) {
                     val attemptBody = applyEffortToGenAiRequestBody(effectiveRequestBody, effectiveEffort)
-                    val res = attemptNativeGenAi(cand, candPath, attemptBody, cooldownMs, trackedOut, isTitleReq)
+                    val natTelCap = AiTelemetryStore.CaptureOutputStream(trackedOut, isStream)
+                    val natOut = CloudCodeHybridProxy.CommitTrackingOutputStream(natTelCap)
+                    val res = attemptNativeGenAi(cand, candPath, attemptBody, cooldownMs, natOut, isTitleReq)
+                    val natStatus = if (res.outcome == AttemptOutcome.SUCCEEDED) 200 else res.httpStatus
+                    val natErrSnip = if (res.outcome != AttemptOutcome.SUCCEEDED) {
+                        res.decision?.shortReason ?: res.errorBody
+                    } else {
+                        ""
+                    }
+                    natTelCap.finish(
+                        context,
+                        AiTelemetryStore.Record(
+                            modelId = modelForEffort.ifBlank { targetModel.ifBlank { "unknown" } },
+                            modelLabel = modelForEffort.ifBlank { targetModel },
+                            provider = cand.providerId,
+                            accountId = "$poolName:${cand.id}",
+                            accountLabel = acctLabel,
+                            pool = poolName,
+                            isHybrid = isHybridReq,
+                            status = natStatus,
+                            retryCount = i,
+                            errorSnippet = natErrSnip,
+                        ),
+                    )
                     if (res.outcome == AttemptOutcome.SUCCEEDED) {
                         health.recordSuccess(cand.id, System.currentTimeMillis())
                         val isAutoSelection = preferredProfileId.isNullOrEmpty() || AiProfileStore.AUTO_PROFILE_ID == preferredProfileId
@@ -3009,8 +3034,8 @@ object AiModelManager {
                     }
                     if (res.outcome == AttemptOutcome.COMMITTED_ERROR) return
                     if (res.outcome == AttemptOutcome.TERMINAL_ERROR) {
-                        if (!trackedOut.isCommitted()) {
-                            writeRawHttpResponse(trackedOut, res.httpStatus, res.contentType, res.errorBody)
+                        if (!natOut.isCommitted()) {
+                            writeRawHttpResponse(natOut, res.httpStatus, res.contentType, res.errorBody)
                         }
                         return
                     }
@@ -3026,10 +3051,33 @@ object AiModelManager {
                     logWarnSafe("GenAI profile '${cand.name}' failed ($lastReason), trying next...")
                     continue
                 }
+                val byokTelCap = AiTelemetryStore.CaptureOutputStream(trackedOut, isStream)
+                val byokAttemptOut = CloudCodeHybridProxy.CommitTrackingOutputStream(byokTelCap)
                 val res = CloudCodeHybridProxy.executeByokAttempt(
                     context, cand, targetModel, effectiveEffort, innerGeminiReq, isStream,
-                    cooldownMs, trackedOut, null, null, null, nativeGenAi = true,
+                    cooldownMs, byokAttemptOut, null, null, null, nativeGenAi = true,
                     isTitleReq = isTitleReq
+                )
+                val byokStatus = if (res.outcome == CloudCodeHybridProxy.AttemptOutcome.SUCCEEDED) 200 else res.httpStatus
+                val byokErrSnip = if (res.outcome != CloudCodeHybridProxy.AttemptOutcome.SUCCEEDED) {
+                    res.decision?.shortReason ?: res.errorBody
+                } else {
+                    ""
+                }
+                byokTelCap.finish(
+                    context,
+                    AiTelemetryStore.Record(
+                        modelId = modelForEffort.ifBlank { targetModel.ifBlank { "unknown" } },
+                        modelLabel = modelForEffort.ifBlank { targetModel },
+                        provider = cand.providerId,
+                        accountId = "$poolName:${cand.id}",
+                        accountLabel = acctLabel,
+                        pool = poolName,
+                        isHybrid = isHybridReq,
+                        status = byokStatus,
+                        retryCount = i,
+                        errorSnippet = byokErrSnip,
+                    ),
                 )
                 if (res.outcome == CloudCodeHybridProxy.AttemptOutcome.SUCCEEDED) {
                     health.recordSuccess(cand.id, System.currentTimeMillis())
@@ -3047,9 +3095,9 @@ object AiModelManager {
                 }
                 if (res.outcome == CloudCodeHybridProxy.AttemptOutcome.COMMITTED_ERROR) return
                 if (res.outcome == CloudCodeHybridProxy.AttemptOutcome.TERMINAL_ERROR) {
-                    if (!trackedOut.isCommitted()) {
+                    if (!byokAttemptOut.isCommitted()) {
                         writeRawHttpResponse(
-                            trackedOut, res.httpStatus,
+                            byokAttemptOut, res.httpStatus,
                             res.contentType.ifEmpty { "application/json; charset=utf-8" },
                             res.errorBody
                         )

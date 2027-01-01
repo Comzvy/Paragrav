@@ -1,7 +1,10 @@
 package byok
 
 import (
+	"bytes"
+	"compress/gzip"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -318,5 +321,241 @@ func TestTelemetryRawEndpointAndMultiProviderUsage(t *testing.T) {
 	anth := ParseUsageFromJSONPayload([]byte(`{"model":"claude-sonnet-4","usage":{"input_tokens":60,"output_tokens":30,"cache_read_input_tokens":15}}`))
 	if anth.ModelVersion != "claude-sonnet-4" || anth.InputTokens != 60 || anth.OutputTokens != 30 || anth.CachedTokens != 15 || anth.TotalTokens != 90 {
 		t.Fatalf("unexpected Anthropic usage parse: %+v", anth)
+	}
+}
+
+func TestTelemetryStatusFilterMixedBucketAndHeatmap(t *testing.T) {
+	nowTime := time.Now().UTC()
+	now := nowTime.UnixMilli()
+	hourKey := nowTime.Format("2006-01-02T15")
+	hourTs := nowTime.Truncate(time.Hour).UnixMilli()
+	dayKey := nowTime.Format("2006-01-02")
+	dayTs := time.Date(nowTime.Year(), nowTime.Month(), nowTime.Day(), 0, 0, 0, 0, time.UTC).UnixMilli()
+
+	// Explicit mixed-bucket store (one day bucket containing 1 OK + 1 Error, no recent).
+	mixed := NewTelemetryStore("")
+	okRec := TelemetryRecord{
+		TsMs:           now - 2000,
+		ModelID:        "gemini-mixed",
+		AccountID:      "google:a1",
+		Pool:           "google",
+		Status:         200,
+		StatusCategory: "ok",
+		InputTokens:    100,
+		OutputTokens:   50,
+		TotalTokens:    150,
+		TotalLatencyMs: 1000,
+	}
+	errRec := TelemetryRecord{
+		TsMs:           now - 1000,
+		ModelID:        "gemini-mixed",
+		AccountID:      "google:a1",
+		Pool:           "google",
+		Status:         500,
+		StatusCategory: "error",
+		InputTokens:    10,
+		OutputTokens:   0,
+		TotalTokens:    10,
+		TotalLatencyMs: 200,
+	}
+	mixed.mu.Lock()
+	mixed.mergeIntoBucket(mixed.hourly, hourKey, hourTs, okRec)
+	mixed.mergeIntoBucket(mixed.hourly, hourKey, hourTs, errRec)
+	mixed.mergeIntoBucket(mixed.daily, dayKey, dayTs, okRec)
+	mixed.mergeIntoBucket(mixed.daily, dayKey, dayTs, errRec)
+	mixed.mu.Unlock()
+
+	mixedErr := mixed.Query(TelemetryQuery{Range: "day", Status: "error"})
+	if mixedErr.Summary.RequestCount != 1 || mixedErr.Summary.ErrorCount != 1 || mixedErr.Summary.TotalTokens != 10 {
+		t.Fatalf("expected mixed bucket status=error to isolate error record, got %+v", mixedErr.Summary)
+	}
+	if mixedErr.Heatmap[29].RequestCount != 1 || mixedErr.Heatmap[29].TotalTokens != 10 {
+		t.Fatalf("expected mixed bucket heatmap status=error to isolate 1 req/10 tok, got %+v", mixedErr.Heatmap[29])
+	}
+	mixedOk := mixed.Query(TelemetryQuery{Range: "month", Status: "ok"})
+	if mixedOk.Summary.RequestCount != 1 || mixedOk.Summary.ErrorCount != 0 || mixedOk.Summary.TotalTokens != 150 {
+		t.Fatalf("expected mixed bucket status=ok to isolate ok record, got %+v", mixedOk.Summary)
+	}
+	if mixedOk.Heatmap[29].RequestCount != 1 || mixedOk.Heatmap[29].TotalTokens != 150 {
+		t.Fatalf("expected mixed bucket heatmap status=ok to isolate 1 req/150 tok, got %+v", mixedOk.Heatmap[29])
+	}
+}
+
+func TestTelemetryRecentRangeLimitAndEmptyP95(t *testing.T) {
+	store := NewTelemetryStore("")
+	now := time.Now().UTC().UnixMilli()
+	store.Record(TelemetryRecord{
+		ID:             "old_1",
+		TsMs:           now - 5*3600*1000,
+		ModelID:        "gemini-old",
+		TotalLatencyMs: 4000,
+	})
+	store.Record(TelemetryRecord{
+		ID:             "recent_1",
+		TsMs:           now - 10_000,
+		ModelID:        "gemini-new",
+		TotalLatencyMs: 1000,
+	})
+	store.Record(TelemetryRecord{
+		ID:             "recent_2",
+		TsMs:           now - 5_000,
+		ModelID:        "gemini-new",
+		TotalLatencyMs: 1000,
+	})
+
+	hourSnap := store.Query(TelemetryQuery{Range: "hour"})
+	if len(hourSnap.Recent) != 2 || hourSnap.Recent[0].ID != "recent_2" {
+		t.Fatalf("expected 2 recent records in hour range, got %+v", hourSnap.Recent)
+	}
+
+	limSnap := store.Query(TelemetryQuery{Range: "day", Limit: 1})
+	if len(limSnap.Recent) != 1 || limSnap.Recent[0].ID != "recent_2" {
+		t.Fatalf("expected limit=1 recent_2, got %+v", limSnap.Recent)
+	}
+
+	// Synthetic store with bucket-only old record (no recent samples in day cutoff) must not fabricate P95.
+	store2 := NewTelemetryStore("")
+	nowTime := time.UnixMilli(now).UTC()
+	oldTime := nowTime.Add(-5 * time.Hour)
+	oldHourKey := oldTime.Format("2006-01-02T15")
+	store2.mu.Lock()
+	store2.mergeIntoBucket(store2.hourly, oldHourKey, oldTime.Truncate(time.Hour).UnixMilli(), TelemetryRecord{
+		TsMs:           oldTime.UnixMilli(),
+		ModelID:        "m-old-only",
+		Status:         200,
+		TotalLatencyMs: 4000,
+	})
+	store2.mu.Unlock()
+	daySnap := store2.Query(TelemetryQuery{Range: "day"})
+	if daySnap.Summary.AvgLatencyMs != 4000 || daySnap.Summary.P50Ms != 4000 || daySnap.Summary.P95Ms != 0 || daySnap.Summary.LatencySampleCount != 0 {
+		t.Fatalf("expected non-fabricated P95=0, got %+v", daySnap.Summary)
+	}
+}
+
+func TestTelemetryModelRateLimitParityAndAccountSeriesTPS(t *testing.T) {
+	store := NewTelemetryStore("")
+	now := time.Now().UTC().UnixMilli()
+	for i := 0; i < 4; i++ {
+		status := 429
+		if i == 0 {
+			status = 200
+		}
+		store.Record(TelemetryRecord{
+			TsMs:           now - int64(i+1)*1000,
+			ModelID:        "grok-4.7",
+			Provider:       "xai",
+			AccountID:      "byok:prof_xai",
+			Pool:           "byok",
+			Status:         status,
+			InputTokens:    100,
+			OutputTokens:   50,
+			TotalTokens:    150,
+			TotalLatencyMs: 1000,
+		})
+	}
+	snap := store.Query(TelemetryQuery{Range: "day"})
+	if len(snap.Models) != 1 || snap.Models[0].Status != "degraded" {
+		t.Fatalf("expected 75%% 429 model to be degraded (not error), got %+v", snap.Models)
+	}
+	if len(snap.Accounts) != 1 || len(snap.Accounts[0].SeriesTPS) != len(snap.Series) {
+		t.Fatalf("expected account seriesTps aligned with series, got %+v", snap.Accounts)
+	}
+}
+
+func TestTelemetryReasoningTokensCacheHitRateAndUTF8Truncate(t *testing.T) {
+	gem := ParseUsageFromJSONPayload([]byte(`{"response":{"modelVersion":"gemini-3.5-pro","usageMetadata":{"promptTokenCount":1000,"candidatesTokenCount":100,"thoughtsTokenCount":200,"cachedContentTokenCount":400,"totalTokenCount":1300}}}`))
+	if gem.ReasoningTokens != 200 || !gem.PromptIncludesCache {
+		t.Fatalf("expected Gemini reasoningTokens=200 PromptIncludesCache=true, got %+v", gem)
+	}
+	anth := ParseUsageFromJSONPayload([]byte(`{"model":"claude-sonnet-4","usage":{"input_tokens":600,"output_tokens":100,"cache_read_input_tokens":400}}`))
+	if anth.PromptIncludesCache {
+		t.Fatalf("expected Anthropic PromptIncludesCache=false, got %+v", anth)
+	}
+
+	store := NewTelemetryStore("")
+	now := time.Now().UTC().UnixMilli()
+	store.Record(TelemetryRecord{
+		TsMs:                now - 1000,
+		ModelID:             "gemini-3.5-pro",
+		AccountID:           "google:a1",
+		Pool:                "google",
+		Status:              200,
+		InputTokens:         1000,
+		OutputTokens:        100,
+		CachedTokens:        400,
+		TotalTokens:         1300,
+		ReasoningTokens:     200,
+		PromptIncludesCache: true,
+		TotalLatencyMs:      1000,
+	})
+	snap := store.Query(TelemetryQuery{Range: "day"})
+	if snap.Summary.CacheHitRate != 40.0 || snap.Models[0].CacheHitRate != 40.0 || snap.Accounts[0].CacheHitRate != 40.0 {
+		t.Fatalf("expected 40.0%% cache hit rate across summary/models/accounts, got sum=%v/%v/%v", snap.Summary.CacheHitRate, snap.Models[0].CacheHitRate, snap.Accounts[0].CacheHitRate)
+	}
+	if len(snap.Recent) != 1 || snap.Recent[0].ReasoningTokens != 200 {
+		t.Fatalf("expected reasoningTokens preserved in recent, got %+v", snap.Recent)
+	}
+
+	// Multi-byte UTF-8 truncation must remain valid UTF-8.
+	utf := strings.Repeat("é", 200)
+	tr := truncateText(utf, 180)
+	if !strings.HasSuffix(tr, "…") || strings.ContainsRune(tr, '\uFFFD') {
+		t.Fatalf("invalid UTF-8 truncation result")
+	}
+}
+
+type failingReadCloser struct {
+	data []byte
+	sent bool
+}
+
+func (f *failingReadCloser) Read(p []byte) (int, error) {
+	if !f.sent {
+		f.sent = true
+		n := copy(p, f.data)
+		return n, nil
+	}
+	return 0, errors.New("upstream stream reset")
+}
+
+func (f *failingReadCloser) Close() error { return nil }
+
+func TestTelemetryMidStreamAbortAndGzipDecode(t *testing.T) {
+	store := NewTelemetryStore("")
+	now := time.Now().UnixMilli()
+	_ = now
+
+	// 1. Mid-stream abort records non-200 error status instead of 200 OK.
+	rawSse := []byte("data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hi\"}]}}]}}\n")
+	tw := newTelemetryCaptureWriter(httptest.NewRecorder(), store, true)
+	tw.WriteHeader(http.StatusOK)
+	_, _ = tw.Write(rawSse)
+	tw.finalize(TelemetryRecord{
+		ModelID: "gemini-stream",
+		Status:  http.StatusBadGateway,
+		ErrorSnippet: "upstream stream reset",
+	})
+	snap := store.Query(TelemetryQuery{Range: "hour", Model: "gemini-stream"})
+	if len(snap.Recent) != 1 || snap.Recent[0].Status != http.StatusBadGateway || snap.Recent[0].StatusCategory != "error" {
+		t.Fatalf("expected mid-stream abort recorded as 502 error, got %+v", snap.Recent)
+	}
+
+	// 2. Gzipped non-streaming JSON decoded before token extraction.
+	var gz bytes.Buffer
+	gw := gzip.NewWriter(&gz)
+	_, _ = gw.Write([]byte(`{"response":{"modelVersion":"gemini-gz","usageMetadata":{"promptTokenCount":120,"candidatesTokenCount":40,"cachedContentTokenCount":20,"totalTokenCount":160}}}`))
+	_ = gw.Close()
+
+	plain, err := DecodeEncodedBuffer(gz.Bytes(), "gzip", MaxRequestBodyBytes)
+	if err != nil {
+		t.Fatalf("DecodeEncodedBuffer gzip: %v", err)
+	}
+	twGz := newTelemetryCaptureWriter(httptest.NewRecorder(), store, false)
+	twGz.WriteHeader(http.StatusOK)
+	twGz.observeDecoded(plain)
+	twGz.finalize(TelemetryRecord{ModelID: "gemini-gz"})
+	gzSnap := store.Query(TelemetryQuery{Range: "hour", Model: "gemini-gz"})
+	if len(gzSnap.Recent) != 1 || gzSnap.Recent[0].InputTokens != 120 || gzSnap.Recent[0].OutputTokens != 40 || gzSnap.Recent[0].TotalTokens != 160 {
+		t.Fatalf("expected decoded gzip usage tokens, got %+v", gzSnap.Recent)
 	}
 }

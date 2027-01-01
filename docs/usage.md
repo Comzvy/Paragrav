@@ -82,6 +82,17 @@ Paragrav defaults to **System** theme and delivers crisp **Light** (`#FBF9F7` / 
 2. Click/tap **+ Add Account** to sign in via Chrome Custom Tabs (Android) or your default browser (Windows); switching back from **Use BYOK Only** via **Sign in with Google** automatically resumes your saved account without a fresh login.
 3. View isolated **Weekly** and **5-Hour** quota bars per account and switch instantly without restarting the core server.
 
+### AI Telemetry & Observatory
+Open the **Model** picker and tap the activity-pulse icon left of the quota gauge to open **AI Telemetry** (Live Pulse):
+- **Live Pulse Sheet:** Filter by **Hour / Day / Month**, **Model**, and **Account / API Key**; inspect service status, `tok/s` (weighted), Input/Output/Cache token breakdown, request volume, average latency & TTFT, live throughput chart, and recent requests. Confirm-tap **Reset** clears history and live counters (on both Kotlin and Go sidecars).
+- **Expand Observatory:** Tap the expand icon to open the full-screen 5-tab dashboard:
+  - **Overview:** throughput, total tokens, success rate, 200 OK / 429 rate-limit / error status banner, full-series token breakdown bar chart (all 12/24/30 slots), and TTFT / P50 / P95 latency percentiles.
+  - **Tokens:** Input, Output, Cache tokens, and provider-accurate Cache Hit Rate.
+  - **Traffic:** Filterable request cards (status badge including slow/degraded) with expandable `Connect/Headers` → `TTFT` → `Stream` waterfall bars and redacted error snippets.
+  - **Compare:** Toggle **Models** vs **Accounts / Keys** multi-line speed chart, interactive 30-day activity heatmap (tap/click any cell to read date, requests, and tokens), and per-entity breakdown cards.
+  - **Status:** Health status per Google Account, Custom API Key, and Local model with error/rate-limit counters.
+- **Export & Retention:** Export filtered snapshots as **JSON** or **CSV** (up to 1,000 recent rows in the selected range, formula-injection safe). Data is stored privately (`0600`) in `ai_telemetry_v1.json` with 48-hour hourly buckets and 30-day daily retention; API keys/tokens are redacted before saving.
+
 ### Official xAI / Grok Build Accounts (API Key & OAuth 2.0 PKCE)
 Open **Settings ➔ Account ➔ Manage Account**, switch **Account Provider** to **xAI / Grok**, and connect with either:
 - **Official API Key (`xai-...`):** Validated via `GET https://api.x.ai/v1/models` (links to `https://console.x.ai`).

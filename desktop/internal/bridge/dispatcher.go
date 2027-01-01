@@ -97,7 +97,7 @@ type Options struct {
 
 // Dispatcher implements contracts.BridgeDispatcher for all window.Android
 // methods (88 baseline + multi-account + client storage + OpenCode switcher)
-// plus the 15 Windows desktop shell, preference, notification & remote host methods (132 total).
+// plus the 15 Windows desktop shell, preference, notification & remote host methods (134 total).
 type Dispatcher struct {
 	paths          *config.Paths
 	prefs          *config.PrefsStore

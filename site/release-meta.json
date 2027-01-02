@@ -1,13 +1,15 @@
 {
-  "version": "v1.1.6-rc.24",
-  "version_code": 74,
+  "version": "v1.1.6-rc.25",
+  "version_code": 75,
   "core_version": "v2.43.1",
   "build_id": "2.43.1-4643048328658944",
   "android_bridge_methods": 132,
   "remote_bridge_methods": 19,
   "splash_bridge_methods": 3,
   "highlights": [
-    "AI Telemetry & Observatory v2 (b163ac9, dfba6a3, e44f3a1, cfa8ba0): Redesigned AI Telemetry & Observatory v2 (Hybrid Unified v2) across Go, Android Kotlin, and WebView UI with richer reasoning/cache/latency breakdowns and CommandCode prompt-cache token extraction.",
-    "Cross-Platform AI Bottleneck, Token-Waste & Wire-Parity Fixes (7c6c126, bdfdeae, ea3c295): Shared Go BYOK & Catalog (go/): Fixed byokModelCostTier ordering, preserved disablePromptCaching, expanded IsReasoningModelID accuracy, updated DeepSeek/Grok defaults, lifted the 32K output clamp, added deterministic 40-char tool-call ID caps, rolling Anthropic/OpenRouter Claude prompt caching, PDF document mapping, active-tool-loop-only reasoning replay, Mistral stream_options guard, CommandCode TTL static workspace cache, local /props TTL cache, HTTP 529 & thinking-budget 400 handling, and race-safe async telemetry persistence."
+    "Mobile Top / Bottom Bar Position Setting (b00863a): Added a Navigation & Layout → Bar Position (Top / Bottom) segmented toggle inside Settings → Appearance (English & Indonesian labels), persisted in localStorage (paragrav.barPosition) with zero-flash pre-paint hydration in theme-bootstrap.js and full global API parity (__agGetBarPosition, __agSetBarPosition, __agGeminiUi.getBarPosition / setBarPosition).",
+    "Mobile Header Pill Join Stability (35c8985): Kept the mobile header pill join pad anchored during left/right drawer transforms so joined capsules never shift or collapse mid-slide.",
+    "AI Telemetry Filter Sheet & Sort Picker Fix (28214c1): Fixed transparent filter sheet background and hidden sort select picker in AI Telemetry & Observatory v2.",
+    "Desktop Readability Polish (7e945d9): Improved text readability across the Windows Desktop workbench and standalone UI."
   ]
 }

@@ -1736,7 +1736,7 @@ object CloudCodeHybridProxy {
                     val defaultMaxOut = if (isLocal) {
                         minOf(4096L, maxOf(512L, realMaxTokens / 2L))
                     } else {
-                        16384L
+                        32768L
                     }
                     val maxOut = m.optLong("maxOutputTokens", defaultMaxOut)
 
@@ -1899,7 +1899,7 @@ object CloudCodeHybridProxy {
         disabled: Boolean
     ): JSONObject {
         val effectiveMaxTokens = if (maxTokens > 0L) maxTokens else 128000L
-        val rawMaxOut = if (maxOutputTokens > 0L) maxOutputTokens else 16384L
+        val rawMaxOut = if (maxOutputTokens > 0L) maxOutputTokens else 32768L
         // language_server requires maxOutputTokens <= 40000 (MaxTokenLimit = ctx - 40000 must fit), so hard-cap at 32768.
         val effectiveMaxOut = minOf(minOf(rawMaxOut, effectiveMaxTokens), 32768L)
         val info = JSONObject()
@@ -1919,7 +1919,9 @@ object CloudCodeHybridProxy {
         info.put("maxTokens", effectiveMaxTokens)
         info.put("maxOutputTokens", effectiveMaxOut)
         if (supportsThinking) {
-            info.put("thinkingBudget", minOf(16384L, maxOf(1024L, effectiveMaxTokens / 4L)))
+            val baseBudget = minOf(16384L, maxOf(1024L, effectiveMaxTokens / 4L))
+            val maxThinking = maxOf(1L, effectiveMaxOut / 2L)
+            info.put("thinkingBudget", minOf(baseBudget, maxThinking))
         }
         if (!tagTitle.isNullOrEmpty()) {
             info.put("tagTitle", tagTitle)
@@ -2106,6 +2108,14 @@ object CloudCodeHybridProxy {
             bodyStr = reqJson.toString()
         }
 
+        if (!isTitleReq && !model.startsWith(AiProfileStore.BYOK_MODEL_PREFIX)) {
+            val (isOutRetry, _) = OutputLimitGuard.detectOutputTokenLimitRetry(reqJson)
+            if (isOutRetry) {
+                val updated = OutputLimitGuard.applyOutputLimitRecoveryReminder(reqJson)
+                bodyStr = updated.toString()
+            }
+        }
+
         if (model.startsWith(AiProfileStore.BYOK_MODEL_PREFIX)) {
             if (subPath.startsWith("/v1internal:countTokens")) {
                 val approxTokens = estimateByokCountTokens(app, model, reqJson)
@@ -2241,6 +2251,29 @@ object CloudCodeHybridProxy {
                     AiProfileStore.clampEffortForSupported("none", candEfforts)
                 } else ""
                 attemptGeminiReq = capTitleGenMaxOutputTokens(innerGeminiReq, 512)
+            }
+            if (!isTitleReq && !isLocalProfile(cand)) {
+                val (isOutRetry, retriesLeft) = OutputLimitGuard.detectOutputTokenLimitRetry(innerGeminiReq)
+                if (isOutRetry) {
+                    effectiveEffort = OutputLimitGuard.stepDownEffortForOutputRetry(
+                        effectiveEffort, retriesLeft, candEfforts
+                    )
+                    attemptGeminiReq = OutputLimitGuard.applyOutputLimitRecoveryReminder(attemptGeminiReq)
+                }
+                val learnedCap = OutputLimitGuard.getLearnedCap(cand.id, actualModelId)
+                val effMaxOut = OutputLimitGuard.resolveEffectiveOutboundMaxTokens(
+                    cand, actualModelId, attemptGeminiReq, learnedCap
+                )
+                if (effMaxOut > 0) {
+                    val cloned = JSONObject(attemptGeminiReq.toString())
+                    val gcKey = if (cloned.has("generation_config") && !cloned.has("generationConfig")) {
+                        "generation_config"
+                    } else "generationConfig"
+                    val gc = cloned.optJSONObject(gcKey) ?: JSONObject().also { cloned.put(gcKey, it) }
+                    if (gcKey == "generation_config") gc.put("max_output_tokens", effMaxOut)
+                    else gc.put("maxOutputTokens", effMaxOut)
+                    attemptGeminiReq = cloned
+                }
             }
 
             val poolName = if (explicitLocalHf || isLocalProfile(cand)) "local" else "byok"
@@ -2826,6 +2859,16 @@ object CloudCodeHybridProxy {
                 )
                 outboundReq = ccReq
                 outBytes = ccReq.toString().toByteArray(StandardCharsets.UTF_8)
+            } else if ("openai_responses" == proto) {
+                targetUrl = AiModelManager.resolveOpenAiResponsesUrl(cand.baseUrl)
+                val oaiReq = GeminiWireTranslator.geminiToOpenAiRequest(
+                    innerGeminiReq, actualModelId, cand.rawJson, true, effectiveEffort, cand.providerId
+                )
+                GeminiWireTranslator.sanitizeOpenAiMessages(oaiReq)
+                val sessionKey = deriveConversationCacheSessionKey(innerGeminiReq)
+                val respReq = OpenAiResponsesTranslator.openAiChatToResponsesRequest(oaiReq, actualModelId, sessionKey)
+                outboundReq = respReq
+                outBytes = respReq.toString().toByteArray(StandardCharsets.UTF_8)
             } else if ("genai" == proto) {
                 var baseUrl = if (cand.baseUrl.isEmpty()) {
                     "https://generativelanguage.googleapis.com"
@@ -2891,6 +2934,34 @@ object CloudCodeHybridProxy {
                 }
                 outboundReq = genReq
                 outBytes = genReq.toString().toByteArray(StandardCharsets.UTF_8)
+            } else if ("openai_responses" == proto) {
+                val oaiResp = OpenAiResponsesTranslator.collectResponsesSseToOpenAiChat(activeConn.inputStream, actualModelId)
+                val supportsThinking = resolveModelSupportsThinking(cand, actualModelId, effectiveEffort)
+                if (isStream) {
+                    val msg = oaiResp.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
+                    val supportsThinking = resolveModelSupportsThinking(cand, actualModelId, effectiveEffort)
+                    val cc = GeminiWireTranslator.convertOpenAiJsonToCloudCode(oaiResp, approxPromptTokens, supportsThinking)
+                    val payload = if (nativeGenAi) (cc.optJSONObject("response") ?: cc) else cc
+                    val ss = payload.toString().toByteArray(StandardCharsets.UTF_8)
+                    if (nativeGenAi) {
+                        writeRawResponse(clientOut, 200, "application/json; charset=utf-8", ss)
+                    } else {
+                        val events = "data: ${payload}\n\ndata: [DONE]\n\n".toByteArray(StandardCharsets.UTF_8)
+                        writeRawResponse(clientOut, 200, "text/event-stream; charset=utf-8", events)
+                    }
+                    val _unusedMsg = msg
+                } else {
+                    val cc = GeminiWireTranslator.convertOpenAiJsonToCloudCode(oaiResp, approxPromptTokens, supportsThinking)
+                    val payload = if (nativeGenAi) (cc.optJSONObject("response") ?: cc) else cc
+                    val payloadBytes = if (isTitleReq) {
+                        TitleGenOptimizer.sanitizeGeminiResponseJson(
+                            payload.toString().toByteArray(StandardCharsets.UTF_8)
+                        ) ?: payload.toString().toByteArray(StandardCharsets.UTF_8)
+                    } else {
+                        payload.toString().toByteArray(StandardCharsets.UTF_8)
+                    }
+                    writeRawResponse(clientOut, 200, "application/json; charset=utf-8", payloadBytes)
+                }
             } else if ("anthropic" == proto) {
                 val baseUrl = if (cand.baseUrl.isEmpty()) "https://api.anthropic.com/v1" else cand.baseUrl
                 targetUrl = AiModelManager.resolveAnthropicMessagesUrl(baseUrl)
@@ -2935,8 +3006,21 @@ object CloudCodeHybridProxy {
                 outBytes = oaiReq.toString().toByteArray(StandardCharsets.UTF_8)
             }
 
-            val effectiveApiKey = if ("xai".equals(cand.providerId, ignoreCase = true)) {
+			val effectiveApiKey = if ("xai".equals(cand.providerId, ignoreCase = true)) {
                 val (freshKey, refreshErr) = com.paragrav.oauth.XaiAuthManager.ensureFreshAccessToken(app, cand)
+                if (refreshErr != null) {
+                    val errBody = JSONObject().put("error", JSONObject().put("message", refreshErr).put("code", 401)).toString()
+                    return ByokAttemptResult(
+                        AttemptOutcome.TERMINAL_ERROR,
+                        null,
+                        401,
+                        "application/json; charset=utf-8",
+                        errBody
+                    )
+                }
+                freshKey
+            } else if ("chatgpt".equals(cand.providerId, ignoreCase = true)) {
+                val (freshKey, refreshErr) = com.paragrav.oauth.ChatGptAuthManager.ensureFreshAccessToken(app, cand)
                 if (refreshErr != null) {
                     val errBody = JSONObject().put("error", JSONObject().put("message", refreshErr).put("code", 401)).toString()
                     return ByokAttemptResult(
@@ -2953,9 +3037,11 @@ object CloudCodeHybridProxy {
             }
 
             val canAdaptiveLocalRetry = "genai" != proto && "anthropic" != proto && "commandcode" != proto && isLocal
-            val maxLocalAttempts = if (canAdaptiveLocalRetry) 2 else 1
+            var localOverflowRetried = false
+            var outputCapRetriesUsed = 0
+            val maxAttempts = (if (canAdaptiveLocalRetry) 2 else 1) + (if (!isLocal) 2 else 0)
             var currentLocalCtxBudget = liveLocalCtx
-            for (localAttempt in 0 until maxLocalAttempts) {
+            for (localAttempt in 0 until maxAttempts) {
                 val c = (URL(targetUrl).openConnection() as HttpURLConnection)
                 conn = c
                 applyKeepAliveSslFactory(c)
@@ -2987,11 +3073,44 @@ object CloudCodeHybridProxy {
                     if (cand.apiKey.isNotEmpty()) {
                         c.setRequestProperty("Authorization", "Bearer ${cand.apiKey}")
                     }
+                } else if ("openai_responses" == proto) {
+                    c.setRequestProperty("Accept", "text/event-stream")
+                    if (effectiveApiKey.isNotEmpty()) {
+                        c.setRequestProperty("Authorization", "Bearer $effectiveApiKey")
+                    }
                 } else if ("genai" == proto) {
                     if (cand.apiKey.isNotEmpty()) {
                         c.setRequestProperty("x-goog-api-key", cand.apiKey)
                     }
-                } else if ("anthropic" == proto) {
+                } else if ("openai_responses" == proto) {
+                val oaiResp = OpenAiResponsesTranslator.collectResponsesSseToOpenAiChat(activeConn.inputStream, actualModelId)
+                val supportsThinking = resolveModelSupportsThinking(cand, actualModelId, effectiveEffort)
+                if (isStream) {
+                    val msg = oaiResp.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
+                    val supportsThinking = resolveModelSupportsThinking(cand, actualModelId, effectiveEffort)
+                    val cc = GeminiWireTranslator.convertOpenAiJsonToCloudCode(oaiResp, approxPromptTokens, supportsThinking)
+                    val payload = if (nativeGenAi) (cc.optJSONObject("response") ?: cc) else cc
+                    val ss = payload.toString().toByteArray(StandardCharsets.UTF_8)
+                    if (nativeGenAi) {
+                        writeRawResponse(clientOut, 200, "application/json; charset=utf-8", ss)
+                    } else {
+                        val events = "data: ${payload}\n\ndata: [DONE]\n\n".toByteArray(StandardCharsets.UTF_8)
+                        writeRawResponse(clientOut, 200, "text/event-stream; charset=utf-8", events)
+                    }
+                    val _unusedMsg = msg
+                } else {
+                    val cc = GeminiWireTranslator.convertOpenAiJsonToCloudCode(oaiResp, approxPromptTokens, supportsThinking)
+                    val payload = if (nativeGenAi) (cc.optJSONObject("response") ?: cc) else cc
+                    val payloadBytes = if (isTitleReq) {
+                        TitleGenOptimizer.sanitizeGeminiResponseJson(
+                            payload.toString().toByteArray(StandardCharsets.UTF_8)
+                        ) ?: payload.toString().toByteArray(StandardCharsets.UTF_8)
+                    } else {
+                        payload.toString().toByteArray(StandardCharsets.UTF_8)
+                    }
+                    writeRawResponse(clientOut, 200, "application/json; charset=utf-8", payloadBytes)
+                }
+            } else if ("anthropic" == proto) {
                     c.setRequestProperty("anthropic-version", "2023-06-01")
                     if (cand.apiKey.isNotEmpty()) {
                         c.setRequestProperty("x-api-key", cand.apiKey)
@@ -3027,9 +3146,10 @@ object CloudCodeHybridProxy {
                 val status = c.responseCode
                 if (status !in 200..299) {
                     val errBody = readUtf8(c.errorStream)
-                    if (canAdaptiveLocalRetry && localAttempt == 0) {
+                    if (canAdaptiveLocalRetry && !localOverflowRetried && localAttempt == 0) {
                         val overflow = parseContextOverflowError(status, errBody)
                         if (overflow != null) {
+                            localOverflowRetried = true
                             activeUpstream?.compareAndSet(c, null)
                             c.disconnect()
                             conn = null
@@ -3047,6 +3167,26 @@ object CloudCodeHybridProxy {
                             )
                             outBytes = outboundReq.toString().toByteArray(StandardCharsets.UTF_8)
                             continue
+                        }
+                    }
+                    if (!isLocal && outputCapRetriesUsed < 2) {
+                        var curCap = OutputLimitGuard.currentMaxOutputTokens(proto, outboundReq)
+                        if (curCap <= 0) curCap = OutputLimitGuard.DEFAULT_CLOUD_MAX_OUTPUT_TOKENS
+                        val newCap = OutputLimitGuard.parseMaxOutputTokensLimitError(status, errBody, curCap)
+                        if (newCap > 0) {
+                            outputCapRetriesUsed++
+                            OutputLimitGuard.recordCap(cand.id, actualModelId, newCap)
+                            if (OutputLimitGuard.applyMaxTokensToPayload(proto, outboundReq, newCap)) {
+                                activeUpstream?.compareAndSet(c, null)
+                                c.disconnect()
+                                conn = null
+                                outBytes = outboundReq.toString().toByteArray(StandardCharsets.UTF_8)
+                                logWarn(
+                                    "BYOK outbound max output tokens rejected by upstream (HTTP $status, ${cand.id}/$actualModelId); " +
+                                        "retrying with $newCap ($outputCapRetriesUsed/2)"
+                                )
+                                continue
+                            }
                         }
                     }
                     val retryAfter = c.getHeaderField("Retry-After")
@@ -3156,6 +3296,34 @@ object CloudCodeHybridProxy {
                         "application/json; charset=utf-8",
                         payloadBytes
                     )
+                }
+            } else if ("openai_responses" == proto) {
+                val oaiResp = OpenAiResponsesTranslator.collectResponsesSseToOpenAiChat(activeConn.inputStream, actualModelId)
+                val supportsThinking = resolveModelSupportsThinking(cand, actualModelId, effectiveEffort)
+                if (isStream) {
+                    val msg = oaiResp.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
+                    val supportsThinking = resolveModelSupportsThinking(cand, actualModelId, effectiveEffort)
+                    val cc = GeminiWireTranslator.convertOpenAiJsonToCloudCode(oaiResp, approxPromptTokens, supportsThinking)
+                    val payload = if (nativeGenAi) (cc.optJSONObject("response") ?: cc) else cc
+                    val ss = payload.toString().toByteArray(StandardCharsets.UTF_8)
+                    if (nativeGenAi) {
+                        writeRawResponse(clientOut, 200, "application/json; charset=utf-8", ss)
+                    } else {
+                        val events = "data: ${payload}\n\ndata: [DONE]\n\n".toByteArray(StandardCharsets.UTF_8)
+                        writeRawResponse(clientOut, 200, "text/event-stream; charset=utf-8", events)
+                    }
+                    val _unusedMsg = msg
+                } else {
+                    val cc = GeminiWireTranslator.convertOpenAiJsonToCloudCode(oaiResp, approxPromptTokens, supportsThinking)
+                    val payload = if (nativeGenAi) (cc.optJSONObject("response") ?: cc) else cc
+                    val payloadBytes = if (isTitleReq) {
+                        TitleGenOptimizer.sanitizeGeminiResponseJson(
+                            payload.toString().toByteArray(StandardCharsets.UTF_8)
+                        ) ?: payload.toString().toByteArray(StandardCharsets.UTF_8)
+                    } else {
+                        payload.toString().toByteArray(StandardCharsets.UTF_8)
+                    }
+                    writeRawResponse(clientOut, 200, "application/json; charset=utf-8", payloadBytes)
                 }
             } else if ("anthropic" == proto) {
                 if (isStream) {

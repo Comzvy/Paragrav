@@ -94,10 +94,11 @@ type CommandCodeLoginOptions struct {
 	OnLoginURL    func(loginURL string)
 }
 
-// CommandCodeWindowLimit describes a rolling CommandCode quota window (5-hour or weekly).
+// CommandCodeWindowLimit describes a rolling CommandCode quota window (5-hour, weekly, or monthly).
 type CommandCodeWindowLimit struct {
 	Used             float64 `json:"used"`
 	Cap              float64 `json:"cap"`
+	UsedPercent      int     `json:"usedPercent"`
 	RemainingPercent int     `json:"remainingPercent"`
 	Exceeded         bool    `json:"exceeded"`
 	ResetAtMs        int64   `json:"resetAtMs"`
@@ -119,6 +120,7 @@ type CommandCodeQuota struct {
 	Limited             bool                    `json:"limited"`
 	FiveHour            *CommandCodeWindowLimit `json:"fiveHour"`
 	Weekly              *CommandCodeWindowLimit `json:"weekly"`
+	Monthly             *CommandCodeWindowLimit `json:"monthly"`
 	Error               string                  `json:"error,omitempty"`
 }
 
@@ -1210,6 +1212,38 @@ func commandCodeParseResetAtMs(raw any, nowMs int64) int64 {
 	return 0
 }
 
+func newCommandCodeWindowLimit(used, capVal float64, exceeded bool, resetAtMs, nowMs int64) *CommandCodeWindowLimit {
+	usedPct := -1
+	remPct := -1
+	if exceeded {
+		usedPct = 100
+		remPct = 0
+	} else if capVal > 0 {
+		usedVal := int(math.Round((used / capVal) * 100.0))
+		if usedVal < 0 {
+			usedVal = 0
+		}
+		if usedVal > 100 {
+			usedVal = 100
+		}
+		usedPct = usedVal
+		remPct = 100 - usedPct
+	}
+	remainingMs := int64(0)
+	if resetAtMs > nowMs {
+		remainingMs = resetAtMs - nowMs
+	}
+	return &CommandCodeWindowLimit{
+		Used:             used,
+		Cap:              capVal,
+		UsedPercent:      usedPct,
+		RemainingPercent: remPct,
+		Exceeded:         exceeded,
+		ResetAtMs:        resetAtMs,
+		ResetRemainingMs: remainingMs,
+	}
+}
+
 func parseCommandCodeWindowLimit(raw any, nowMs int64) *CommandCodeWindowLimit {
 	m, ok := raw.(map[string]any)
 	if !ok || m == nil {
@@ -1221,32 +1255,8 @@ func parseCommandCodeWindowLimit(raw any, nowMs int64) *CommandCodeWindowLimit {
 		return nil
 	}
 	exceeded := asBool(m["exceeded"], false)
-	pct := -1
-	if exceeded {
-		pct = 0
-	} else if capVal > 0 {
-		rem := int(math.Round(((capVal - used) / capVal) * 100.0))
-		if rem < 0 {
-			rem = 0
-		}
-		if rem > 100 {
-			rem = 100
-		}
-		pct = rem
-	}
 	resetAtMs := commandCodeParseResetAtMs(m["resetAt"], nowMs)
-	remainingMs := int64(0)
-	if resetAtMs > nowMs {
-		remainingMs = resetAtMs - nowMs
-	}
-	return &CommandCodeWindowLimit{
-		Used:             used,
-		Cap:              capVal,
-		RemainingPercent: pct,
-		Exceeded:         exceeded,
-		ResetAtMs:        resetAtMs,
-		ResetRemainingMs: remainingMs,
-	}
+	return newCommandCodeWindowLimit(used, capVal, exceeded, resetAtMs, nowMs)
 }
 
 // FetchCommandCodeQuota queries CommandCode's best-effort billing/quota endpoints
@@ -1277,6 +1287,8 @@ func FetchCommandCodeQuota(ctx context.Context, baseURL, apiKey, orgID string) *
 
 	var authFailed bool
 	var errs []string
+	hasMonthlyCredits := false
+	hasTotalMonthlyCredits := false
 
 	creditsRaw, status, err := commandCodeGETJSON(ctx, base, key, CommandCodeCreditsPath)
 	if err != nil {
@@ -1291,6 +1303,7 @@ func FetchCommandCodeQuota(ctx context.Context, baseURL, apiKey, orgID string) *
 		if creditsObj, ok := creditsRaw["credits"].(map[string]any); ok {
 			if v, ok := asFloat(creditsObj["monthlyCredits"]); ok {
 				q.MonthlyCredits = v
+				hasMonthlyCredits = true
 			}
 			if v, ok := asFloat(creditsObj["purchasedCredits"]); ok {
 				q.PurchasedCredits = v
@@ -1304,6 +1317,7 @@ func FetchCommandCodeQuota(ctx context.Context, baseURL, apiKey, orgID string) *
 			q.Limited = asBool(wl["limited"], false)
 			q.FiveHour = parseCommandCodeWindowLimit(wl["fiveHour"], nowMs)
 			q.Weekly = parseCommandCodeWindowLimit(wl["weekly"], nowMs)
+			q.Monthly = parseCommandCodeWindowLimit(wl["monthly"], nowMs)
 		}
 	}
 
@@ -1348,6 +1362,28 @@ func FetchCommandCodeQuota(ctx context.Context, baseURL, apiKey, orgID string) *
 		q.OK = true
 		if v, ok := asFloat(sumRaw["totalMonthlyCredits"]); ok {
 			q.TotalMonthlyCredits = v
+			hasTotalMonthlyCredits = true
+		}
+	}
+
+	if !authFailed {
+		periodEndMs := commandCodeParseResetAtMs(q.PeriodEnd, nowMs)
+		if q.Monthly != nil {
+			if q.Monthly.ResetAtMs == 0 && periodEndMs > 0 {
+				q.Monthly.ResetAtMs = periodEndMs
+				q.Monthly.ResetRemainingMs = periodEndMs - nowMs
+			}
+		} else if hasMonthlyCredits && hasTotalMonthlyCredits {
+			used := math.Max(0, q.TotalMonthlyCredits)
+			rem := math.Max(0, q.MonthlyCredits)
+			hasPlanWindow := q.MonthlyCredits > 0 || q.FiveHour != nil || q.Weekly != nil
+			if hasPlanWindow {
+				capVal := used + rem
+				exceeded := q.MonthlyCredits <= 0 && used > 0
+				if capVal > 0 {
+					q.Monthly = newCommandCodeWindowLimit(used, capVal, exceeded, periodEndMs, nowMs)
+				}
+			}
 		}
 	}
 

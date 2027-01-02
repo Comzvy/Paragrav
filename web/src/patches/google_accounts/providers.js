@@ -1062,6 +1062,78 @@ function registerBuiltInAccountProviders() {
       }
     }
   });
+
+  registerAccountProvider({
+    id: 'chatgpt',
+    label: 'ChatGPT',
+    pickerSub: 'Sign in with ChatGPT OAuth 2.0 & API key accounts',
+    dotCls: 'chatgpt',
+    avatarCls: 'provider-chatgpt',
+    order: 50,
+    getState: function (force) {
+      return typeof fetchChatGptState === 'function' ? fetchChatGptState(!!force) : { ok: true, accounts: [] };
+    },
+    getAccounts: function (st) {
+      return typeof normalizeChatGptAccounts === 'function' ? normalizeChatGptAccounts(st) : [];
+    },
+    getMetaText: function (st, count) {
+      if (st && st.loginInProgress) return 'Signing in...';
+      if (st && st.ok === false) return 'Bridge unavailable';
+      return count > 0 ? (count + ' saved') : 'Not connected';
+    },
+    isAddDisabled: function (st) { return !!(st && (st.loginInProgress || st.ok === false)); },
+    onAdd: function (ctx) {
+      modalState.showChatGptAddForm = true;
+      modalState.chatgptStatusMsg = '';
+      modalState.chatgptStatusKind = '';
+      if (ctx && typeof ctx.rerender === 'function') ctx.rerender();
+      if (ctx && ctx.body) {
+        setTimeout(function () {
+          var input = ctx.body.querySelector('[data-agy-chatgpt-input="primary"]') || ctx.body.querySelector('.agy-ga-input');
+          if (input && typeof input.focus === 'function') {
+            try { input.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (_) {}
+            input.focus();
+          }
+        }, 20);
+      }
+    }
+  });
+
+  registerAccountProvider({
+    id: 'claude',
+    label: 'Claude',
+    pickerSub: 'Official Claude Console API keys & multi-account switcher',
+    dotCls: 'claude',
+    avatarCls: 'provider-claude',
+    order: 60,
+    getState: function (force) {
+      return typeof fetchClaudeState === 'function' ? fetchClaudeState(!!force) : { ok: true, accounts: [] };
+    },
+    getAccounts: function (st) {
+      return typeof normalizeClaudeAccounts === 'function' ? normalizeClaudeAccounts(st) : [];
+    },
+    getMetaText: function (st, count) {
+      if (st && st.loginInProgress) return 'Signing in...';
+      if (st && st.ok === false) return 'Bridge unavailable';
+      return count > 0 ? (count + ' saved') : 'Not connected';
+    },
+    isAddDisabled: function (st) { return !!(st && (st.loginInProgress || st.ok === false)); },
+    onAdd: function (ctx) {
+      modalState.showClaudeAddForm = true;
+      modalState.claudeStatusMsg = '';
+      modalState.claudeStatusKind = '';
+      if (ctx && typeof ctx.rerender === 'function') ctx.rerender();
+      if (ctx && ctx.body) {
+        setTimeout(function () {
+          var input = ctx.body.querySelector('[data-agy-claude-input="key"]') || ctx.body.querySelector('.agy-ga-input');
+          if (input && typeof input.focus === 'function') {
+            try { input.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (_) {}
+            input.focus();
+          }
+        }, 20);
+      }
+    }
+  });
 }
 
 registerBuiltInAccountProviders();

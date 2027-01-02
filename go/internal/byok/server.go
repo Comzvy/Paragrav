@@ -548,7 +548,7 @@ func collectAttemptSecrets(cand *ProfileSpec, sanitizedCustom map[string]string)
 			secrets = append(secrets, k)
 		}
 		if cand.RawJSON != nil {
-			for _, metaSecretKey := range []string{"xaiRefreshToken", "xaiOAuthClientSecret", "xaiManagementKey"} {
+			for _, metaSecretKey := range []string{"xaiRefreshToken", "xaiOAuthClientSecret", "xaiManagementKey", "chatgptRefreshToken"} {
 				if s := strings.TrimSpace(asString(cand.RawJSON[metaSecretKey])); s != "" {
 					secrets = append(secrets, s)
 				}
@@ -688,7 +688,7 @@ func buildCatalogModelEntry(
 	}
 	desiredMaxOutputTokens := maxOutputTokens
 	if desiredMaxOutputTokens <= 0 {
-		desiredMaxOutputTokens = 16384
+		desiredMaxOutputTokens = DefaultCloudMaxOutputTokens
 	}
 	// language_server computes MaxTokenLimit = contextWindow - 40000 and requires
 	// MaxTokenLimit <= contextWindow - maxOutputTokens, so cap published maxOutputTokens at 32768.
@@ -737,6 +737,10 @@ func buildCatalogModelEntry(
 		}
 		if thinkingBudget > 16384 {
 			thinkingBudget = 16384
+		}
+		maxThinking := effectiveMaxOutputTokens / 2
+		if maxThinking > 0 && thinkingBudget > maxThinking {
+			thinkingBudget = maxThinking
 		}
 		info["thinkingBudget"] = thinkingBudget
 	}
@@ -866,7 +870,7 @@ func BuildActiveByokEntries(cfg map[string]any, slotMap map[string]int, health *
 						maxOutputTokens = 4096
 					}
 				} else {
-					maxOutputTokens = 16384
+					maxOutputTokens = DefaultCloudMaxOutputTokens
 				}
 			}
 
@@ -1407,6 +1411,7 @@ type HybridProxyServer struct {
 	getExternalState    func() (map[string]any, map[string]int)
 	health              *AiProfileHealth
 	telemetry           *TelemetryStore
+	outputLimits        *OutputLimitTracker
 	activeGoogleAccount func() (id, label string)
 	logger              Logger
 
@@ -1507,6 +1512,7 @@ func NewHybridProxyServer(opts ServerOptions) (*HybridProxyServer, error) {
 		getExternalState:    opts.GetState,
 		health:              health,
 		telemetry:           NewTelemetryStore(DefaultTelemetryPathForConfig(opts.ConfigPath)),
+		outputLimits:        NewOutputLimitTracker(),
 		activeGoogleAccount: opts.ActiveGoogleAccount,
 		logger:              logger,
 		ensureLocalModel:    opts.EnsureLocalModel,
@@ -1948,6 +1954,113 @@ func (s *HybridProxyServer) resolveFreshXaiAPIKey(ctx context.Context, cand *Pro
 	}
 	key, err := EnsureFreshXaiAccessToken(ctx, cand, func(profileID, accessToken, refreshToken, expiresAt string) error {
 		return s.persistXaiTokens(profileID, accessToken, refreshToken, expiresAt)
+	})
+	if err != nil {
+		return "", nil, err
+	}
+	if key != cand.APIKey && key != "" {
+		return key, []string{key}, nil
+	}
+	return key, nil, nil
+}
+
+func (s *HybridProxyServer) persistChatGptTokens(profileID, accessToken, refreshToken, expiresAt string, earliestRefreshAt int64) error {
+	profileID = strings.TrimSpace(profileID)
+	accessToken = strings.TrimSpace(accessToken)
+	if profileID == "" || accessToken == "" {
+		return nil
+	}
+	updateConfig := func(cfg map[string]any) {
+		profs, ok := cfg["profiles"].([]any)
+		if !ok {
+			return
+		}
+		for _, item := range profs {
+			p, ok := item.(map[string]any)
+			if !ok || strings.TrimSpace(asString(p["id"])) != profileID {
+				continue
+			}
+			p["apiKey"] = accessToken
+			if strings.TrimSpace(refreshToken) != "" {
+				p["chatgptRefreshToken"] = strings.TrimSpace(refreshToken)
+			}
+			if strings.TrimSpace(expiresAt) != "" {
+				p["chatgptTokenExpiresAt"] = strings.TrimSpace(expiresAt)
+			}
+			if earliestRefreshAt > 0 {
+				p["chatgptEarliestRefreshAt"] = strconv.FormatInt(earliestRefreshAt, 10)
+			}
+			break
+		}
+	}
+
+	if !s.persistSlots || s.configPath == "" {
+		s.stateMu.Lock()
+		updateConfig(s.state.config)
+		s.stateMu.Unlock()
+		return nil
+	}
+
+	s.persistMu.Lock()
+	defer s.persistMu.Unlock()
+
+	var cfg map[string]any
+	var slotMap map[string]int
+	loaded, loadErr := LoadStoredState(s.configPath)
+	if loadErr == nil && loaded != nil && loaded.Exists {
+		cfg = loaded.Config
+		slotMap = loaded.SlotMap
+	} else {
+		s.stateMu.Lock()
+		cfg = deepCloneMap(s.state.config)
+		slotMap = make(map[string]int, len(s.state.slotMap))
+		for k, v := range s.state.slotMap {
+			slotMap[k] = v
+		}
+		s.stateMu.Unlock()
+	}
+	if cfg == nil {
+		cfg = MigrateAndNormalizeConfig(nil)
+	}
+	updateConfig(cfg)
+
+	saved, err := SaveStoredState(s.configPath, cfg, slotMap)
+	if err != nil {
+		return err
+	}
+
+	var meta fileMeta
+	hasMeta := false
+	if info, statErr := os.Stat(s.configPath); statErr == nil {
+		meta = statPathMeta(s.configPath, info)
+		hasMeta = true
+	}
+	normalized := MigrateAndNormalizeConfig(cfg)
+	s.stateMu.Lock()
+	if hasMeta {
+		s.state.mtimeNs = meta.mtimeNs
+		s.state.ctimeNs = meta.ctimeNs
+		s.state.size = meta.size
+		s.state.ino = meta.ino
+	}
+	s.state.config = normalized
+	s.state.configHash = saved.ConfigHash
+	s.stateMu.Unlock()
+	return nil
+}
+
+func (s *HybridProxyServer) resolveFreshChatGptAPIKey(ctx context.Context, cand *ProfileSpec) (string, []string, error) {
+	if cand == nil {
+		return "", nil, nil
+	}
+	if !strings.EqualFold(strings.TrimSpace(cand.ProviderID), "chatgpt") {
+		return cand.APIKey, nil, nil
+	}
+	if cand.RawJSON != nil && !strings.EqualFold(strings.TrimSpace(asString(cand.RawJSON["chatgptAuthMode"])), "oauth") {
+		return cand.APIKey, nil, nil
+	}
+	key, err := EnsureFreshChatGptAccessToken(ctx, cand, func(profileID, accessToken, refreshToken, expiresAt string, earliestRefreshAt int64) error {
+		return s.persistChatGptTokens(profileID, accessToken, refreshToken, expiresAt, earliestRefreshAt)
 	})
 	if err != nil {
 		return "", nil, err
@@ -2568,6 +2681,28 @@ func (s *HybridProxyServer) executeByokAttempt(
 		effectiveAPIKey = freshKey
 		activeSecrets = append(activeSecrets, extraSecrets...)
 	}
+	if strings.EqualFold(strings.TrimSpace(cand.ProviderID), "chatgpt") {
+		freshKey, extraSecrets, refreshErr := s.resolveFreshChatGptAPIKey(ctx, cand)
+		if refreshErr != nil {
+			if ctx.Err() != nil {
+				return attemptResult{outcome: "COMMITTED_ERROR"}
+			}
+			errBytes, _ := marshalJSONNoEscape(map[string]any{
+				"error": map[string]any{
+					"message": "ChatGPT OAuth token refresh failed: " + RedactSensitiveTokens(refreshErr.Error(), activeSecrets),
+					"code":    http.StatusUnauthorized,
+				},
+			})
+			return attemptResult{
+				outcome:     "TERMINAL_ERROR",
+				httpStatus:  http.StatusUnauthorized,
+				contentType: "application/json; charset=utf-8",
+				errorBody:   string(errBytes),
+			}
+		}
+		effectiveAPIKey = freshKey
+		activeSecrets = append(activeSecrets, extraSecrets...)
+	}
 
 	// On-demand auto-start for Paragrav-managed Local AI (llama-server.exe) BEFORE
 	// probing /props or dialing chat/completions.
@@ -2620,6 +2755,18 @@ func (s *HybridProxyServer) executeByokAttempt(
 			setHTTPHeaderCaseInsensitive(reqHeaders, "x-cli-environment", "production")
 			setHTTPHeaderCaseInsensitive(reqHeaders, "x-cli-surface", "desktop")
 			setHTTPHeaderCaseInsensitive(reqHeaders, "x-cli-surface-version", CommandCodeSurfaceVersion)
+		}
+	case "openai_responses":
+		targetURL, buildErr = ResolveOpenAIResponsesURL(cand.BaseURL)
+		if buildErr == nil {
+			sessionKey := deriveConversationCacheSessionKey(innerGeminiReq)
+			outPayload, buildErr = GeminiToOpenAIResponsesRequest(innerGeminiReq, actualModelID, effectiveEffort, sessionKey)
+		}
+		if buildErr == nil {
+			setHTTPHeaderCaseInsensitive(reqHeaders, "Accept", "text/event-stream")
+			if effectiveAPIKey != "" {
+				setHTTPHeaderCaseInsensitive(reqHeaders, "Authorization", "Bearer "+effectiveAPIKey)
+			}
 		}
 	case "genai":
 		var safeGenAIModel string
@@ -2743,11 +2890,15 @@ func (s *HybridProxyServer) executeByokAttempt(
 		maxLocalAttempts = 2
 	}
 
+	localOverflowRetried := false
+	outputCapRetriesUsed := 0
+	maxAttempts := maxLocalAttempts + 2
+
 	var resp *http.Response
 	var cancel context.CancelFunc
 	var ce string
 
-	for localAttempt := 0; localAttempt < maxLocalAttempts; localAttempt++ {
+	for localAttempt := 0; localAttempt < maxAttempts; localAttempt++ {
 		var openErr error
 		resp, cancel, openErr = s.openHTTPRequest(ctx, targetURL, http.MethodPost, reqHeaders, outBytes, timeout, isStream)
 		if openErr != nil {
@@ -2821,8 +2972,9 @@ func (s *HybridProxyServer) executeByokAttempt(
 			}
 		}
 
-		if localAttempt == 0 && maxLocalAttempts > 1 {
+		if !localOverflowRetried && localAttempt == 0 && maxLocalAttempts > 1 {
 			if overflow := ParseContextOverflowError(status, errBody); overflow != nil {
+				localOverflowRetried = true
 				tighterCtx := ComputeTighterRetryContextBudget(overflow, currentLocalCtxBudget)
 				s.logger.Warn(fmt.Sprintf(
 					"Local model context overflow (n_ctx=%d, n_prompt=%d); retrying once with tighter budget %d",
@@ -2845,6 +2997,29 @@ func (s *HybridProxyServer) executeByokAttempt(
 						approxPromptTokens = est
 					}
 					continue
+				}
+			}
+		}
+
+		if !isLocal && outputCapRetriesUsed < 2 {
+			curCap := GetPayloadOutputTokenCap(proto, outPayload)
+			if curCap <= 0 {
+				curCap = DefaultCloudMaxOutputTokens
+			}
+			if newCap, okCap := ParseMaxOutputTokensLimitError(status, errBody, curCap); okCap {
+				outputCapRetriesUsed++
+				if s.outputLimits != nil {
+					s.outputLimits.RecordCap(cand.ID, actualModelID, newCap)
+				}
+				if _, changed := ApplyPayloadOutputTokenCap(proto, outPayload, newCap); changed {
+					if reBytes, reErr := marshalJSONNoEscape(outPayload); reErr == nil {
+						outBytes = reBytes
+						s.logger.Warn(fmt.Sprintf(
+							"BYOK outbound max output tokens rejected by upstream (HTTP %d, %s/%s); retrying with %d (%d/2)",
+							status, cand.ID, actualModelID, newCap, outputCapRetriesUsed,
+						))
+						continue
+					}
 				}
 			}
 		}
@@ -2934,6 +3109,8 @@ func (s *HybridProxyServer) executeByokAttempt(
 		switch proto {
 		case "commandcode":
 			streamErr = StreamCommandCodeNDJSONToCloudCode(decodedStream, emit, streamOpts)
+		case "openai_responses":
+			streamErr = StreamOpenAIResponsesToGemini(decodedStream, emit, streamOpts)
 		case "genai":
 			streamErr = WrapGenAISSEToCloudCode(decodedStream, emit, streamOpts)
 		case "anthropic":
@@ -2970,6 +3147,24 @@ func (s *HybridProxyServer) executeByokAttempt(
 
 	if proto == "commandcode" {
 		ccObj, convErr := ConvertCommandCodeNDJSONToCloudCode(bodyBuf, approxPromptTokens)
+		if convErr != nil {
+			decision := ClassifyNetworkFailure(convErr, cooldownMs, activeSecrets)
+			return attemptResult{
+				outcome:     "FAILOVER_RETRYABLE",
+				decision:    &decision,
+				httpStatus:  http.StatusBadGateway,
+				contentType: "application/json; charset=utf-8",
+			}
+		}
+		writeJSONResponse(w, http.StatusOK, ccObj, nil)
+		return attemptResult{outcome: "SUCCEEDED", httpStatus: http.StatusOK}
+	}
+	if proto == "openai_responses" {
+		streamOpts := StreamOptions{
+			ApproxPromptTokens: approxPromptTokens,
+			MaxLineBytes:       MaxSSELineBytes,
+		}
+		ccObj, convErr := CollectOpenAIResponsesToGemini(bytes.NewReader(bodyBuf), streamOpts)
 		if convErr != nil {
 			decision := ClassifyNetworkFailure(convErr, cooldownMs, activeSecrets)
 			return attemptResult{
@@ -3150,6 +3345,23 @@ func (s *HybridProxyServer) proxyByokInference(
 				// If the chosen title model cannot disable reasoning, give enough output
 				// headroom so thinking does not consume the full title budget.
 				attemptGeminiReq = capTitleGenMaxOutputTokens(innerGeminiReq, 2048)
+			}
+		}
+		if !isTitleReq && !IsLocalProfile(cand) {
+			if isOutRetry, retriesLeft := DetectOutputTokenLimitRetry(innerGeminiReq); isOutRetry {
+				effectiveEffort = StepDownEffortForOutputRetry(effectiveEffort, retriesLeft, candEfforts, hasEfforts)
+				attemptGeminiReq = ApplyOutputLimitRecoveryReminder(attemptGeminiReq)
+				s.logger.Warn(fmt.Sprintf(
+					"BYOK output-limit retry detected (retries remaining=%d) on model=%s; stepping down effort to %q and injecting recovery guidance",
+					retriesLeft, actualModelID, effectiveEffort,
+				))
+			}
+			learnedCap := 0
+			if s.outputLimits != nil {
+				learnedCap = s.outputLimits.Get(cand.ID, actualModelID)
+			}
+			if effMaxOut := ResolveEffectiveOutboundMaxTokens(cand, actualModelID, attemptGeminiReq, learnedCap); effMaxOut > 0 {
+				attemptGeminiReq = ApplyOutboundMaxOutputTokens(attemptGeminiReq, effMaxOut)
 			}
 		}
 
@@ -3488,6 +3700,11 @@ func (s *HybridProxyServer) handleModelInference(
 		tw := NewTitleSanitizingResponseWriter(w, isStreamingPath(subPath), MaxConversationTitleRunes)
 		defer tw.Finish()
 		outW = tw
+	} else if isOutRetry, _ := DetectOutputTokenLimitRetry(reqJSON); isOutRetry {
+		reqJSON = ApplyOutputLimitRecoveryReminder(reqJSON)
+		if rewritten, err := marshalJSONNoEscape(reqJSON); err == nil {
+			plainBodyBuf = rewritten
+		}
 	}
 	return s.forwardToGoogleUpstream(ctx, r, outW, subPath, plainBodyBuf, model)
 }

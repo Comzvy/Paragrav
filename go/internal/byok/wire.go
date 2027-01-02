@@ -2146,7 +2146,7 @@ func GeminiToAnthropicRequest(
 					if mt, ok := asInt(m["maxOutputTokens"]); ok && mt > 0 {
 						modelMaxOutput = mt
 					} else {
-						modelMaxOutput = 16384
+						modelMaxOutput = DefaultCloudMaxOutputTokens
 					}
 					break
 				}
@@ -2157,7 +2157,7 @@ func GeminiToAnthropicRequest(
 		maxTokens = modelMaxOutput
 	}
 	if maxTokens <= 0 {
-		maxTokens = 16384
+		maxTokens = DefaultCloudMaxOutputTokens
 	}
 
 	normEffort := NormalizeEffortValue(reasoningEffort)

@@ -97,7 +97,7 @@ type Options struct {
 
 // Dispatcher implements contracts.BridgeDispatcher for all window.Android
 // methods (88 baseline + multi-account + client storage + OpenCode switcher)
-// plus the 15 Windows desktop shell, preference, notification & remote host methods (134 total).
+// plus the 15 Windows desktop shell, preference, notification & remote host methods (145 total).
 type Dispatcher struct {
 	paths          *config.Paths
 	prefs          *config.PrefsStore
@@ -132,6 +132,7 @@ type Dispatcher struct {
 	commandCodeLoginInProgress atomic.Bool
 	openCodeLoginInProgress    atomic.Bool
 	xaiLoginInProgress         atomic.Bool
+	chatGptLoginInProgress     atomic.Bool
 	coreConfigMu               sync.Mutex
 	coreRestartMu  sync.Mutex
 	loopbackClient *http.Client
@@ -703,6 +704,25 @@ func (d *Dispatcher) registerAllMethods() {
 	d.register("removeXaiAccount", true, "bool", false, d.handleRemoveXaiAccount)
 	d.register("saveXaiBillingConfig", true, "bool", false, d.handleSaveXaiBillingConfig)
 	d.register("syncXaiQuota", true, "bool", false, d.handleSyncXaiQuota)
+
+	// ---------------------------------------------------------------------------
+	// 5e. ChatGPT Account (6 methods)
+	// ---------------------------------------------------------------------------
+	d.register("getChatGptAccounts", true, "json", UnauthorizedJSON, d.handleGetChatGptAccounts)
+	d.register("beginChatGptOAuthLogin", true, "bool", false, d.handleBeginChatGptOAuthLogin)
+	d.register("addChatGptApiKey", true, "bool", false, d.handleAddChatGptApiKey)
+	d.register("openChatGptConsole", true, "bool", false, d.handleOpenChatGptConsole)
+	d.register("switchChatGptAccount", true, "bool", false, d.handleSwitchChatGptAccount)
+	d.register("removeChatGptAccount", true, "bool", false, d.handleRemoveChatGptAccount)
+
+	// ---------------------------------------------------------------------------
+	// 5f. Claude Console Multi-Account (5 methods)
+	// ---------------------------------------------------------------------------
+	d.register("getClaudeAccounts", true, "json", UnauthorizedJSON, d.handleGetClaudeAccounts)
+	d.register("addClaudeApiKey", true, "bool", false, d.handleAddClaudeApiKey)
+	d.register("openClaudeConsole", true, "bool", false, d.handleOpenClaudeConsole)
+	d.register("switchClaudeAccount", true, "bool", false, d.handleSwitchClaudeAccount)
+	d.register("removeClaudeAccount", true, "bool", false, d.handleRemoveClaudeAccount)
 
 	// -------------------------------------------------------------------------
 	// 6. Voice (7 methods)
@@ -3391,6 +3411,758 @@ func (d *Dispatcher) saveXaiAccount(creds byok.XaiCredentials) bool {
 
 func (d *Dispatcher) updateXaiConfig(mutator func(cfg map[string]any) bool) bool {
 	return d.updateOpenCodeConfig(mutator)
+}
+
+// ---------------------------------------------------------------------------
+// 5e. ChatGPT Account Handlers (6 methods)
+// ---------------------------------------------------------------------------
+
+func (d *Dispatcher) handleGetChatGptAccounts(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	cfg := d.currentAIConfig()
+	activeID, _ := cfg["activeProfileId"].(string)
+	activeProvider, _ := cfg["activeProvider"].(string)
+	hybridActive := !strings.EqualFold(activeProvider, "chatgpt") || strings.TrimSpace(activeID) == ""
+	profiles := byok.ExtractSpecs(cfg)
+	type chatGptAccount struct {
+		id                string
+		name              string
+		authMode          string
+		email             string
+		userID            string
+		userName          string
+		planType          string
+		keyName           string
+		authAt            string
+		tokenExpiresAt    string
+		earliestRefreshAt int64
+		hasRefreshToken   bool
+		clientID          string
+		active            bool
+		enabled           bool
+		priority          int
+	}
+	accounts := make([]chatGptAccount, 0)
+	for _, sp := range profiles {
+		if !strings.EqualFold(sp.ProviderID, "chatgpt") || strings.TrimSpace(sp.APIKey) == "" {
+			continue
+		}
+		raw := sp.RawJSON
+		authMode := strings.ToLower(strings.TrimSpace(asStringValue(raw["chatgptAuthMode"])))
+		if authMode == "" {
+			authMode = "oauth"
+		}
+		email := strings.TrimSpace(asStringValue(raw["chatgptEmail"]))
+		if email == "" {
+			email = strings.TrimSpace(asStringValue(raw["email"]))
+		}
+		name := strings.TrimSpace(sp.Name)
+		if name == "" {
+			name = "ChatGPT Account"
+		}
+		earliest, _ := asInt64Value(raw["chatgptEarliestRefreshAt"])
+		accounts = append(accounts, chatGptAccount{
+			id:                sp.ID,
+			name:              name,
+			authMode:          authMode,
+			email:             email,
+			userID:            strings.TrimSpace(asStringValue(raw["chatgptUserId"])),
+			userName:          strings.TrimSpace(asStringValue(raw["chatgptUserName"])),
+			planType:          strings.TrimSpace(asStringValue(raw["chatgptPlanType"])),
+			keyName:           strings.TrimSpace(asStringValue(raw["chatgptKeyName"])),
+			authAt:            strings.TrimSpace(asStringValue(raw["chatgptAuthenticatedAt"])),
+			tokenExpiresAt:    strings.TrimSpace(asStringValue(raw["chatgptTokenExpiresAt"])),
+			earliestRefreshAt: earliest,
+			hasRefreshToken:   strings.TrimSpace(asStringValue(raw["chatgptRefreshToken"])) != "",
+			clientID:          strings.TrimSpace(asStringValue(raw["chatgptOAuthClientId"])),
+			active:            sp.ID == activeID && !hybridActive,
+			enabled:           sp.Enabled,
+			priority:          sp.Priority,
+		})
+	}
+	sort.SliceStable(accounts, func(i, j int) bool { return accounts[i].priority < accounts[j].priority })
+	arr := make([]map[string]any, 0, len(accounts))
+	activeAccountID := ""
+	activeAccountName := ""
+	for _, a := range accounts {
+		if a.active {
+			activeAccountID = a.id
+			activeAccountName = a.name
+		}
+		arr = append(arr, map[string]any{
+			"id":                a.id,
+			"name":              a.name,
+			"authMode":          a.authMode,
+			"email":             a.email,
+			"userId":            a.userID,
+			"userName":          a.userName,
+			"planType":          a.planType,
+			"keyName":           a.keyName,
+			"authenticatedAt":   a.authAt,
+			"tokenExpiresAt":    a.tokenExpiresAt,
+			"earliestRefreshAt": a.earliestRefreshAt,
+			"hasRefreshToken":   a.hasRefreshToken,
+			"clientId":          a.clientID,
+			"active":            a.active,
+			"enabled":           a.enabled,
+			"priority":          a.priority,
+		})
+	}
+	payload := map[string]any{
+		"ok":                true,
+		"connected":         activeAccountID != "",
+		"signedIn":          activeAccountID != "",
+		"loginInProgress":   d.chatGptLoginInProgress.Load(),
+		"activeAccountId":   activeAccountID,
+		"activeAccountName": activeAccountName,
+		"accounts":          arr,
+	}
+	b, _ := json.Marshal(payload)
+	return okJSON(string(b))
+}
+
+func (d *Dispatcher) handleBeginChatGptOAuthLogin(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	optionsRaw := ""
+	if len(args) > 1 {
+		optionsRaw, _ = decodeStringArg(args, 1)
+	}
+	clientID := ""
+	callbackPortRaw := ""
+	if trimmed := strings.TrimSpace(optionsRaw); trimmed != "" {
+		var opt map[string]any
+		if err := json.Unmarshal([]byte(trimmed), &opt); err == nil {
+			clientID = strings.TrimSpace(asStringValue(opt["clientId"]))
+			callbackPortRaw = strings.TrimSpace(asStringValue(opt["callbackPort"]))
+		}
+	}
+	if !d.chatGptLoginInProgress.CompareAndSwap(false, true) {
+		return okBool(false)
+	}
+	d.runAsync(func() {
+		defer d.chatGptLoginInProgress.Store(false)
+		port := 0
+		if p, err := byok.ValidateChatGptCallbackPort(callbackPortRaw); err == nil {
+			port = p
+		} else {
+			d.publishEvent(CallbackChatGptLoginResult, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		cfgDir := ""
+		if d.paths != nil {
+			cfgDir = d.paths.ConfigDir
+		}
+		creds, models, err := byok.RunChatGptOAuthLogin(d.bgContext(), byok.ChatGptOAuthLoginOptions{
+			ClientID:     clientID,
+			ConfigDir:    cfgDir,
+			AuthorizeURL: byok.ChatGptAuthorizeURL,
+			TokenURL:     byok.ChatGptTokenURL,
+			ModelsURL:    byok.ChatGptModelsURL,
+			Port:         port,
+			OnLoginURL: func(loginURL string) {
+				if d.host != nil {
+					_ = d.host.OpenExternalURL(loginURL)
+				}
+				d.publishEvent(CallbackChatGptLoginResult, map[string]any{"ok": false, "loginUrl": loginURL})
+			},
+		})
+		if err != nil {
+			d.publishEvent(CallbackChatGptLoginResult, map[string]any{"ok": false, "error": byok.RedactSecrets(err.Error(), clientID)})
+			return
+		}
+		ok := d.saveChatGptAccount(*creds, models)
+		saveErr := ""
+		if !ok {
+			saveErr = "Failed to save ChatGPT account to local configuration."
+		}
+		d.publishEvent(CallbackChatGptLoginResult, map[string]any{
+			"ok":       ok,
+			"authMode": creds.AuthMode,
+			"email":    strings.TrimSpace(creds.Email),
+			"userName": strings.TrimSpace(creds.UserName),
+			"error":    saveErr,
+		})
+	})
+	return okBool(true)
+}
+
+func (d *Dispatcher) handleAddChatGptApiKey(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	apiKey, _ := decodeStringArg(args, 1)
+	label, _ := decodeStringArg(args, 2)
+	apiKey = strings.TrimSpace(apiKey)
+	label = strings.TrimSpace(label)
+	if apiKey == "" {
+		return okBool(false)
+	}
+	d.runAsync(func() {
+		creds, models, err := byok.ValidateChatGptAccessToken(d.bgContext(), byok.ChatGptModelsURL, apiKey)
+		if err != nil {
+			d.publishEvent(CallbackChatGptLoginResult, map[string]any{"ok": false, "error": byok.RedactSecrets(err.Error(), apiKey)})
+			return
+		}
+		creds.KeyName = label
+		ok := d.saveChatGptAccount(*creds, models)
+		saveErr := ""
+		if !ok {
+			saveErr = "Failed to save ChatGPT API key to local configuration."
+		}
+		d.publishEvent(CallbackChatGptLoginResult, map[string]any{
+			"ok":       ok,
+			"authMode": "api_key",
+			"name":     label,
+			"email":    "",
+			"error":    saveErr,
+		})
+	})
+	return okBool(true)
+}
+
+func (d *Dispatcher) handleOpenChatGptConsole(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	if d.host == nil {
+		return okBool(false)
+	}
+	opened := d.host.OpenExternalURL(byok.ChatGptConsoleURL) == nil
+	if opened {
+		d.publishEvent(CallbackChatGptLoginResult, map[string]any{"ok": true, "consoleUrl": byok.ChatGptConsoleURL})
+	} else {
+		d.publishEvent(CallbackChatGptLoginResult, map[string]any{"ok": false, "error": "Could not open OpenAI Platform console in browser"})
+	}
+	return okBool(opened)
+}
+
+func (d *Dispatcher) handleSwitchChatGptAccount(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	id, _ := decodeStringArg(args, 1)
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return okBool(false)
+	}
+	ok := d.updateXaiConfig(func(cfg map[string]any) bool {
+		profiles, _ := cfg["profiles"].([]any)
+		for _, raw := range profiles {
+			p, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			if asStringValue(p["id"]) == id &&
+				strings.EqualFold(asStringValue(p["providerId"]), "chatgpt") &&
+				strings.TrimSpace(asStringValue(p["apiKey"])) != "" {
+				p["enabled"] = true
+				cfg["activeProfileId"] = id
+				cfg["activeProvider"] = "chatgpt"
+				cfg["enabled"] = true
+				return true
+			}
+		}
+		return false
+	})
+	return okBool(ok)
+}
+
+func (d *Dispatcher) handleRemoveChatGptAccount(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	id, _ := decodeStringArg(args, 1)
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return okBool(false)
+	}
+	ok := d.updateXaiConfig(func(cfg map[string]any) bool {
+		profiles, _ := cfg["profiles"].([]any)
+		kept := make([]any, 0, len(profiles))
+		removedActive := false
+		activeID := asStringValue(cfg["activeProfileId"])
+		removedAny := false
+		for _, raw := range profiles {
+			p, ok := raw.(map[string]any)
+			if !ok {
+				kept = append(kept, raw)
+				continue
+			}
+			if strings.EqualFold(asStringValue(p["providerId"]), "chatgpt") && asStringValue(p["id"]) == id {
+				if asStringValue(p["id"]) == activeID {
+					removedActive = true
+				}
+				removedAny = true
+				continue
+			}
+			kept = append(kept, p)
+		}
+		if !removedAny {
+			return false
+		}
+		for i, raw := range kept {
+			if p, ok := raw.(map[string]any); ok {
+				p["priority"] = i
+			}
+		}
+		cfg["profiles"] = kept
+		if removedActive {
+			if len(kept) > 0 {
+				if first, ok := kept[0].(map[string]any); ok {
+					cfg["activeProfileId"] = asStringValue(first["id"])
+				} else {
+					cfg["activeProfileId"] = ""
+				}
+			} else {
+				cfg["activeProfileId"] = ""
+			}
+		}
+		return true
+	})
+	return okBool(ok)
+}
+
+func (d *Dispatcher) saveChatGptAccount(creds byok.ChatGptCredentials, discoveredModels []any) bool {
+	return d.updateXaiConfig(func(cfg map[string]any) bool {
+		apiKey := strings.TrimSpace(creds.APIKey)
+		if apiKey == "" {
+			return false
+		}
+		uid := strings.TrimSpace(creds.UserID)
+		userName := strings.TrimSpace(creds.UserName)
+		email := strings.TrimSpace(creds.Email)
+		identity := email
+		if identity == "" && strings.Contains(userName, "@") {
+			identity = userName
+		}
+		if identity == "" {
+			if uid != "" {
+				identity = uid
+			} else {
+				identity = "chatgpt-" + shortCommandCodeHash(apiKey)
+			}
+		}
+		authMode := strings.ToLower(strings.TrimSpace(creds.AuthMode))
+		if authMode == "" {
+			authMode = "oauth"
+		}
+		displayName := "ChatGPT Account"
+		if email != "" {
+			displayName = "ChatGPT (" + email + ")"
+		} else if userName != "" {
+			displayName = "ChatGPT (" + userName + ")"
+		} else if !strings.HasPrefix(identity, "chatgpt-") {
+			displayName = "ChatGPT (" + identity + ")"
+		}
+
+		profiles, _ := cfg["profiles"].([]any)
+		var target map[string]any
+		for _, raw := range profiles {
+			p, ok := raw.(map[string]any)
+			if !ok || !strings.EqualFold(asStringValue(p["providerId"]), "chatgpt") {
+				continue
+			}
+			if strings.TrimSpace(asStringValue(p["apiKey"])) == apiKey {
+				target = p
+				break
+			}
+		}
+		if target == nil {
+			for _, raw := range profiles {
+				p, ok := raw.(map[string]any)
+				if !ok || !strings.EqualFold(asStringValue(p["providerId"]), "chatgpt") {
+					continue
+				}
+				pUser := strings.TrimSpace(asStringValue(p["chatgptUserId"]))
+				pEmail := strings.TrimSpace(asStringValue(p["chatgptEmail"]))
+				if pUser == "" && pEmail == "" {
+					continue
+				}
+				if uid != "" && pUser != "" && pUser == uid {
+					target = p
+					break
+				}
+				if email != "" && pEmail != "" && strings.EqualFold(pEmail, email) {
+					target = p
+					break
+				}
+			}
+		}
+		models := discoveredModels
+		if len(models) == 0 {
+			if providers, ok := cfg["providers"].(map[string]any); ok {
+				if cp, ok := providers["chatgpt"].(map[string]any); ok {
+					models, _ = cp["models"].([]any)
+				}
+			}
+		}
+		if len(models) == 0 {
+			models = byok.ChatGptDefaultModels()
+		}
+		if target == nil {
+			base := "prof_chatgpt_" + shortCommandCodeHash(identity)
+			uniqueID := base
+			suffix := 1
+			for findProfileMapByID(profiles, uniqueID) != nil {
+				uniqueID = base + "_" + strconv.Itoa(suffix)
+				suffix++
+			}
+			target = map[string]any{
+				"id":            uniqueID,
+				"priority":      len(profiles),
+				"customHeaders": map[string]any{},
+				"models":        models,
+				"enabled":       true,
+			}
+			profiles = append(profiles, target)
+		}
+		target["name"] = displayName
+		target["providerId"] = "chatgpt"
+		target["apiKey"] = apiKey
+		target["baseUrl"] = byok.ChatGptAPIBaseURL
+		if authMode == "api_key" {
+			target["wireProtocol"] = "openai"
+		} else {
+			target["wireProtocol"] = "openai_responses"
+		}
+		target["enabled"] = true
+		target["models"] = models
+		target["chatgptAuthMode"] = authMode
+		if email != "" {
+			target["chatgptEmail"] = email
+		}
+		if uid != "" {
+			target["chatgptUserId"] = uid
+		}
+		if userName != "" {
+			target["chatgptUserName"] = userName
+		}
+		if strings.TrimSpace(creds.PlanType) != "" {
+			target["chatgptPlanType"] = strings.TrimSpace(creds.PlanType)
+		}
+		if strings.TrimSpace(creds.KeyName) != "" {
+			target["chatgptKeyName"] = strings.TrimSpace(creds.KeyName)
+		}
+		authAt := strings.TrimSpace(creds.AuthenticatedAt)
+		if authAt == "" {
+			authAt = time.Now().UTC().Format(time.RFC3339)
+		}
+		target["chatgptAuthenticatedAt"] = authAt
+		if strings.TrimSpace(creds.RefreshToken) != "" {
+			target["chatgptRefreshToken"] = strings.TrimSpace(creds.RefreshToken)
+		}
+		if strings.TrimSpace(creds.TokenExpiresAt) != "" {
+			target["chatgptTokenExpiresAt"] = strings.TrimSpace(creds.TokenExpiresAt)
+		}
+		if creds.EarliestRefreshAt > 0 {
+			target["chatgptEarliestRefreshAt"] = strconv.FormatInt(creds.EarliestRefreshAt, 10)
+		}
+		if strings.TrimSpace(creds.OAuthClientID) != "" {
+			target["chatgptOAuthClientId"] = strings.TrimSpace(creds.OAuthClientID)
+		}
+		for i, raw := range profiles {
+			if p, ok := raw.(map[string]any); ok {
+				p["priority"] = i
+			}
+		}
+		cfg["profiles"] = profiles
+		cfg["activeProfileId"] = asStringValue(target["id"])
+		cfg["activeProvider"] = "chatgpt"
+		cfg["enabled"] = true
+		return true
+	})
+}
+
+// ---------------------------------------------------------------------------
+// 5f. Claude Console Multi-Account Handlers (5 methods)
+// ---------------------------------------------------------------------------
+
+func (d *Dispatcher) handleGetClaudeAccounts(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	cfg := d.currentAIConfig()
+	activeID, _ := cfg["activeProfileId"].(string)
+	activeProvider, _ := cfg["activeProvider"].(string)
+	hybridActive := !strings.EqualFold(activeProvider, "anthropic") || strings.TrimSpace(activeID) == ""
+	profiles := byok.ExtractSpecs(cfg)
+	type claudeAccount struct {
+		id         string
+		name       string
+		email      string
+		keyName    string
+		orgID      string
+		authAt     string
+		active     bool
+		enabled    bool
+		priority   int
+	}
+	accounts := make([]claudeAccount, 0)
+	for _, sp := range profiles {
+		if !strings.EqualFold(sp.ProviderID, "anthropic") || strings.TrimSpace(sp.APIKey) == "" {
+			continue
+		}
+		raw := sp.RawJSON
+		name := strings.TrimSpace(sp.Name)
+		if name == "" {
+			name = "Claude Account"
+		}
+		accounts = append(accounts, claudeAccount{
+			id:       sp.ID,
+			name:     name,
+			email:    strings.TrimSpace(asStringValue(raw["anthropicEmail"])),
+			keyName:  strings.TrimSpace(asStringValue(raw["anthropicKeyName"])),
+			orgID:    strings.TrimSpace(asStringValue(raw["anthropicOrgId"])),
+			authAt:   strings.TrimSpace(asStringValue(raw["anthropicAuthenticatedAt"])),
+			active:   sp.ID == activeID && !hybridActive,
+			enabled:  sp.Enabled,
+			priority: sp.Priority,
+		})
+	}
+	sort.SliceStable(accounts, func(i, j int) bool { return accounts[i].priority < accounts[j].priority })
+	arr := make([]map[string]any, 0, len(accounts))
+	activeAccountID := ""
+	activeAccountName := ""
+	for _, a := range accounts {
+		if a.active {
+			activeAccountID = a.id
+			activeAccountName = a.name
+		}
+		arr = append(arr, map[string]any{
+			"id":              a.id,
+			"name":            a.name,
+			"email":           a.email,
+			"keyName":         a.keyName,
+			"orgId":           a.orgID,
+			"authenticatedAt": a.authAt,
+			"active":          a.active,
+			"enabled":         a.enabled,
+			"priority":        a.priority,
+		})
+	}
+	payload := map[string]any{
+		"ok":                true,
+		"connected":         activeAccountID != "",
+		"signedIn":          activeAccountID != "",
+		"activeAccountId":   activeAccountID,
+		"activeAccountName": activeAccountName,
+		"policyNotice":      "Claude Pro/Max/Team consumer OAuth is not supported by Anthropic for third-party apps; use an official Claude Console API key.",
+		"accounts":          arr,
+	}
+	b, _ := json.Marshal(payload)
+	return okJSON(string(b))
+}
+
+func (d *Dispatcher) handleAddClaudeApiKey(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	apiKey, _ := decodeStringArg(args, 1)
+	label, _ := decodeStringArg(args, 2)
+	apiKey = strings.TrimSpace(apiKey)
+	label = strings.TrimSpace(label)
+	if apiKey == "" {
+		return okBool(false)
+	}
+	d.runAsync(func() {
+		creds, models, err := byok.ValidateClaudeAPIKey(d.bgContext(), byok.ClaudeAPIBaseURL, apiKey)
+		if err != nil {
+			d.publishEvent(CallbackClaudeLoginResult, map[string]any{"ok": false, "error": byok.RedactSecrets(err.Error(), apiKey)})
+			return
+		}
+		creds.KeyName = label
+		ok := d.saveClaudeAccount(*creds, models)
+		saveErr := ""
+		if !ok {
+			saveErr = "Failed to save Claude API key to local configuration."
+		}
+		d.publishEvent(CallbackClaudeLoginResult, map[string]any{
+			"ok":    ok,
+			"name":  label,
+			"error": saveErr,
+		})
+	})
+	return okBool(true)
+}
+
+func (d *Dispatcher) handleOpenClaudeConsole(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	if d.host == nil {
+		return okBool(false)
+	}
+	opened := d.host.OpenExternalURL(byok.ClaudeConsoleURL) == nil
+	if opened {
+		d.publishEvent(CallbackClaudeLoginResult, map[string]any{"ok": true, "consoleUrl": byok.ClaudeConsoleURL})
+	} else {
+		d.publishEvent(CallbackClaudeLoginResult, map[string]any{"ok": false, "error": "Could not open Claude Console in browser"})
+	}
+	return okBool(opened)
+}
+
+func (d *Dispatcher) handleSwitchClaudeAccount(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	id, _ := decodeStringArg(args, 1)
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return okBool(false)
+	}
+	ok := d.updateXaiConfig(func(cfg map[string]any) bool {
+		profiles, _ := cfg["profiles"].([]any)
+		for _, raw := range profiles {
+			p, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			if asStringValue(p["id"]) == id &&
+				strings.EqualFold(asStringValue(p["providerId"]), "anthropic") &&
+				strings.TrimSpace(asStringValue(p["apiKey"])) != "" {
+				p["enabled"] = true
+				cfg["activeProfileId"] = id
+				cfg["activeProvider"] = "anthropic"
+				cfg["enabled"] = true
+				return true
+			}
+		}
+		return false
+	})
+	return okBool(ok)
+}
+
+func (d *Dispatcher) handleRemoveClaudeAccount(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	id, _ := decodeStringArg(args, 1)
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return okBool(false)
+	}
+	ok := d.updateXaiConfig(func(cfg map[string]any) bool {
+		profiles, _ := cfg["profiles"].([]any)
+		kept := make([]any, 0, len(profiles))
+		removedActive := false
+		activeID := asStringValue(cfg["activeProfileId"])
+		removedAny := false
+		for _, raw := range profiles {
+			p, ok := raw.(map[string]any)
+			if !ok {
+				kept = append(kept, raw)
+				continue
+			}
+			if strings.EqualFold(asStringValue(p["providerId"]), "anthropic") && asStringValue(p["id"]) == id {
+				if asStringValue(p["id"]) == activeID {
+					removedActive = true
+				}
+				removedAny = true
+				continue
+			}
+			kept = append(kept, p)
+		}
+		if !removedAny {
+			return false
+		}
+		for i, raw := range kept {
+			if p, ok := raw.(map[string]any); ok {
+				p["priority"] = i
+			}
+		}
+		cfg["profiles"] = kept
+		if removedActive {
+			if len(kept) > 0 {
+				if first, ok := kept[0].(map[string]any); ok {
+					cfg["activeProfileId"] = asStringValue(first["id"])
+				} else {
+					cfg["activeProfileId"] = ""
+				}
+			} else {
+				cfg["activeProfileId"] = ""
+			}
+		}
+		return true
+	})
+	return okBool(ok)
+}
+
+func asInt64Value(v any) (int64, bool) {
+	switch n := v.(type) {
+	case int:
+		return int64(n), true
+	case int64:
+		return n, true
+	case float64:
+		return int64(n), true
+	case json.Number:
+		i, err := n.Int64()
+		return i, err == nil
+	case string:
+		s := strings.TrimSpace(n)
+		if s == "" {
+			return 0, false
+		}
+		var i int64
+		if err := json.Unmarshal([]byte(s), &i); err == nil {
+			return i, true
+		}
+	}
+	return 0, false
+}
+
+func (d *Dispatcher) saveClaudeAccount(creds byok.ClaudeCredentials, discoveredModels []any) bool {
+	return d.updateXaiConfig(func(cfg map[string]any) bool {
+		apiKey := strings.TrimSpace(creds.APIKey)
+		if apiKey == "" {
+			return false
+		}
+		keyName := strings.TrimSpace(creds.KeyName)
+		displayName := "Claude Account"
+		if keyName != "" {
+			displayName = "Claude (" + keyName + ")"
+		}
+		profiles, _ := cfg["profiles"].([]any)
+		var target map[string]any
+		for _, raw := range profiles {
+			p, ok := raw.(map[string]any)
+			if !ok || !strings.EqualFold(asStringValue(p["providerId"]), "anthropic") {
+				continue
+			}
+			if strings.TrimSpace(asStringValue(p["apiKey"])) == apiKey {
+				target = p
+				break
+			}
+		}
+		if len(discoveredModels) == 0 {
+			if providers, ok := cfg["providers"].(map[string]any); ok {
+				if ap, ok := providers["anthropic"].(map[string]any); ok {
+					discoveredModels, _ = ap["models"].([]any)
+				}
+			}
+		}
+		if target == nil {
+			base := "prof_claude_" + shortCommandCodeHash(apiKey)
+			uniqueID := base
+			suffix := 1
+			for findProfileMapByID(profiles, uniqueID) != nil {
+				uniqueID = base + "_" + strconv.Itoa(suffix)
+				suffix++
+			}
+			target = map[string]any{
+				"id":            uniqueID,
+				"priority":      len(profiles),
+				"customHeaders": map[string]any{},
+				"models":        discoveredModels,
+				"enabled":       true,
+			}
+			profiles = append(profiles, target)
+		}
+		target["name"] = displayName
+		target["providerId"] = "anthropic"
+		target["apiKey"] = apiKey
+		target["baseUrl"] = byok.ClaudeAPIBaseURL
+		target["wireProtocol"] = "anthropic"
+		target["enabled"] = true
+		if ms, ok := target["models"].([]any); !ok || len(ms) == 0 {
+			target["models"] = discoveredModels
+		}
+		if strings.TrimSpace(creds.Email) != "" {
+			target["anthropicEmail"] = strings.TrimSpace(creds.Email)
+		}
+		if keyName != "" {
+			target["anthropicKeyName"] = keyName
+		}
+		if strings.TrimSpace(creds.OrgID) != "" {
+			target["anthropicOrgId"] = strings.TrimSpace(creds.OrgID)
+		}
+		authAt := strings.TrimSpace(creds.AuthenticatedAt)
+		if authAt == "" {
+			authAt = time.Now().UTC().Format(time.RFC3339)
+		}
+		target["anthropicAuthenticatedAt"] = authAt
+		for i, raw := range profiles {
+			if p, ok := raw.(map[string]any); ok {
+				p["priority"] = i
+			}
+		}
+		cfg["profiles"] = profiles
+		cfg["activeProfileId"] = asStringValue(target["id"])
+		cfg["activeProvider"] = "anthropic"
+		cfg["enabled"] = true
+		return true
+	})
 }
 
 func (d *Dispatcher) getXaiQuota(accountID string) *byok.XaiQuota {

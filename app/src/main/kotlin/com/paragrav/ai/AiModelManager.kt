@@ -1292,7 +1292,7 @@ object AiModelManager {
             val defaultMaxOut = if (isLocal) {
                 minOf(4096L, maxOf(512L, realMaxTokens / 2L))
             } else {
-                16384L
+                32768L
             }
             modelList.put(
                 buildGatewayModelEntry(
@@ -1310,12 +1310,12 @@ object AiModelManager {
      * `language_server` computes `MaxTokenLimit = contextWindow - 40000` and requires
      * `MaxTokenLimit <= contextWindow - maxOutputTokens`, i.e. `maxOutputTokens <= 40000`.
      * Every published/stored `maxOutputTokens` is therefore hard-capped at 32768 and never
-     * above the model's `maxTokens`; `<= 0` falls back to 16384.
+     * above the model's `maxTokens`; `<= 0` falls back to 32768.
      */
     @JvmStatic
     internal fun capPublishedMaxOutputTokens(maxOutputTokens: Long, maxTokens: Long): Long {
         val effectiveMaxTokens = if (maxTokens > 0L) maxTokens else 128000L
-        val desired = if (maxOutputTokens > 0L) maxOutputTokens else 16384L
+        val desired = if (maxOutputTokens > 0L) maxOutputTokens else 32768L
         return minOf(minOf(desired, effectiveMaxTokens), 32768L)
     }
 
@@ -1331,10 +1331,13 @@ object AiModelManager {
         entry.put("modelId", modelId)
         entry.put("displayName", if (displayName.isEmpty()) modelId else displayName)
         entry.put("supportsThinking", supportsThinking)
-        entry.put("maxTokens", if (maxTokens > 0L) maxTokens else 128000L)
-        entry.put("maxOutputTokens", capPublishedMaxOutputTokens(maxOutputTokens, maxTokens))
+        val effectiveMaxTokens = if (maxTokens > 0L) maxTokens else 128000L
+        val effectiveMaxOut = capPublishedMaxOutputTokens(maxOutputTokens, maxTokens)
+        entry.put("maxTokens", effectiveMaxTokens)
+        entry.put("maxOutputTokens", effectiveMaxOut)
         if (supportsThinking) {
-            entry.put("thinkingBudget", 16384L)
+            val maxThinking = maxOf(1L, effectiveMaxOut / 2L)
+            entry.put("thinkingBudget", minOf(16384L, maxThinking))
         }
         val mime = JSONObject().apply {
             put("text/plain", true)
@@ -1418,6 +1421,25 @@ object AiModelManager {
             return "$cleanUrl/models"
         }
         return "$cleanUrl/v1/models"
+    }
+
+    @JvmStatic
+    fun resolveOpenAiResponsesUrl(rawBaseUrl: String?): String {
+        var baseUrl = rawBaseUrl?.trim() ?: ""
+        if (baseUrl.isEmpty()) baseUrl = com.paragrav.oauth.ChatGptAuthManager.DEFAULT_API_BASE_URL
+        while (baseUrl.endsWith("/")) {
+            baseUrl = baseUrl.substring(0, baseUrl.length - 1)
+        }
+        if (baseUrl.endsWith("/responses")) return baseUrl
+        if (baseUrl.endsWith("/chat/completions")) {
+            baseUrl = baseUrl.substring(0, baseUrl.length - "/chat/completions".length)
+        } else if (baseUrl.endsWith("/messages")) {
+            baseUrl = baseUrl.substring(0, baseUrl.length - "/messages".length)
+        }
+        if (baseUrl.endsWith("/v1") || baseUrl.endsWith("/openai")) {
+            return "$baseUrl/responses"
+        }
+        return "$baseUrl/v1/responses"
     }
 
     @JvmStatic
@@ -1551,7 +1573,10 @@ object AiModelManager {
                 conn.setRequestProperty("anthropic-version", "2023-06-01")
                 if (key.isNotEmpty()) {
                     conn.setRequestProperty("x-api-key", key)
-                    conn.setRequestProperty("Authorization", "Bearer $key")
+                    val host = try { URL(targetUrl).host.lowercase(Locale.US) } catch (_: Exception) { "" }
+                    if (host != "api.anthropic.com") {
+                        conn.setRequestProperty("Authorization", "Bearer $key")
+                    }
                 }
             } else if (key.isNotEmpty()) {
                 conn.setRequestProperty("Authorization", "Bearer $key")
@@ -1905,6 +1930,10 @@ object AiModelManager {
         if (arr == null) return
         for (i in 0 until arr.length()) {
             val item = arr.optJSONObject(i) ?: continue
+            if (item.has("visibility") && !item.isNull("visibility")) {
+                val vis = item.optString("visibility", "").trim()
+                if (vis.isNotEmpty() && vis != "list") continue
+            }
             val id = item.optString("id", item.optString("modelId", "")).trim()
             if (id.isEmpty() || isNonChatModel(id)) continue
             val rawType = item.optString("type", "").trim().lowercase(Locale.US)
@@ -1989,7 +2018,7 @@ object AiModelManager {
             } else {
                 128000L
             }
-            var defaultOut = 16384L
+            var defaultOut = 32768L
             if (id.contains("claude-sonnet-4") || id.contains("claude-3-7") || id.contains("claude-haiku-4")) {
                 defaultOut = 64000L
             } else if (id.contains("claude-opus-4")) {
@@ -2368,12 +2397,28 @@ object AiModelManager {
                     cand, baseModelId, originProviderId, requestedIsReasoning
                 )
                 attemptReq.put("model", actualModelId)
+                val candEfforts = AiProfileStore.findModelSupportedEfforts(cand, actualModelId)
                 val effectiveEffort = AiProfileStore.clampEffortForSupported(
                     requestedEffort,
-                    AiProfileStore.findModelSupportedEfforts(cand, actualModelId)
+                    candEfforts
                 )
                 if (effectiveEffort.isNotEmpty()) {
                     applyEffortToOpenAiRequest(attemptReq, effectiveEffort, cand.providerId, cand.wireProtocol)
+                }
+                if (!explicitLocalHf && !CloudCodeHybridProxy.isLocalProfile(cand)) {
+                    val learnedCap = OutputLimitGuard.getLearnedCap(cand.id, actualModelId)
+                    val effMaxOut = OutputLimitGuard.resolveEffectiveOutboundMaxTokens(
+                        cand, actualModelId, attemptReq, learnedCap
+                    )
+                    if (effMaxOut > 0) {
+                        if (attemptReq.has("max_completion_tokens")) {
+                            attemptReq.put("max_completion_tokens", effMaxOut)
+                            attemptReq.remove("max_tokens")
+                        } else {
+                            attemptReq.put("max_tokens", effMaxOut)
+                            attemptReq.remove("max_completion_tokens")
+                        }
+                    }
                 }
 
                 val poolName = if (explicitLocalHf || CloudCodeHybridProxy.isLocalProfile(cand)) "local" else "byok"
@@ -2383,6 +2428,7 @@ object AiModelManager {
                 val res = when (cand.wireProtocol) {
                     "anthropic" -> attemptAnthropicChatViaOpenAi(cand, actualModelId, attemptReq, cooldownMs, attemptOut)
                     "commandcode" -> attemptCommandCodeChatViaOpenAi(cand, actualModelId, attemptReq, cooldownMs, attemptOut)
+                    "openai_responses" -> attemptOpenAiResponsesChat(context, cand, actualModelId, attemptReq, cooldownMs, attemptOut)
                     else -> attemptOpenAiChat(context, cand, attemptReq, cooldownMs, attemptOut)
                 }
                 val recStatus = if (res.outcome == AttemptOutcome.SUCCEEDED) 200 else res.httpStatus
@@ -2524,11 +2570,20 @@ object AiModelManager {
                     return AttemptResult.terminal(401, "application/json; charset=utf-8", errBody)
                 }
                 freshKey
+            } else if ("chatgpt".equals(cand.providerId, ignoreCase = true)) {
+                val (freshKey, refreshErr) = com.paragrav.oauth.ChatGptAuthManager.ensureFreshAccessToken(app, cand)
+                if (refreshErr != null) {
+                    val errBody = JSONObject().put("error", JSONObject().put("message", refreshErr).put("code", 401)).toString()
+                    return AttemptResult.terminal(401, "application/json; charset=utf-8", errBody)
+                }
+                freshKey
             } else {
                 cand.apiKey
             }
 
-            val maxAttempts = if (isLocalProfile) 2 else 1
+            var localOverflowRetried = false
+            var outputCapRetriesUsed = 0
+            val maxAttempts = (if (isLocalProfile) 2 else 1) + (if (!isLocalProfile) 2 else 0)
             var currentCtxBudget = if (liveLocalCtx > 0) liveLocalCtx else 8192
             var finalStatus = 200
             var finalContentType = "application/json; charset=utf-8"
@@ -2562,7 +2617,10 @@ object AiModelManager {
                     } else if ("anthropic" == cand.providerId || "custom_anthropic" == cand.providerId) {
                         c.setRequestProperty("x-api-key", effectiveApiKey)
                         c.setRequestProperty("anthropic-version", "2023-06-01")
-                        c.setRequestProperty("Authorization", "Bearer $effectiveApiKey")
+                        val host = try { URL(targetEndpoint).host.lowercase(Locale.US) } catch (_: Exception) { "" }
+                        if (host != "api.anthropic.com") {
+                            c.setRequestProperty("Authorization", "Bearer $effectiveApiKey")
+                        }
                     } else if ("openrouter" == cand.providerId) {
                         c.setRequestProperty("Authorization", "Bearer $effectiveApiKey")
                         c.setRequestProperty("HTTP-Referer", "https://paragrav.app")
@@ -2586,9 +2644,10 @@ object AiModelManager {
                 }
                 if (status !in 200..299) {
                     val errBody = readStreamToString(c.errorStream, 65536)
-                    if (status == 400 && isLocalProfile && localAttempt == 0) {
+                    if (status == 400 && isLocalProfile && !localOverflowRetried && localAttempt == 0) {
                         val overflow = CloudCodeHybridProxy.parseContextOverflowError(status, errBody)
                         if (overflow != null) {
+                            localOverflowRetried = true
                             c.disconnect()
                             conn = null
                             val retryCtx = CloudCodeHybridProxy.computeTighterRetryContextBudget(
@@ -2606,6 +2665,20 @@ object AiModelManager {
                                 retryCtx
                             )
                             continue
+                        }
+                    }
+                    if (!isLocalProfile && outputCapRetriesUsed < 2) {
+                        var curCap = OutputLimitGuard.currentMaxOutputTokens("openai", reqJson)
+                        if (curCap <= 0) curCap = OutputLimitGuard.DEFAULT_CLOUD_MAX_OUTPUT_TOKENS
+                        val newCap = OutputLimitGuard.parseMaxOutputTokensLimitError(status, errBody, curCap)
+                        if (newCap > 0) {
+                            outputCapRetriesUsed++
+                            OutputLimitGuard.recordCap(cand.id, actualModelId, newCap)
+                            if (OutputLimitGuard.applyMaxTokensToPayload("openai", reqJson, newCap)) {
+                                c.disconnect()
+                                conn = null
+                                continue
+                            }
                         }
                     }
                     val retryAfter = c.getHeaderField("Retry-After")
@@ -2843,7 +2916,10 @@ object AiModelManager {
                 }
                 if (cand.apiKey.isNotEmpty()) {
                     setRequestProperty("x-api-key", cand.apiKey)
-                    setRequestProperty("Authorization", "Bearer ${cand.apiKey}")
+                    val host = try { URL(targetEndpoint).host.lowercase(Locale.US) } catch (_: Exception) { "" }
+                    if (host != "api.anthropic.com") {
+                        setRequestProperty("Authorization", "Bearer ${cand.apiKey}")
+                    }
                 }
             }
             cand.rawJson?.optJSONObject("customHeaders")?.let { applyCustomHeaders(conn, it) }
@@ -3104,7 +3180,7 @@ object AiModelManager {
                 val byokTelCap = AiTelemetryStore.CaptureOutputStream(trackedOut, isStream)
                 val byokAttemptOut = CloudCodeHybridProxy.CommitTrackingOutputStream(byokTelCap)
                 val res = CloudCodeHybridProxy.executeByokAttempt(
-                    context, cand, targetModel, effectiveEffort, innerGeminiReq, isStream,
+                    context, cand, modelForEffort.ifBlank { targetModel }, effectiveEffort, innerGeminiReq, isStream,
                     cooldownMs, byokAttemptOut, null, null, null, nativeGenAi = true,
                     isTitleReq = isTitleReq
                 )
@@ -3293,68 +3369,90 @@ object AiModelManager {
         return try {
             val isStream = openAiReq.optBoolean("stream", false)
             val anthropicReq = convertOpenAiToAnthropicRequest(openAiReq, actualModelId, cand.rawJson)
+            var outputCapRetriesUsed = 0
+            val maxAttempts = 1 + 2
 
             val baseUrl = if (cand.baseUrl.isEmpty()) "https://api.anthropic.com/v1" else cand.baseUrl
             val targetEndpoint = resolveAnthropicMessagesUrl(baseUrl)
 
-            val outBytes = anthropicReq.toString().toByteArray(StandardCharsets.UTF_8)
-            conn = (URL(targetEndpoint).openConnection() as HttpURLConnection).apply {
-                CloudCodeHybridProxy.applyKeepAliveSslFactory(this)
-                requestMethod = "POST"
-                doOutput = true
-                connectTimeout = CloudCodeHybridProxy.CONNECT_TIMEOUT_MS
-                readTimeout = if (isStream) {
-                    CloudCodeHybridProxy.STREAM_READ_TIMEOUT_MS
-                } else {
-                    CloudCodeHybridProxy.GENERATE_READ_TIMEOUT_MS
-                }
-                setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                setRequestProperty("User-Agent", "Paragrav-Android/2.0")
-                setRequestProperty("anthropic-version", "2023-06-01")
-                setRequestProperty("Accept", if (isStream) "text/event-stream" else "application/json")
-                if (isOpenCodeHostUrl(targetEndpoint)) {
-                    applyOpenCodeCompatHeaders(this, cand.apiKey)
-                }
-                if (cand.apiKey.isNotEmpty()) {
-                    setRequestProperty("x-api-key", cand.apiKey)
-                    if (!targetEndpoint.contains("api.anthropic.com")) {
-                        setRequestProperty("Authorization", "Bearer ${cand.apiKey}")
+            var status = 0
+            for (attemptIdx in 0 until maxAttempts) {
+                val outBytes = anthropicReq.toString().toByteArray(StandardCharsets.UTF_8)
+                val c = (URL(targetEndpoint).openConnection() as HttpURLConnection).apply {
+                    CloudCodeHybridProxy.applyKeepAliveSslFactory(this)
+                    requestMethod = "POST"
+                    doOutput = true
+                    connectTimeout = CloudCodeHybridProxy.CONNECT_TIMEOUT_MS
+                    readTimeout = if (isStream) {
+                        CloudCodeHybridProxy.STREAM_READ_TIMEOUT_MS
+                    } else {
+                        CloudCodeHybridProxy.GENERATE_READ_TIMEOUT_MS
+                    }
+                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                    setRequestProperty("User-Agent", "Paragrav-Android/2.0")
+                    setRequestProperty("anthropic-version", "2023-06-01")
+                    setRequestProperty("Accept", if (isStream) "text/event-stream" else "application/json")
+                    if (isOpenCodeHostUrl(targetEndpoint)) {
+                        applyOpenCodeCompatHeaders(this, cand.apiKey)
+                    }
+                    if (cand.apiKey.isNotEmpty()) {
+                        setRequestProperty("x-api-key", cand.apiKey)
+                        if (!targetEndpoint.contains("api.anthropic.com")) {
+                            setRequestProperty("Authorization", "Bearer ${cand.apiKey}")
+                        }
                     }
                 }
-            }
-            cand.rawJson?.optJSONObject("customHeaders")?.let { applyCustomHeaders(conn, it) }
+                conn = c
+                cand.rawJson?.optJSONObject("customHeaders")?.let { applyCustomHeaders(c, it) }
 
-            conn.outputStream.use { os ->
-                os.write(outBytes)
-                os.flush()
-            }
-
-            val status = conn.responseCode
-            if (status !in 200..299) {
-                val errBody = readStreamToString(conn.errorStream)
-                val retryAfter = conn.getHeaderField("Retry-After")
-                val decision = AiProfileHealth.classifyHttpFailure(status, errBody, retryAfter, cooldownMs)
-                if (decision.shouldFailover) {
-                    return AttemptResult.retryable(decision, status, errBody)
+                c.outputStream.use { os ->
+                    os.write(outBytes)
+                    os.flush()
                 }
-                val inner = JSONObject().apply {
-                    put("message", "Anthropic endpoint error ($status): ${formatHttpErrorPreview(errBody)}")
-                    put("type", "gateway_error")
+
+                status = c.responseCode
+                if (status !in 200..299) {
+                    val errBody = readStreamToString(c.errorStream)
+                    if (outputCapRetriesUsed < 2) {
+                        var curCap = OutputLimitGuard.currentMaxOutputTokens("anthropic", anthropicReq)
+                        if (curCap <= 0) curCap = OutputLimitGuard.DEFAULT_CLOUD_MAX_OUTPUT_TOKENS
+                        val newCap = OutputLimitGuard.parseMaxOutputTokensLimitError(status, errBody, curCap)
+                        if (newCap > 0) {
+                            outputCapRetriesUsed++
+                            OutputLimitGuard.recordCap(cand.id, actualModelId, newCap)
+                            if (OutputLimitGuard.applyMaxTokensToPayload("anthropic", anthropicReq, newCap)) {
+                                c.disconnect()
+                                conn = null
+                                continue
+                            }
+                        }
+                    }
+                    val retryAfter = c.getHeaderField("Retry-After")
+                    val decision = AiProfileHealth.classifyHttpFailure(status, errBody, retryAfter, cooldownMs)
+                    if (decision.shouldFailover) {
+                        return AttemptResult.retryable(decision, status, errBody)
+                    }
+                    val inner = JSONObject().apply {
+                        put("message", "Anthropic endpoint error ($status): ${formatHttpErrorPreview(errBody)}")
+                        put("type", "gateway_error")
+                    }
+                    val errJson = JSONObject().put("error", inner)
+                    return AttemptResult.terminal(status, "application/json; charset=utf-8", errJson.toString())
                 }
-                val errJson = JSONObject().put("error", inner)
-                return AttemptResult.terminal(status, "application/json; charset=utf-8", errJson.toString())
+                break
             }
 
-            val contentType = conn.contentType
+            val activeConn = conn!!
+            val contentType = activeConn.contentType
             val upstreamIsSse = contentType != null && contentType.lowercase(Locale.US).contains("text/event-stream")
 
             if (isStream && upstreamIsSse) {
-                streamAnthropicSseToOpenAi(conn.inputStream, actualModelId, clientOut)
+                streamAnthropicSseToOpenAi(activeConn.inputStream, actualModelId, clientOut)
             } else if (isStream) {
-                val jsonBody = readStreamToString(conn.inputStream)
+                val jsonBody = readStreamToString(activeConn.inputStream)
                 writeAnthropicJsonAsOpenAiSse(jsonBody, actualModelId, clientOut)
             } else {
-                val jsonBody = readStreamToString(conn.inputStream)
+                val jsonBody = readStreamToString(activeConn.inputStream)
                 val openAiResp = convertAnthropicToOpenAiResponse(JSONObject(jsonBody), actualModelId)
                 val respBytes = openAiResp.toString().toByteArray(StandardCharsets.UTF_8)
                 val header = "HTTP/1.1 200 OK\r\n" +
@@ -3519,7 +3617,7 @@ object AiModelManager {
         }
 
         val maxTokens = openAiReq.optInt("max_tokens", 0).let { mt ->
-            if (mt > 0) mt else openAiReq.optInt("max_completion_tokens", 16384).let { if (it > 0) it else 16384 }
+            if (mt > 0) mt else openAiReq.optInt("max_completion_tokens", 64000).let { if (it > 0) it else 64000 }
         }
         val params = JSONObject()
             .put("model", actualModelId)
@@ -3605,52 +3703,73 @@ object AiModelManager {
                 "$cleanBase/v1/generate"
             }
             val ccReq = buildCommandCodeRequestFromOpenAi(openAiReq, actualModelId)
-            val outBytes = ccReq.toString().toByteArray(StandardCharsets.UTF_8)
+            var outputCapRetriesUsed = 0
+            val maxAttempts = 1 + 2
+            var status = 0
+            for (attemptIdx in 0 until maxAttempts) {
+                val outBytes = ccReq.toString().toByteArray(StandardCharsets.UTF_8)
+                val c = (URL(targetEndpoint).openConnection() as HttpURLConnection).apply {
+                    CloudCodeHybridProxy.applyKeepAliveSslFactory(this)
+                    requestMethod = "POST"
+                    doOutput = true
+                    connectTimeout = CloudCodeHybridProxy.CONNECT_TIMEOUT_MS
+                    readTimeout = if (isStream) {
+                        CloudCodeHybridProxy.STREAM_READ_TIMEOUT_MS
+                    } else {
+                        CloudCodeHybridProxy.GENERATE_READ_TIMEOUT_MS
+                    }
+                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                    setRequestProperty("User-Agent", "cli")
+                    setRequestProperty("x-command-code-version", "1.99.0")
+                    setRequestProperty("x-cli-environment", "production")
+                    setRequestProperty("x-cli-surface", "desktop")
+                    setRequestProperty("x-cli-surface-version", "0.2.8")
+                    setRequestProperty("Accept", if (isStream) "application/x-ndjson, text/event-stream" else "application/json, application/x-ndjson")
+                    if (cand.apiKey.isNotEmpty()) {
+                        setRequestProperty("Authorization", "Bearer ${cand.apiKey}")
+                    }
+                }
+                conn = c
+                cand.rawJson?.optJSONObject("customHeaders")?.let { applyCustomHeaders(c, it) }
 
-            conn = (URL(targetEndpoint).openConnection() as HttpURLConnection).apply {
-                CloudCodeHybridProxy.applyKeepAliveSslFactory(this)
-                requestMethod = "POST"
-                doOutput = true
-                connectTimeout = CloudCodeHybridProxy.CONNECT_TIMEOUT_MS
-                readTimeout = if (isStream) {
-                    CloudCodeHybridProxy.STREAM_READ_TIMEOUT_MS
-                } else {
-                    CloudCodeHybridProxy.GENERATE_READ_TIMEOUT_MS
+                c.outputStream.use { os ->
+                    os.write(outBytes)
+                    os.flush()
                 }
-                setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                setRequestProperty("User-Agent", "cli")
-                setRequestProperty("x-command-code-version", "1.99.0")
-                setRequestProperty("x-cli-environment", "production")
-                setRequestProperty("x-cli-surface", "desktop")
-                setRequestProperty("x-cli-surface-version", "0.2.8")
-                setRequestProperty("Accept", if (isStream) "application/x-ndjson, text/event-stream" else "application/json, application/x-ndjson")
-                if (cand.apiKey.isNotEmpty()) {
-                    setRequestProperty("Authorization", "Bearer ${cand.apiKey}")
+
+                status = c.responseCode
+                if (status !in 200..299) {
+                    val errBody = readStreamToString(c.errorStream)
+                    if (outputCapRetriesUsed < 2) {
+                        var curCap = OutputLimitGuard.currentMaxOutputTokens("commandcode", ccReq)
+                        if (curCap <= 0) curCap = OutputLimitGuard.DEFAULT_COMMAND_CODE_OUTPUT_TOKENS
+                        val newCap = OutputLimitGuard.parseMaxOutputTokensLimitError(status, errBody, curCap)
+                        if (newCap > 0) {
+                            outputCapRetriesUsed++
+                            OutputLimitGuard.recordCap(cand.id, actualModelId, newCap)
+                            if (OutputLimitGuard.applyMaxTokensToPayload("commandcode", ccReq, newCap)) {
+                                c.disconnect()
+                                conn = null
+                                continue
+                            }
+                        }
+                    }
+                    val retryAfter = c.getHeaderField("Retry-After")
+                    val decision = AiProfileHealth.classifyHttpFailure(status, errBody, retryAfter, cooldownMs)
+                    if (decision.shouldFailover) {
+                        return AttemptResult.retryable(decision, status, errBody)
+                    }
+                    val inner = JSONObject().apply {
+                        put("message", "CommandCode endpoint error ($status): ${formatHttpErrorPreview(errBody)}")
+                        put("type", "gateway_error")
+                    }
+                    val errJson = JSONObject().put("error", inner)
+                    return AttemptResult.terminal(status, "application/json; charset=utf-8", errJson.toString())
                 }
+                break
             }
-            cand.rawJson?.optJSONObject("customHeaders")?.let { applyCustomHeaders(conn, it) }
 
-            conn.outputStream.use { os ->
-                os.write(outBytes)
-                os.flush()
-            }
-
-            val status = conn.responseCode
-            if (status !in 200..299) {
-                val errBody = readStreamToString(conn.errorStream)
-                val retryAfter = conn.getHeaderField("Retry-After")
-                val decision = AiProfileHealth.classifyHttpFailure(status, errBody, retryAfter, cooldownMs)
-                if (decision.shouldFailover) {
-                    return AttemptResult.retryable(decision, status, errBody)
-                }
-                val inner = JSONObject().apply {
-                    put("message", "CommandCode endpoint error ($status): ${formatHttpErrorPreview(errBody)}")
-                    put("type", "gateway_error")
-                }
-                val errJson = JSONObject().put("error", inner)
-                return AttemptResult.terminal(status, "application/json; charset=utf-8", errJson.toString())
-            }
-
+            val activeConn = conn!!
             if (isStream) {
                 clientOut.write(SSE_HEADERS_BYTES)
                 clientOut.flush()
@@ -3666,7 +3785,7 @@ object AiModelManager {
                 var emittedOutput = false
 
                 try {
-                    BufferedReader(InputStreamReader(conn.inputStream, StandardCharsets.UTF_8), SSE_READER_BUF_CHARS).use { reader ->
+                    BufferedReader(InputStreamReader(activeConn.inputStream, StandardCharsets.UTF_8), SSE_READER_BUF_CHARS).use { reader ->
                         while (true) {
                             val line = reader.readLine() ?: break
                             val trimmed = line.trim()
@@ -3767,7 +3886,7 @@ object AiModelManager {
                 CloudCodeHybridProxy.writeHttpChunk(clientOut, SSE_DONE_BYTES)
                 CloudCodeHybridProxy.writeHttpChunkTerminator(clientOut)
             } else {
-                val bodyText = readStreamToString(conn.inputStream)
+                val bodyText = readStreamToString(activeConn.inputStream)
                 val textBuf = StringBuilder()
                 val reasoningBuf = StringBuilder()
                 val toolCalls = JSONArray()
@@ -3872,6 +3991,127 @@ object AiModelManager {
             } else {
                 AttemptResult.retryable(AiProfileHealth.classifyNetworkFailure(e, cooldownMs), 502, "")
             }
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    private fun attemptOpenAiResponsesChat(
+        context: Context?,
+        cand: AiProfileStore.ProfileSpec,
+        actualModelId: String,
+        openAiReq: JSONObject,
+        cooldownMs: Long,
+        clientOut: CloudCodeHybridProxy.CommitTrackingOutputStream
+    ): AttemptResult {
+        var conn: HttpURLConnection? = null
+        val isStream = openAiReq.optBoolean("stream", false)
+        return try {
+            val targetEndpoint = resolveOpenAiResponsesUrl(cand.baseUrl)
+            val respReq = OpenAiResponsesTranslator.openAiChatToResponsesRequest(openAiReq, actualModelId)
+            val effectiveApiKey = if ("chatgpt".equals(cand.providerId, ignoreCase = true)) {
+                val (freshKey, refreshErr) = com.paragrav.oauth.ChatGptAuthManager.ensureFreshAccessToken(context, cand)
+                if (refreshErr != null) {
+                    val errBody = JSONObject().put("error", JSONObject().put("message", refreshErr).put("code", 401)).toString()
+                    return AttemptResult.terminal(401, "application/json; charset=utf-8", errBody)
+                }
+                freshKey
+            } else {
+                cand.apiKey
+            }
+            var outputCapRetriesUsed = 0
+            val maxAttempts = 1 + 2
+            var status = 0
+            for (attemptIdx in 0 until maxAttempts) {
+                val outBytes = respReq.toString().toByteArray(StandardCharsets.UTF_8)
+                val c = (URL(targetEndpoint).openConnection() as HttpURLConnection).apply {
+                    CloudCodeHybridProxy.applyKeepAliveSslFactory(this)
+                    requestMethod = "POST"
+                    doOutput = true
+                    connectTimeout = CloudCodeHybridProxy.CONNECT_TIMEOUT_MS
+                    readTimeout = if (isStream) CloudCodeHybridProxy.STREAM_READ_TIMEOUT_MS else CloudCodeHybridProxy.GENERATE_READ_TIMEOUT_MS
+                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                    setRequestProperty("User-Agent", "Paragrav-Android/2.0")
+                    setRequestProperty("Accept", "text/event-stream")
+                    if (effectiveApiKey.isNotEmpty()) {
+                        setRequestProperty("Authorization", "Bearer $effectiveApiKey")
+                    }
+                }
+                conn = c
+                cand.rawJson?.optJSONObject("customHeaders")?.let { applyCustomHeaders(c, it) }
+                c.outputStream.use { os -> os.write(outBytes); os.flush() }
+                status = c.responseCode
+                if (status !in 200..299) {
+                    val errBody = readStreamToString(c.errorStream)
+                    if (outputCapRetriesUsed < 2) {
+                        var curCap = OutputLimitGuard.currentMaxOutputTokens("openai_responses", respReq)
+                        if (curCap <= 0) curCap = OutputLimitGuard.DEFAULT_CLOUD_MAX_OUTPUT_TOKENS
+                        val newCap = OutputLimitGuard.parseMaxOutputTokensLimitError(status, errBody, curCap)
+                        if (newCap > 0) {
+                            outputCapRetriesUsed++
+                            OutputLimitGuard.recordCap(cand.id, actualModelId, newCap)
+                            if (OutputLimitGuard.applyMaxTokensToPayload("openai_responses", respReq, newCap)) {
+                                c.disconnect()
+                                conn = null
+                                continue
+                            }
+                        }
+                    }
+                    val retryAfter = c.getHeaderField("Retry-After")
+                    val decision = AiProfileHealth.classifyHttpFailure(status, errBody, retryAfter, cooldownMs)
+                    if (decision.shouldFailover) return AttemptResult.retryable(decision, status, errBody)
+                    return AttemptResult.terminal(status, "application/json; charset=utf-8", errBody)
+                }
+                break
+            }
+            val activeConn = conn!!
+            val oaiResp = OpenAiResponsesTranslator.collectResponsesSseToOpenAiChat(activeConn.inputStream, actualModelId)
+            val msg = oaiResp.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
+            val finishReason = oaiResp.optJSONArray("choices")?.optJSONObject(0)?.optString("finish_reason", "stop") ?: "stop"
+            if (isStream) {
+                clientOut.write(SSE_HEADERS_BYTES)
+                clientOut.flush()
+                val msgId = "chatcmpl-${System.currentTimeMillis()}"
+                val created = System.currentTimeMillis() / 1000L
+                val delta = JSONObject().put("role", "assistant")
+                val content = msg?.optString("content", "").orEmpty()
+                if (content.isNotEmpty()) delta.put("content", content)
+                val reasoning = msg?.optString("reasoning_content", "").orEmpty()
+                if (reasoning.isNotEmpty()) delta.put("reasoning_content", reasoning)
+                val tcs = msg?.optJSONArray("tool_calls")
+                if (tcs != null) {
+                    val outTcs = JSONArray()
+                    for (i in 0 until tcs.length()) {
+                        val tc = tcs.optJSONObject(i) ?: continue
+                        outTcs.put(tc.put("index", i))
+                    }
+                    delta.put("tool_calls", outTcs)
+                }
+                val chunk = JSONObject()
+                    .put("id", msgId)
+                    .put("object", "chat.completion.chunk")
+                    .put("created", created)
+                    .put("model", actualModelId)
+                    .put("choices", JSONArray().put(JSONObject().put("index", 0).put("delta", delta).put("finish_reason", finishReason)))
+                CloudCodeHybridProxy.writeHttpChunk(clientOut, "data: ${chunk}\n\n".toByteArray(StandardCharsets.UTF_8))
+                CloudCodeHybridProxy.writeHttpChunk(clientOut, SSE_DONE_BYTES)
+                CloudCodeHybridProxy.writeHttpChunkTerminator(clientOut)
+            } else {
+                val respBytes = oaiResp.toString().toByteArray(StandardCharsets.UTF_8)
+                val header = "HTTP/1.1 200 OK\r\n" +
+                    "Content-Type: application/json; charset=utf-8\r\n" +
+                    "Content-Length: ${respBytes.size}\r\n" +
+                    "Cache-Control: no-cache\r\n" +
+                    "Connection: close\r\n\r\n"
+                clientOut.write(header.toByteArray(StandardCharsets.UTF_8))
+                clientOut.write(respBytes)
+                clientOut.flush()
+            }
+            AttemptResult.success()
+        } catch (e: Exception) {
+            logWarnSafe("attemptOpenAiResponsesChat error: ${e.message}")
+            if (clientOut.isCommitted()) AttemptResult.committedError()
+            else AttemptResult.retryable(AiProfileHealth.classifyNetworkFailure(e, cooldownMs), 502, "")
         } finally {
             conn?.disconnect()
         }
@@ -4100,14 +4340,14 @@ object AiModelManager {
                 for (i in 0 until mArr.length()) {
                     val m = mArr.optJSONObject(i)
                     if (m != null && model == m.optString("modelId")) {
-                        maxTokens = m.optLong("maxOutputTokens", 16384L).toInt()
+                        maxTokens = m.optLong("maxOutputTokens", 32768L).toInt()
                         break
                     }
                 }
             }
         }
         if (maxTokens <= 0) {
-            maxTokens = 16384
+            maxTokens = 32768
         }
         out.put("max_tokens", maxTokens)
 
@@ -4413,8 +4653,8 @@ object AiModelManager {
             }
             return
         }
-        var maxTokens = req.optInt("max_tokens", 16384)
-        if (maxTokens <= 0) maxTokens = 16384
+        var maxTokens = req.optInt("max_tokens", 32768)
+        if (maxTokens <= 0) maxTokens = 32768
         val desiredBudget = GeminiWireTranslator.mapEffortToAnthropicBudget(eff, 0)
         if (desiredBudget <= 0) return
         var modelMaxOutput = 0
@@ -4424,7 +4664,7 @@ object AiModelManager {
                 for (i in 0 until mArr.length()) {
                     val m = mArr.optJSONObject(i)
                     if (m != null && modelId == m.optString("modelId")) {
-                        modelMaxOutput = m.optLong("maxOutputTokens", 16384L).toInt()
+                        modelMaxOutput = m.optLong("maxOutputTokens", 32768L).toInt()
                         break
                     }
                 }
@@ -5250,7 +5490,7 @@ object AiModelManager {
             val defaultMaxOut = if (isLocal) {
                 minOf(4096L, maxOf(512L, realMaxTokens / 2L))
             } else {
-                16384L
+                32768L
             }
             val outputTokenLimit = capPublishedMaxOutputTokens(
                 m.optLong("maxOutputTokens", defaultMaxOut), pInputLimit
@@ -5614,8 +5854,26 @@ object AiModelManager {
                 )
             )
 
-            // 3. Anthropic Claude (Native /v1/messages protocol)
+            // 3b. ChatGPT Account (Sign in with ChatGPT OAuth + API Key)
             providers.put(
+                "chatgpt",
+                makeProvider(
+                    "ChatGPT Account",
+                    "Sign in with ChatGPT (OAuth 2.0 + PKCE plan usage) or OpenAI API Key",
+                    "https://api.openai.com/v1",
+                    "openai_responses",
+                    arrayOf(
+                        makeModel("gpt-5.2", "GPT-5.2", true, true, 400000L, 32768L, listOf("low", "medium", "high", "xhigh"), "medium"),
+                        makeModel("gpt-5", "GPT-5", true, true, 400000L, 32768L, listOf("low", "medium", "high"), "medium"),
+                        makeModel("gpt-4.1", "GPT-4.1", false, true, 1047576L, 32768L),
+                        makeModel("gpt-4.1-mini", "GPT-4.1 Mini", false, true, 1047576L, 32768L),
+                        makeModel("o4-mini", "OpenAI o4-mini (Reasoning)", true, true, 200000L, 100000L, listOf("low", "medium", "high"), "medium"),
+                        makeModel("o3", "OpenAI o3 (Reasoning)", true, true, 200000L, 100000L, listOf("low", "medium", "high"), "medium")
+                    )
+                )
+            )
+
+            // 3. Anthropic Claude (Native /v1/messages protocol)            providers.put(
                 "anthropic",
                 makeProvider(
                     "Anthropic Claude",
@@ -5664,8 +5922,8 @@ object AiModelManager {
                         makeModel("google/gemini-2.5-flash-preview", "Gemini 2.5 Flash (OpenRouter)", true, true, 1048576L, 65536L, listOf("low", "medium", "high"), "medium"),
                         makeModel("openai/gpt-4.1", "GPT-4.1 (OpenRouter)", false, true, 1047576L, 32768L),
                         makeModel("deepseek/deepseek-r1", "DeepSeek R1 (OpenRouter)", true, true, 128000L, 32768L, listOf("low", "medium", "high"), "medium"),
-                        makeModel("deepseek/deepseek-chat-v3-0324", "DeepSeek V3 (OpenRouter)", false, true, 128000L, 16384L),
-                        makeModel("qwen/qwq-32b", "Qwen QwQ 32B (OpenRouter)", true, true, 128000L, 16384L, listOf("low", "medium", "high"), "medium")
+                        makeModel("deepseek/deepseek-chat-v3-0324", "DeepSeek V3 (OpenRouter)", false, true, 128000L, 32768L),
+                        makeModel("qwen/qwq-32b", "Qwen QwQ 32B (OpenRouter)", true, true, 128000L, 32768L, listOf("low", "medium", "high"), "medium")
                     )
                 )
             )
@@ -5695,8 +5953,8 @@ object AiModelManager {
                     "openai",
                     arrayOf(
                         makeModel("llama-3.3-70b-versatile", "Llama 3.3 70B Versatile", false, true, 128000L, 32768L),
-                        makeModel("deepseek-r1-distill-llama-70b", "DeepSeek R1 Distill Llama 70B", true, true, 128000L, 16384L, listOf("low", "medium", "high"), "medium"),
-                        makeModel("qwen-qwq-32b", "Qwen QwQ 32B", true, true, 128000L, 16384L, listOf("low", "medium", "high"), "medium"),
+                        makeModel("deepseek-r1-distill-llama-70b", "DeepSeek R1 Distill Llama 70B", true, true, 128000L, 32768L, listOf("low", "medium", "high"), "medium"),
+                        makeModel("qwen-qwq-32b", "Qwen QwQ 32B", true, true, 128000L, 32768L, listOf("low", "medium", "high"), "medium"),
                         makeModel("llama-3.1-8b-instant", "Llama 3.1 8B Instant", false, true, 128000L, 8192L)
                     )
                 )
@@ -5714,8 +5972,8 @@ object AiModelManager {
                         makeModel("grok-4.7", "Grok 4.7", true, true, 500000L, 65536L, listOf("low", "medium", "high", "xhigh"), "high"),
                         makeModel("grok-4.20-0309-reasoning", "Grok 4.20 Reasoning", true, true, 256000L, 65536L, listOf("low", "medium", "high", "xhigh"), "high"),
                         makeModel("grok-4.20-0309-non-reasoning", "Grok 4.20 Non-Reasoning", false, true, 256000L, 65536L),
-                        makeModel("grok-3-beta", "Grok 3", false, true, 131072L, 16384L),
-                        makeModel("grok-3-mini-beta", "Grok 3 Mini (Reasoning)", true, true, 131072L, 16384L, listOf("low", "medium", "high"), "medium")
+                        makeModel("grok-3-beta", "Grok 3", false, true, 131072L, 32768L),
+                        makeModel("grok-3-mini-beta", "Grok 3 Mini (Reasoning)", true, true, 131072L, 32768L, listOf("low", "medium", "high"), "medium")
                     )
                 )
             )
@@ -5729,8 +5987,8 @@ object AiModelManager {
                     "https://api.mistral.ai/v1",
                     "openai",
                     arrayOf(
-                        makeModel("codestral-latest", "Codestral (Coding)", false, true, 256000L, 16384L),
-                        makeModel("mistral-large-latest", "Mistral Large", false, true, 128000L, 16384L)
+                        makeModel("codestral-latest", "Codestral (Coding)", false, true, 256000L, 32768L),
+                        makeModel("mistral-large-latest", "Mistral Large", false, true, 128000L, 32768L)
                     )
                 )
             )

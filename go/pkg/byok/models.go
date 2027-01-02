@@ -471,7 +471,7 @@ func appendOpenAIOrAnthropicModels(out []DiscoveredModel, rawArr []any, isAnthro
 		if isAnthropic {
 			defaultCtx = 200000
 		}
-		defaultOut := 16384
+		defaultOut := 32768
 		if isAnthropic {
 			defaultOut = defaultDiscoveredAnthropicMaxOutputTokens(id)
 		}

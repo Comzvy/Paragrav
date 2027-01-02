@@ -49,6 +49,7 @@ var ProviderOrder = []string{
 	"gemini",
 	"openrouter",
 	"openai",
+	"chatgpt",
 	"anthropic",
 	"custom_anthropic",
 	"deepseek",
@@ -152,6 +153,13 @@ func BuildDefaultConfig() map[string]any {
 					makeDefaultModelWithEfforts("o3", "OpenAI o3 (Reasoning)", true, true, 200000, 100000, []string{"low", "medium", "high"}, "medium"),
 				},
 			),
+			"chatgpt": makeDefaultProvider(
+				"ChatGPT Account",
+				"Sign in with ChatGPT (OAuth 2.0 + PKCE plan usage) or OpenAI API Key",
+				ChatGptAPIBaseURL,
+				"openai_responses",
+				ChatGptDefaultModels(),
+			),
 			"anthropic": makeDefaultProvider(
 				"Anthropic Claude",
 				"Claude 4.5 / 4 Sonnet, Opus 4 & Claude 3.7 via Anthropic Messages API (/v1/messages)",
@@ -189,8 +197,8 @@ func BuildDefaultConfig() map[string]any {
 					makeDefaultModelWithEfforts("google/gemini-2.5-flash-preview", "Gemini 2.5 Flash (OpenRouter)", true, true, 1048576, 65536, []string{"low", "medium", "high"}, "medium"),
 					makeDefaultModel("openai/gpt-4.1", "GPT-4.1 (OpenRouter)", false, true, 1047576, 32768),
 					makeDefaultModelWithEfforts("deepseek/deepseek-r1", "DeepSeek R1 (OpenRouter)", true, true, 128000, 32768, []string{"low", "medium", "high"}, "medium"),
-					makeDefaultModel("deepseek/deepseek-chat-v3-0324", "DeepSeek V3 (OpenRouter)", false, true, 128000, 16384),
-					makeDefaultModelWithEfforts("qwen/qwq-32b", "Qwen QwQ 32B (OpenRouter)", true, true, 128000, 16384, []string{"low", "medium", "high"}, "medium"),
+					makeDefaultModel("deepseek/deepseek-chat-v3-0324", "DeepSeek V3 (OpenRouter)", false, true, 128000, 32768),
+					makeDefaultModelWithEfforts("qwen/qwq-32b", "Qwen QwQ 32B (OpenRouter)", true, true, 128000, 32768, []string{"low", "medium", "high"}, "medium"),
 				},
 			),
 			"deepseek": makeDefaultProvider(
@@ -210,8 +218,8 @@ func BuildDefaultConfig() map[string]any {
 				"openai",
 				[]any{
 					makeDefaultModel("llama-3.3-70b-versatile", "Llama 3.3 70B Versatile", false, true, 128000, 32768),
-					makeDefaultModelWithEfforts("deepseek-r1-distill-llama-70b", "DeepSeek R1 Distill Llama 70B", true, true, 128000, 16384, []string{"low", "medium", "high"}, "medium"),
-					makeDefaultModelWithEfforts("qwen-qwq-32b", "Qwen QwQ 32B", true, true, 128000, 16384, []string{"low", "medium", "high"}, "medium"),
+					makeDefaultModelWithEfforts("deepseek-r1-distill-llama-70b", "DeepSeek R1 Distill Llama 70B", true, true, 128000, 32768, []string{"low", "medium", "high"}, "medium"),
+					makeDefaultModelWithEfforts("qwen-qwq-32b", "Qwen QwQ 32B", true, true, 128000, 32768, []string{"low", "medium", "high"}, "medium"),
 					makeDefaultModel("llama-3.1-8b-instant", "Llama 3.1 8B Instant", false, true, 128000, 8192),
 				},
 			),
@@ -228,8 +236,8 @@ func BuildDefaultConfig() map[string]any {
 				"https://api.mistral.ai/v1",
 				"openai",
 				[]any{
-					makeDefaultModel("codestral-latest", "Codestral (Coding)", false, true, 256000, 16384),
-					makeDefaultModel("mistral-large-latest", "Mistral Large", false, true, 128000, 16384),
+					makeDefaultModel("codestral-latest", "Codestral (Coding)", false, true, 256000, 32768),
+					makeDefaultModel("mistral-large-latest", "Mistral Large", false, true, 128000, 32768),
 				},
 			),
 			"commandcode": makeDefaultProvider(
@@ -292,12 +300,18 @@ func NormalizeWireProtocol(rawProtocol, providerID string) string {
 	if p == "commandcode" || p == "command-code" {
 		return "commandcode"
 	}
+	if p == "openai_responses" || p == "responses" {
+		return "openai_responses"
+	}
 	if p == "openai" {
 		return "openai"
 	}
 	pid := strings.ToLower(strings.TrimSpace(providerID))
 	if pid == "commandcode" || pid == "command-code" {
 		return "commandcode"
+	}
+	if pid == "chatgpt" {
+		return "openai_responses"
 	}
 	if pid == "gemini" {
 		return "genai"
@@ -1295,6 +1309,21 @@ func normalizeProfileJSON(src map[string]any, defProviders map[string]any, index
 		"xaiOAuthScopes",
 		"xaiTeamId",
 		"xaiManagementKey",
+		"chatgptAuthMode",
+		"chatgptEmail",
+		"chatgptUserId",
+		"chatgptUserName",
+		"chatgptKeyName",
+		"chatgptPlanType",
+		"chatgptAuthenticatedAt",
+		"chatgptRefreshToken",
+		"chatgptTokenExpiresAt",
+		"chatgptEarliestRefreshAt",
+		"chatgptOAuthClientId",
+		"anthropicEmail",
+		"anthropicKeyName",
+		"anthropicAuthenticatedAt",
+		"anthropicOrgId",
 	} {
 		if v := strings.TrimSpace(asString(src[metaKey])); v != "" {
 			out[metaKey] = v

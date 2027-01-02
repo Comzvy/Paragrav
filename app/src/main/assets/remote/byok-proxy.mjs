@@ -164,8 +164,8 @@ export function buildDefaultConfig() {
           makeModel('google/gemini-2.5-flash-preview', 'Gemini 2.5 Flash (OpenRouter)', true, true, 1048576, 65536),
           makeModel('openai/gpt-4.1', 'GPT-4.1 (OpenRouter)', false, true, 1047576, 32768),
           makeModel('deepseek/deepseek-r1', 'DeepSeek R1 (OpenRouter)', true, true, 128000, 32768),
-          makeModel('deepseek/deepseek-chat-v3-0324', 'DeepSeek V3 (OpenRouter)', false, true, 128000, 16384),
-          makeModel('qwen/qwq-32b', 'Qwen QwQ 32B (OpenRouter)', true, true, 128000, 16384),
+          makeModel('deepseek/deepseek-chat-v3-0324', 'DeepSeek V3 (OpenRouter)', false, true, 128000, 32768),
+          makeModel('qwen/qwq-32b', 'Qwen QwQ 32B (OpenRouter)', true, true, 128000, 32768),
         ],
       ),
       deepseek: makeProvider(
@@ -185,8 +185,8 @@ export function buildDefaultConfig() {
         'openai',
         [
           makeModel('llama-3.3-70b-versatile', 'Llama 3.3 70B Versatile', false, true, 128000, 32768),
-          makeModel('deepseek-r1-distill-llama-70b', 'DeepSeek R1 Distill Llama 70B', true, true, 128000, 16384),
-          makeModel('qwen-qwq-32b', 'Qwen QwQ 32B', true, true, 128000, 16384),
+          makeModel('deepseek-r1-distill-llama-70b', 'DeepSeek R1 Distill Llama 70B', true, true, 128000, 32768),
+          makeModel('qwen-qwq-32b', 'Qwen QwQ 32B', true, true, 128000, 32768),
           makeModel('llama-3.1-8b-instant', 'Llama 3.1 8B Instant', false, true, 128000, 8192),
         ],
       ),
@@ -196,8 +196,8 @@ export function buildDefaultConfig() {
         'https://api.x.ai/v1',
         'openai',
         [
-          makeModel('grok-3-beta', 'Grok 3', false, true, 131072, 16384),
-          makeModel('grok-3-mini-beta', 'Grok 3 Mini (Reasoning)', true, true, 131072, 16384),
+          makeModel('grok-3-beta', 'Grok 3', false, true, 131072, 32768),
+          makeModel('grok-3-mini-beta', 'Grok 3 Mini (Reasoning)', true, true, 131072, 32768),
         ],
       ),
       mistral: makeProvider(
@@ -206,8 +206,8 @@ export function buildDefaultConfig() {
         'https://api.mistral.ai/v1',
         'openai',
         [
-          makeModel('codestral-latest', 'Codestral (Coding)', false, true, 256000, 16384),
-          makeModel('mistral-large-latest', 'Mistral Large', false, true, 128000, 16384),
+          makeModel('codestral-latest', 'Codestral (Coding)', false, true, 256000, 32768),
+          makeModel('mistral-large-latest', 'Mistral Large', false, true, 128000, 32768),
         ],
       ),
       custom: makeProvider(
@@ -1975,6 +1975,16 @@ export function classifyHttpFailure(
       permanent: false,
     };
   }
+  if ((statusCode === 400 || statusCode === 422) && isMaxOutputTokensValidationError(statusCode, responseBody) && !structuredCodesMatch(codes, QUOTA_ERROR_CODES)) {
+    return {
+      shouldFailover: false,
+      category: STATUS_CLIENT_ERROR,
+      cooldownMs: 0,
+      shortReason: formatReason(statusCode, 'Bad request', preview),
+      statusCode,
+      permanent: false,
+    };
+  }
   if (statusCode === 400 || statusCode === 404) {
     if (structuredCodesMatch(codes, QUOTA_ERROR_CODES)) {
       return {
@@ -2023,6 +2033,349 @@ export function classifyHttpFailure(
     statusCode,
     permanent: false,
   };
+}
+
+const OUTPUT_LIMIT_RECOVERY_MARKER = '[Output Limit Recovery]';
+const OUTPUT_LIMIT_RECOVERY_REMINDER =
+  '\n\n[Output Limit Recovery] Your previous response attempt was discarded because combined reasoning and output exceeded the output token limit. Keep reasoning concise and do NOT batch multiple large write_file/edit_file calls in parallel in a single turn. Write or edit at most ONE file per turn (or split a very large file into smaller chunks across turns) so the complete tool call fits within the output limit.';
+const DEFAULT_CLOUD_MAX_OUTPUT_TOKENS = 32768;
+const DEFAULT_COMMAND_CODE_OUTPUT_TOKENS = 64000;
+const MAX_CLOUD_OUTBOUND_OUTPUT_TOKENS = 65536;
+const outputLimitCaps = new Map();
+
+function outputLimitKey(profileId, modelId) {
+  return `${String(profileId || '').trim().toLowerCase()}::${String(modelId || '').trim().toLowerCase()}`;
+}
+
+export function getLearnedOutputLimitCap(profileId, modelId) {
+  return outputLimitCaps.get(outputLimitKey(profileId, modelId)) || 0;
+}
+
+export function recordOutputLimitCap(profileId, modelId, capTokens) {
+  if (!Number.isFinite(capTokens) || capTokens < 256) return;
+  const key = outputLimitKey(profileId, modelId);
+  const prev = outputLimitCaps.get(key);
+  if (prev === undefined || capTokens < prev) outputLimitCaps.set(key, Math.trunc(capTokens));
+}
+
+export function knownMaxOutputCap(modelId) {
+  let m = String(modelId || '').trim().toLowerCase();
+  const idx = m.lastIndexOf('/');
+  if (idx >= 0) m = m.slice(idx + 1);
+  if (!m) return 0;
+  if (m === 'gpt-4o' || m.startsWith('gpt-4o-') || m === 'chatgpt-4o-latest') return 16384;
+  if (
+    m.startsWith('gpt-4-turbo') ||
+    m.startsWith('gpt-4-0125') ||
+    m.startsWith('gpt-4-1106') ||
+    m.startsWith('gpt-4-vision') ||
+    m === 'gpt-4-0613' ||
+    m === 'gpt-4' ||
+    m.startsWith('gpt-3.5-turbo')
+  ) return 4096;
+  if (m.startsWith('claude-3-5-') || m.startsWith('claude-3.5-')) return 8192;
+  if (m.startsWith('claude-3-opus') || m.startsWith('claude-3-sonnet') || m.startsWith('claude-3-haiku')) return 4096;
+  if (m === 'claude-opus-4-20250514' || m.startsWith('claude-opus-4-0') || m.startsWith('claude-opus-4-1')) return 32000;
+  return 0;
+}
+
+export function resolveEffectiveOutboundMaxTokens(cand, actualModelId, cloudCodeReq, learnedCap = 0) {
+  const inner = isPlainObject(cloudCodeReq?.request) ? cloudCodeReq.request : cloudCodeReq;
+  let reqMax = 0;
+  const genCfg = isPlainObject(inner?.generationConfig)
+    ? inner.generationConfig
+    : isPlainObject(inner?.generation_config)
+      ? inner.generation_config
+      : null;
+  if (genCfg) {
+    const v = typeof genCfg.maxOutputTokens === 'number' ? genCfg.maxOutputTokens : genCfg.max_output_tokens;
+    if (Number.isFinite(v) && v > 0) reqMax = Math.trunc(v);
+  }
+  let modelMax = 0;
+  let modelCtx = 0;
+  const raw = cand?.rawJson;
+  if (isPlainObject(raw) && Array.isArray(raw.models)) {
+    const target = String(actualModelId || '').trim().toLowerCase();
+    for (const m of raw.models) {
+      if (isPlainObject(m) && String(m.modelId || '').trim().toLowerCase() === target) {
+        const mt = Number(m.maxOutputTokens);
+        if (Number.isFinite(mt) && mt > 0) modelMax = Math.trunc(mt);
+        const ctx = Number(m.maxTokens);
+        if (Number.isFinite(ctx) && ctx > 0) modelCtx = Math.trunc(ctx);
+        break;
+      }
+    }
+  }
+  let desired = Math.max(reqMax, modelMax);
+  const proto = String(cand?.wireProtocol || '').trim().toLowerCase();
+  let floor = DEFAULT_CLOUD_MAX_OUTPUT_TOKENS;
+  let ceil = MAX_CLOUD_OUTBOUND_OUTPUT_TOKENS;
+  if (proto === 'commandcode') {
+    floor = DEFAULT_COMMAND_CODE_OUTPUT_TOKENS;
+    ceil = 65536;
+  } else if (proto === 'anthropic') {
+    floor = DEFAULT_CLOUD_MAX_OUTPUT_TOKENS;
+    ceil = 64000;
+  }
+  if (desired < floor) desired = floor;
+  if (desired > ceil) desired = ceil;
+  if (modelCtx > 0) {
+    const ctxCap = Math.max(4096, Math.trunc(modelCtx / 2));
+    if (desired > ctxCap) desired = ctxCap;
+  }
+  const knownCap = knownMaxOutputCap(actualModelId);
+  if (knownCap > 0 && desired > knownCap) desired = knownCap;
+  if (learnedCap > 0 && desired > learnedCap) desired = learnedCap;
+  return desired;
+}
+
+export function applyOutboundMaxOutputTokens(cloudCodeReq, maxOut) {
+  if (!isPlainObject(cloudCodeReq) || !(maxOut > 0)) return cloudCodeReq;
+  const cloned = { ...cloudCodeReq };
+  const cfgKey = cloned.generation_config && !cloned.generationConfig ? 'generation_config' : 'generationConfig';
+  const genCfg = isPlainObject(cloned[cfgKey]) ? { ...cloned[cfgKey] } : {};
+  cloned[cfgKey] = genCfg;
+  if (cfgKey === 'generation_config') genCfg.max_output_tokens = maxOut;
+  else genCfg.maxOutputTokens = maxOut;
+  return cloned;
+}
+
+const OUT_TOKEN_MARKERS = [
+  'max_tokens',
+  'max_completion_tokens',
+  'max_output_tokens',
+  'maxoutputtokens',
+  'max output tokens',
+  'output token',
+  'output_tokens',
+  'completion tokens',
+  'completion_tokens',
+];
+const OUT_TOKEN_EXCLUDES = ['required', 'unsupported', 'unknown parameter'];
+const OUT_LIMIT_CUES = ['too large', 'too high', 'exceed', 'maximum', 'greater than', 'above', 'more than', 'out of range'];
+const OUT_CAP_PATTERNS = [
+  /(?:<=|less than or equal to|at most|up to|max(?:imum)?(?:\s+(?:allowed|value|tokens?|limit|is|of))*\s*(?:[:=]\s*)?(?:is\s+)?)\s*(\d{1,3}(?:,\d{3})+|\d+)/i,
+  /(?:>|greater than|more than|above|exceed(?:s|ed)?|cannot exceed|must not exceed|higher than)\s+(\d{1,3}(?:,\d{3})+|\d+)/i,
+  /(?:range|between)\s*[\[(]?\s*\d+\s*(?:,|and|\.\.)\s*(\d{1,3}(?:,\d{3})+|\d+)\s*[\])]?/i,
+  /limit(?:ed)?\s+to\s+(\d{1,3}(?:,\d{3})+|\d+)/i,
+  /supports?\s+(?:up to|at most)\s+(\d{1,3}(?:,\d{3})+|\d+)/i,
+  /(?:max_tokens|max_completion_tokens|max_output_tokens|maxoutputtokens|max output tokens|output tokens?|completion tokens?)[^0-9]{0,30}(?:is|of|=|:)\s*(\d{1,3}(?:,\d{3})+|\d+)/i,
+  /remaining context[^0-9]{0,40}(\d{1,3}(?:,\d{3})+|\d+)/i,
+  /context length[^0-9]{0,40}(?:\([^)]*?(\d{1,3}(?:,\d{3})+|\d+)\s+in[^)]*\)|(\d{1,3}(?:,\d{3})+|\d+))/i,
+];
+
+function parseOutputTokenNum(raw) {
+  const clean = String(raw || '').replace(/,/g, '').trim();
+  if (!/^\d+$/.test(clean)) return 0;
+  const n = Number(clean);
+  return Number.isSafeInteger(n) && n > 0 ? n : 0;
+}
+
+export function isMaxOutputTokensValidationError(status, body) {
+  if (status !== 400 && status !== 422) return false;
+  const lower = typeof body === 'string' ? body.toLowerCase() : '';
+  if (!lower) return false;
+  if (!OUT_TOKEN_MARKERS.some((m) => lower.includes(m))) return false;
+  if (OUT_TOKEN_EXCLUDES.some((e) => lower.includes(e))) return false;
+  return true;
+}
+
+export function parseMaxOutputTokensLimitError(status, body, currentMax) {
+  if (!isMaxOutputTokensValidationError(status, body)) return 0;
+  const lower = body.toLowerCase();
+  const cur = currentMax > 0 ? Math.trunc(currentMax) : MAX_CLOUD_OUTBOUND_OUTPUT_TOKENS;
+  for (const re of OUT_CAP_PATTERNS) {
+    const flags = re.flags.includes('g') ? re.flags : `${re.flags}g`;
+    const gre = new RegExp(re.source, flags);
+    let m;
+    while ((m = gre.exec(lower)) !== null) {
+      for (let i = 1; i < m.length; i++) {
+        const n = parseOutputTokenNum(m[i]);
+        if (n >= 256 && n < cur) return n;
+      }
+    }
+  }
+  if (!OUT_LIMIT_CUES.some((c) => lower.includes(c))) return 0;
+  const numRe = /\d{1,3}(?:,\d{3})+|\d+/g;
+  let nm;
+  while ((nm = numRe.exec(lower)) !== null) {
+    const n = parseOutputTokenNum(nm[0]);
+    if (n >= 256 && n < cur) {
+      if (n === 4096 || n === 8192 || n === 16384 || n === 32000 || n === 32768 || n === 64000 || n === 65536 || n < cur / 2) {
+        return n;
+      }
+    }
+  }
+  if (cur > 4096) {
+    for (const tier of [32768, 16384, 8192, 4096]) {
+      if (tier < cur) return tier;
+    }
+  }
+  return 0;
+}
+
+export function getPayloadOutputTokenCap(proto, payload) {
+  if (!isPlainObject(payload)) return 0;
+  const p = String(proto || '').trim().toLowerCase();
+  if (p === 'commandcode') {
+    const mt = Number(payload.params?.max_tokens);
+    return Number.isFinite(mt) && mt > 0 ? Math.trunc(mt) : 0;
+  }
+  if (p === 'openai_responses') {
+    const v = Number(payload.max_output_tokens ?? payload.max_tokens);
+    return Number.isFinite(v) && v > 0 ? Math.trunc(v) : 0;
+  }
+  if (p === 'genai') {
+    const gc = payload.generationConfig || payload.generation_config;
+    const v = Number(gc?.maxOutputTokens ?? gc?.max_output_tokens);
+    return Number.isFinite(v) && v > 0 ? Math.trunc(v) : 0;
+  }
+  if (p === 'anthropic') {
+    const v = Number(payload.max_tokens);
+    return Number.isFinite(v) && v > 0 ? Math.trunc(v) : 0;
+  }
+  const v = Number(payload.max_completion_tokens ?? payload.max_tokens);
+  return Number.isFinite(v) && v > 0 ? Math.trunc(v) : 0;
+}
+
+export function applyPayloadOutputTokenCap(proto, payload, newCap) {
+  if (!isPlainObject(payload) || !(newCap > 0)) return false;
+  const p = String(proto || '').trim().toLowerCase();
+  const cap = Math.trunc(newCap);
+  if (p === 'commandcode') {
+    payload.params = isPlainObject(payload.params) ? payload.params : {};
+    payload.params.max_tokens = cap;
+  } else if (p === 'openai_responses') {
+    payload.max_output_tokens = cap;
+    delete payload.max_tokens;
+  } else if (p === 'genai') {
+    const cfgKey = payload.generation_config && !payload.generationConfig ? 'generation_config' : 'generationConfig';
+    payload[cfgKey] = isPlainObject(payload[cfgKey]) ? payload[cfgKey] : {};
+    if (cfgKey === 'generation_config') payload[cfgKey].max_output_tokens = cap;
+    else payload[cfgKey].maxOutputTokens = cap;
+  } else if (p === 'anthropic') {
+    payload.max_tokens = cap;
+    const think = payload.thinking;
+    if (isPlainObject(think) && String(think.type || '').toLowerCase() === 'enabled') {
+      const budget = Number(think.budget_tokens) || 0;
+      if (budget >= cap) {
+        if (cap <= 1024) {
+          delete payload.thinking;
+        } else {
+          const shrink = Math.min(4096, Math.trunc(cap / 2));
+          const newBudget = Math.max(1024, cap - shrink);
+          if (newBudget >= cap) delete payload.thinking;
+          else payload.thinking = { ...think, budget_tokens: newBudget };
+        }
+      }
+    }
+  } else {
+    if (Object.prototype.hasOwnProperty.call(payload, 'max_completion_tokens')) {
+      payload.max_completion_tokens = cap;
+      delete payload.max_tokens;
+    } else {
+      payload.max_tokens = cap;
+      delete payload.max_completion_tokens;
+    }
+  }
+  return true;
+}
+
+export function detectOutputTokenLimitRetry(cloudCodeReq) {
+  if (!isPlainObject(cloudCodeReq)) return { isRetry: false, retriesRemaining: -1 };
+  const inner = isPlainObject(cloudCodeReq.request) ? cloudCodeReq.request : cloudCodeReq;
+  const contents = Array.isArray(inner.contents) ? inner.contents : [];
+  for (let i = contents.length - 1; i >= 0; i--) {
+    const turn = contents[i];
+    if (!isPlainObject(turn)) continue;
+    const role = String(turn.role || '').trim().toLowerCase();
+    if (role === 'model') break;
+    const parts = Array.isArray(turn.parts) ? turn.parts : [];
+    for (const part of parts) {
+      if (!isPlainObject(part)) continue;
+      const txt = typeof part.text === 'string' ? part.text.toLowerCase() : '';
+      if (!txt) continue;
+      if (
+        txt.includes('exceeded the output token limit') ||
+        txt.includes('please keep your reasoning and response shorter')
+      ) {
+        const m = /retries remaining:\s*(\d+)/i.exec(txt);
+        return { isRetry: true, retriesRemaining: m ? Number(m[1]) : -1 };
+      }
+    }
+  }
+  return { isRetry: false, retriesRemaining: -1 };
+}
+
+export function stepDownEffortForOutputRetry(effort, retriesRemaining, supportedEfforts) {
+  const norm = normalizeEffortValue(effort);
+  if (!norm || norm === 'none') return norm;
+  const list = Array.isArray(supportedEfforts)
+    ? supportedEfforts.map((e) => normalizeEffortValue(e)).filter(Boolean)
+    : [];
+  const hasSupported = Array.isArray(supportedEfforts) && list.length > 0;
+  if (hasSupported) {
+    const unique = [...new Set(list)];
+    const lowest = () => unique[0];
+    const stepOne = (t) => {
+      switch (normalizeEffortValue(t)) {
+        case 'max': case 'xhigh': return 'high';
+        case 'high': return 'medium';
+        case 'medium': return 'low';
+        case 'low': return unique.includes('none') ? 'none' : lowest();
+        default: return lowest();
+      }
+    };
+    const rank = { none: 0, minimal: 1, low: 2, medium: 3, high: 4, xhigh: 5, max: 6 };
+    let target = norm;
+    if (retriesRemaining >= 3) target = stepOne(norm);
+    else if (retriesRemaining === 2) {
+      if ((rank[norm] || 0) > (rank.low || 2)) target = unique.includes('low') ? 'low' : lowest();
+    } else {
+      target = unique.includes('none') ? 'none' : lowest();
+    }
+    return clampEffortForSupported(target, unique);
+  }
+  if (retriesRemaining >= 3) {
+    if (norm === 'max' || norm === 'xhigh') return 'high';
+    if (norm === 'high') return 'medium';
+    if (norm === 'medium') return 'low';
+    return 'none';
+  }
+  if (retriesRemaining === 2) return norm === 'low' || norm === 'minimal' || norm === 'none' ? norm : 'low';
+  return 'none';
+}
+
+export function applyOutputLimitRecoveryReminder(cloudCodeReq) {
+  if (!isPlainObject(cloudCodeReq)) return cloudCodeReq;
+  const outer = { ...cloudCodeReq };
+  const target = isPlainObject(outer.request) ? { ...outer.request } : outer;
+  if (target !== outer) outer.request = target;
+  const sysKey = target.system_instruction && !target.systemInstruction ? 'system_instruction' : 'systemInstruction';
+  const sysMap = isPlainObject(target[sysKey]) ? { ...target[sysKey] } : null;
+  if (!sysMap) {
+    target[sysKey] = { parts: [{ text: OUTPUT_LIMIT_RECOVERY_REMINDER.trim() }] };
+    return outer;
+  }
+  target[sysKey] = sysMap;
+  const parts = Array.isArray(sysMap.parts) ? sysMap.parts.map((p) => (isPlainObject(p) ? { ...p } : p)) : [];
+  for (const part of parts) {
+    if (isPlainObject(part) && typeof part.text === 'string' && part.text.includes(OUTPUT_LIMIT_RECOVERY_MARKER)) {
+      sysMap.parts = parts;
+      return outer;
+    }
+  }
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const part = parts[i];
+    if (isPlainObject(part) && Object.prototype.hasOwnProperty.call(part, 'text') && part.text !== null && part.text !== undefined) {
+      part.text = String(part.text) + OUTPUT_LIMIT_RECOVERY_REMINDER;
+      sysMap.parts = parts;
+      return outer;
+    }
+  }
+  parts.push({ text: OUTPUT_LIMIT_RECOVERY_REMINDER.trim() });
+  sysMap.parts = parts;
+  return outer;
 }
 
 export function classifyNetworkFailure(err, configuredCooldownMs, extraSecrets = []) {
@@ -3991,13 +4344,21 @@ export function geminiToAnthropicRequest(
   if (isPlainObject(profileJson) && Array.isArray(profileJson.models)) {
     for (const m of profileJson.models) {
       if (isPlainObject(m) && m.modelId === actualModelId) {
-        modelMaxOutput = Number(m.maxOutputTokens) || 16384;
+        modelMaxOutput = Number(m.maxOutputTokens) || 32768;
         break;
       }
     }
   }
+  const reqIsLoopback = (() => {
+    try {
+      const h = String(new URL(profileJson?.baseUrl || '').hostname || '').toLowerCase();
+      return h === 'localhost' || h === '127.0.0.1' || h === '::1' || h === '[::1]';
+    } catch {
+      return false;
+    }
+  })();
   if (maxTokens <= 0 && modelMaxOutput > 0) maxTokens = modelMaxOutput;
-  if (maxTokens <= 0) maxTokens = 16384;
+  if (maxTokens <= 0) maxTokens = reqIsLoopback ? 4096 : 32768;
 
   const normEffort = normalizeEffortValue(reasoningEffort);
   if (normEffort && normEffort !== 'none') {
@@ -5330,7 +5691,7 @@ function buildCatalogModelEntry({
     maxTokens: effectiveMaxTokens,
     // language_server requires maxOutputTokens <= 40000 (MaxTokenLimit = ctx - 40000).
     maxOutputTokens: Math.min(
-      maxOutputTokens > 0 ? maxOutputTokens : 16384,
+      maxOutputTokens > 0 ? maxOutputTokens : 32768,
       effectiveMaxTokens,
       32768
     ),
@@ -5346,7 +5707,11 @@ function buildCatalogModelEntry({
     },
   };
   if (disabled) info.disabled = true;
-  if (supportsThinking) info.thinkingBudget = 16384;
+  if (supportsThinking) {
+    const baseBudget = Math.min(16384, Math.max(1024, Math.trunc(effectiveMaxTokens / 4)));
+    const maxThinking = Math.max(1, Math.trunc(info.maxOutputTokens / 2));
+    info.thinkingBudget = Math.min(baseBudget, maxThinking);
+  }
   if (tagTitle) info.tagTitle = tagTitle;
   return info;
 }
@@ -5407,7 +5772,7 @@ export function buildActiveByokEntries(cfg, slotMap, health, nowMs = Date.now())
       }
       const supportsThinking = Boolean(m.supportsThinking);
       const maxTokens = Number(m.maxTokens) || 128000;
-      const maxOutputTokens = Number(m.maxOutputTokens) || 16384;
+      const maxOutputTokens = Number(m.maxOutputTokens) || 32768;
 
       const efforts = extractCanonicalEfforts(m);
       const remainingSlots = maxByokSlots - pending.length;
@@ -6392,6 +6757,19 @@ export function createHybridProxyServer(options = {}) {
     res.end(modified);
   }
 
+  function isLocalCandidate(cand) {
+    if (!cand || !isPlainObject(cand)) return false;
+    if (cand.id === 'local-huggingface' || (cand.rawJson && cand.rawJson.managedLocalLlm === true)) return true;
+    try {
+      const u = new URL(cand.baseUrl || '');
+      const h = String(u.hostname || '').toLowerCase();
+      if (h === 'localhost' || h === '127.0.0.1' || h === '::1' || h === '[::1]') return true;
+    } catch {
+      // ignore malformed URL
+    }
+    return false;
+  }
+
   async function executeByokAttempt({
     cand,
     actualModelId,
@@ -6466,23 +6844,30 @@ export function createHybridProxyServer(options = {}) {
       setHeaderCaseInsensitive(reqHeaders, k, v);
     }
 
-    const outBytes = Buffer.from(JSON.stringify(outPayload), 'utf8');
+    let outBytes = Buffer.from(JSON.stringify(outPayload), 'utf8');
     const approxPromptTokens = estimateApproxPromptTokens(innerGeminiReq);
 
     try {
-      const { upstreamRes } = await openHttpRequest({
-        urlString: targetUrl,
-        method: 'POST',
-        headers: reqHeaders,
-        bodyBuf: outBytes,
-        timeoutMs: isStream ? STREAM_READ_TIMEOUT_MS : GENERATE_READ_TIMEOUT_MS,
-        signal,
-        selfPort,
-      });
+      let upstreamRes;
+      let status;
+      let ce;
+      let outputCapRetriesUsed = 0;
 
-      const status = upstreamRes.statusCode || 502;
-      const ce = upstreamRes.headers['content-encoding'];
-      if (status < 200 || status >= 300) {
+      for (let attemptIdx = 0; attemptIdx < 3; attemptIdx++) {
+        ({ upstreamRes } = await openHttpRequest({
+          urlString: targetUrl,
+          method: 'POST',
+          headers: reqHeaders,
+          bodyBuf: outBytes,
+          timeoutMs: isStream ? STREAM_READ_TIMEOUT_MS : GENERATE_READ_TIMEOUT_MS,
+          signal,
+          selfPort,
+        }));
+
+        status = upstreamRes.statusCode || 502;
+        ce = upstreamRes.headers['content-encoding'];
+        if (status >= 200 && status < 300) break;
+
         let rawErr = Buffer.alloc(0);
         let errBody = '';
         try {
@@ -6509,6 +6894,24 @@ export function createHybridProxyServer(options = {}) {
             });
           }
         }
+
+        if (outputCapRetriesUsed < 2 && !isLocalCandidate(cand)) {
+          let curCap = getPayloadOutputTokenCap(proto, outPayload);
+          if (curCap <= 0) curCap = DEFAULT_CLOUD_MAX_OUTPUT_TOKENS;
+          const newCap = parseMaxOutputTokensLimitError(status, errBody, curCap);
+          if (newCap > 0) {
+            outputCapRetriesUsed++;
+            recordOutputLimitCap(cand.id, actualModelId, newCap);
+            if (applyPayloadOutputTokenCap(proto, outPayload, newCap)) {
+              outBytes = Buffer.from(JSON.stringify(outPayload), 'utf8');
+              logger.warn(
+                `BYOK outbound max output tokens rejected by upstream (HTTP ${status}, ${cand.id}/${actualModelId}); retrying with ${newCap} (${outputCapRetriesUsed}/2)`,
+              );
+              continue;
+            }
+          }
+        }
+
         const retryAfter = upstreamRes.headers['retry-after'] || '';
         const decision = classifyHttpFailure(
           status,
@@ -6751,12 +7154,28 @@ export function createHybridProxyServer(options = {}) {
           effectiveEffort = '';
         }
       }
+      let attemptGeminiReq = innerGeminiReq;
+      if (!isTitleReq && !isLocalCandidate(cand)) {
+        const outRetry = detectOutputTokenLimitRetry(attemptGeminiReq);
+        if (outRetry.isRetry) {
+          effectiveEffort = stepDownEffortForOutputRetry(effectiveEffort, outRetry.retriesRemaining, candEfforts);
+          attemptGeminiReq = applyOutputLimitRecoveryReminder(attemptGeminiReq);
+          logger.warn(
+            `BYOK output-limit retry detected (retries remaining=${outRetry.retriesRemaining}) on model=${actualModelId}; stepping down effort to "${effectiveEffort}"`,
+          );
+        }
+        const learnedCap = getLearnedOutputLimitCap(cand.id, actualModelId);
+        const effMaxOut = resolveEffectiveOutboundMaxTokens(cand, actualModelId, attemptGeminiReq, learnedCap);
+        if (effMaxOut > 0) {
+          attemptGeminiReq = applyOutboundMaxOutputTokens(attemptGeminiReq, effMaxOut);
+        }
+      }
 
       let attempt = await executeByokAttempt({
         cand,
         actualModelId,
         effectiveEffort,
-        innerGeminiReq,
+        innerGeminiReq: attemptGeminiReq,
         isStream,
         cooldownMs,
         res,
@@ -6770,7 +7189,7 @@ export function createHybridProxyServer(options = {}) {
           cand,
           actualModelId: titleFallbackModel,
           effectiveEffort: fbEffort,
-          innerGeminiReq,
+          innerGeminiReq: attemptGeminiReq,
           isStream,
           cooldownMs,
           res,
@@ -6946,6 +7365,14 @@ export function createHybridProxyServer(options = {}) {
       const isStream = subPath.includes('streamGenerateContent');
       await proxyByokInference(model, reqJson, isStream, res, signal, isTitleReq);
       return;
+    }
+
+    if (!isTitleReq) {
+      const outRetry = detectOutputTokenLimitRetry(reqJson);
+      if (outRetry.isRetry) {
+        reqJson = applyOutputLimitRecoveryReminder(reqJson);
+        plainBodyBuf = Buffer.from(JSON.stringify(reqJson), 'utf8');
+      }
     }
 
     await forwardToGoogleUpstream(req, res, subPath, plainBodyBuf, signal, isTitleReq);

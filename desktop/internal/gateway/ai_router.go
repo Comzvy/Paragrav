@@ -529,6 +529,9 @@ func (s *Server) attemptOpenAIChat(
 	}
 
 	targetURL, err := byok.ResolveOpenAIChatURL(cand.BaseURL, cand.ProviderID, cand.WireProtocol)
+	if cand.WireProtocol == "openai_responses" {
+		targetURL, err = byok.ResolveOpenAIResponsesURL(cand.BaseURL)
+	}
 	if err != nil {
 		return aiAttemptResult{
 			outcome:     aiAttemptTerminalError,
@@ -593,6 +596,26 @@ func (s *Server) attemptOpenAIChat(
 			secrets = append(secrets, effectiveAPIKey)
 		}
 	}
+	if strings.EqualFold(strings.TrimSpace(cand.ProviderID), "chatgpt") {
+		freshKey, refreshErr := byok.EnsureFreshChatGptAccessToken(ctx, cand, func(profileID, accessToken, refreshToken, expiresAt string, earliestRefreshAt int64) error {
+			return s.persistChatGptTokens(profileID, accessToken, refreshToken, expiresAt, earliestRefreshAt)
+		})
+		if refreshErr != nil {
+			if ctx.Err() != nil {
+				return aiAttemptResult{outcome: aiAttemptCommittedError}
+			}
+			return aiAttemptResult{
+				outcome:     aiAttemptTerminalError,
+				httpStatus:  http.StatusUnauthorized,
+				contentType: "application/json; charset=utf-8",
+				errorBody:   marshalAIErrorJSON(http.StatusUnauthorized, "ChatGPT OAuth token refresh failed: "+byok.RedactSecrets(refreshErr.Error(), secrets...)),
+			}
+		}
+		effectiveAPIKey = freshKey
+		if effectiveAPIKey != cand.APIKey && effectiveAPIKey != "" {
+			secrets = append(secrets, effectiveAPIKey)
+		}
+	}
 
 	reqHeaders := make(http.Header)
 	reqHeaders.Set("Content-Type", "application/json; charset=utf-8")
@@ -607,7 +630,9 @@ func (s *Server) attemptOpenAIChat(
 		case "anthropic", "custom_anthropic":
 			reqHeaders.Set("x-api-key", effectiveAPIKey)
 			reqHeaders.Set("anthropic-version", "2023-06-01")
-			reqHeaders.Set("Authorization", "Bearer "+effectiveAPIKey)
+			if !byok.IsOfficialAnthropicURL(targetURL) {
+				reqHeaders.Set("Authorization", "Bearer "+effectiveAPIKey)
+			}
 		case "openrouter":
 			reqHeaders.Set("Authorization", "Bearer "+effectiveAPIKey)
 			reqHeaders.Set("HTTP-Referer", "https://paragrav.app")
@@ -1330,6 +1355,11 @@ func (s *Server) attemptTranslatedGenAI(
 		if buildErr == nil {
 			outPayload, buildErr = byok.GeminiToAnthropicRequest(innerGeminiReq, actualModelID, cand.RawJSON, isStream, effectiveEffort)
 		}
+	case "openai_responses":
+		targetURL, buildErr = byok.ResolveOpenAIResponsesURL(cand.BaseURL)
+		if buildErr == nil {
+			outPayload, buildErr = byok.GeminiToOpenAIResponsesRequest(innerGeminiReq, actualModelID, effectiveEffort, "")
+		}
 	case "commandcode":
 		targetURL, buildErr = byok.ResolveCommandCodeGenerateURL(cand.BaseURL)
 		if buildErr == nil {
@@ -1401,6 +1431,26 @@ func (s *Server) attemptTranslatedGenAI(
 			secrets = append(secrets, effectiveAPIKey)
 		}
 	}
+	if strings.EqualFold(strings.TrimSpace(cand.ProviderID), "chatgpt") {
+		freshKey, refreshErr := byok.EnsureFreshChatGptAccessToken(ctx, cand, func(profileID, accessToken, refreshToken, expiresAt string, earliestRefreshAt int64) error {
+			return s.persistChatGptTokens(profileID, accessToken, refreshToken, expiresAt, earliestRefreshAt)
+		})
+		if refreshErr != nil {
+			if ctx.Err() != nil {
+				return aiAttemptResult{outcome: aiAttemptCommittedError}
+			}
+			return aiAttemptResult{
+				outcome:     aiAttemptTerminalError,
+				httpStatus:  http.StatusUnauthorized,
+				contentType: "application/json; charset=utf-8",
+				errorBody:   marshalAIErrorJSON(http.StatusUnauthorized, "ChatGPT OAuth token refresh failed: "+byok.RedactSecrets(refreshErr.Error(), secrets...)),
+			}
+		}
+		effectiveAPIKey = freshKey
+		if effectiveAPIKey != cand.APIKey && effectiveAPIKey != "" {
+			secrets = append(secrets, effectiveAPIKey)
+		}
+	}
 
 	reqHeaders := make(http.Header)
 	reqHeaders.Set("Content-Type", "application/json; charset=utf-8")
@@ -1419,6 +1469,11 @@ func (s *Server) attemptTranslatedGenAI(
 			if !byok.IsOfficialAnthropicURL(targetURL) {
 				reqHeaders.Set("Authorization", "Bearer "+effectiveAPIKey)
 			}
+		}
+	case "openai_responses":
+		reqHeaders.Set("Accept", "text/event-stream")
+		if effectiveAPIKey != "" {
+			reqHeaders.Set("Authorization", "Bearer "+effectiveAPIKey)
 		}
 	case "commandcode":
 		if effectiveAPIKey != "" {
@@ -1576,6 +1631,8 @@ func (s *Server) attemptTranslatedGenAI(
 		switch cand.WireProtocol {
 		case "anthropic":
 			streamErr = byok.StreamAnthropicSSEToCloudCode(streamBody, emit, streamOpts)
+		case "openai_responses":
+			streamErr = byok.StreamOpenAIResponsesToGemini(streamBody, emit, streamOpts)
 		case "commandcode":
 			streamErr = byok.StreamCommandCodeNDJSONToCloudCode(streamBody, emit, streamOpts)
 		default:
@@ -1624,8 +1681,8 @@ func (s *Server) attemptTranslatedGenAI(
 			parsed = map[string]any{}
 		}
 		unwrappedResp = unwrapCloudCodeEnvelope(byok.ConvertAnthropicJSONToCloudCode(parsed, approxPromptTokens))
-	case "commandcode":
-		ccObj, convErr := byok.ConvertCommandCodeNDJSONToCloudCode(bodyBuf, approxPromptTokens)
+	case "openai_responses":
+		ccObj, convErr := byok.CollectOpenAIResponsesToGemini(bytes.NewReader(bodyBuf), streamOpts)
 		if convErr != nil {
 			dec := byok.ClassifyNetworkFailure(convErr, cooldownMs, secrets)
 			return aiAttemptResult{outcome: aiAttemptFailoverRetryable, decision: &dec, httpStatus: http.StatusBadGateway}

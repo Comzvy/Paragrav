@@ -89,9 +89,11 @@ import java.util.concurrent.atomic.AtomicReference
  * + 7 CommandCode Multi-Account & Quota methods
  * + 6 OpenCode Multi-Account methods
  * + 8 xAI / Grok Build Multi-Account & Quota methods
+ * + 6 ChatGPT Account (OAuth + API Key) methods
+ * + 5 Claude Console Account methods
  * + 1 BYOK profile usage method (`fetchAiProfileUsageAsync`)
  * + 2 AI Telemetry methods (`getAiTelemetry`, `resetAiTelemetry`)
- * + 10 Dual-Engine OpenCode Switcher methods (132 total, 0 overloads).
+ * + 10 Dual-Engine OpenCode Switcher methods (143 total, 0 overloads).
  */
 class AndroidBridge {
 
@@ -1578,6 +1580,189 @@ class AndroidBridge {
             }
         }
         return true
+    }
+
+    // -------------------------------------------------------------------------
+    // ChatGPT Account (6 methods)
+    // -------------------------------------------------------------------------
+
+    @JavascriptInterface
+    fun getChatGptAccounts(token: String?): String {
+        val ctx = appContext
+        if (!matchesNativeBridgeToken(token) || ctx == null) return UNAUTHORIZED_JSON
+        return com.paragrav.oauth.ChatGptAuthManager.getAccountsStatusJson(ctx)
+    }
+
+    @JavascriptInterface
+    fun beginChatGptOAuthLogin(token: String?, optionsJson: String?): Boolean {
+        if (!matchesNativeBridgeToken(token)) return false
+        val act = currentActivity() ?: return false
+        var clientId = ""
+        var callbackPort = ""
+        if (!optionsJson.isNullOrBlank()) {
+            try {
+                val opt = JSONObject(optionsJson)
+                clientId = opt.optString("clientId", "").trim()
+                callbackPort = opt.optString("callbackPort", "").trim()
+            } catch (_: Exception) {
+            }
+        }
+        act.runOnUiThread {
+            if (!act.isFinishing && !act.isDestroyed) {
+                com.paragrav.oauth.ChatGptAuthManager.beginOAuthLogin(
+                    activity = act,
+                    clientId = clientId,
+                    callbackPort = callbackPort,
+                ) { creds, err ->
+                    val ctx = appContext
+                    if (creds != null && ctx != null) {
+                        com.paragrav.oauth.ChatGptAuthManager.applyChatGptConfigChange(ctx)
+                    }
+                    val payload = JSONObject().apply {
+                        put("ok", creds != null)
+                        put("authMode", creds?.authMode ?: "oauth")
+                        put("email", creds?.email ?: "")
+                        put("userName", creds?.userName ?: "")
+                        if (err != null) put("error", err)
+                    }
+                    val safeJson = escapeJsonForEvaluateJavascript(payload.toString())
+                    dispatchWebJs("window.__onAgChatGptLoginResult && window.__onAgChatGptLoginResult($safeJson);")
+                }
+            }
+        }
+        return true
+    }
+
+    @JavascriptInterface
+    fun addChatGptApiKey(token: String?, apiKey: String?, label: String?): Boolean {
+        val ctx = appContext
+        if (!matchesNativeBridgeToken(token) || ctx == null) return false
+        val key = apiKey?.trim().orEmpty()
+        if (key.isEmpty()) return false
+        bridgeExecutor.execute {
+            val (creds, err) = com.paragrav.oauth.ChatGptAuthManager.addApiKeyAccount(ctx, key, label, validateOnline = true)
+            if (creds != null) {
+                com.paragrav.oauth.ChatGptAuthManager.applyChatGptConfigChange(ctx)
+            }
+            val payload = JSONObject().apply {
+                put("ok", creds != null)
+                put("authMode", "api_key")
+                put("name", label?.trim().orEmpty())
+                if (err != null) put("error", err)
+            }
+            val safeJson = escapeJsonForEvaluateJavascript(payload.toString())
+            dispatchWebJs("window.__onAgChatGptLoginResult && window.__onAgChatGptLoginResult($safeJson);")
+        }
+        return true
+    }
+
+    @JavascriptInterface
+    fun openChatGptConsole(token: String?): Boolean {
+        if (!matchesNativeBridgeToken(token)) return false
+        val act = currentActivity() ?: return false
+        act.runOnUiThread {
+            if (!act.isFinishing && !act.isDestroyed) {
+                com.paragrav.oauth.ChatGptAuthManager.openConsoleLogin(act) { opened ->
+                    val payload = JSONObject().apply {
+                        put("ok", opened)
+                        put("consoleUrl", com.paragrav.oauth.ChatGptAuthManager.DEFAULT_CONSOLE_URL)
+                        if (!opened) put("error", "Could not open OpenAI Platform console in browser.")
+                    }
+                    val safeJson = escapeJsonForEvaluateJavascript(payload.toString())
+                    dispatchWebJs("window.__onAgChatGptLoginResult && window.__onAgChatGptLoginResult($safeJson);")
+                }
+            }
+        }
+        return true
+    }
+
+    @JavascriptInterface
+    fun switchChatGptAccount(token: String?, accountId: String?): Boolean {
+        val ctx = appContext
+        if (!matchesNativeBridgeToken(token) || ctx == null) return false
+        val ok = com.paragrav.oauth.ChatGptAuthManager.switchToAccount(ctx, accountId, enableByok = true)
+        if (ok) com.paragrav.oauth.ChatGptAuthManager.applyChatGptConfigChange(ctx)
+        return ok
+    }
+
+    @JavascriptInterface
+    fun removeChatGptAccount(token: String?, accountId: String?): Boolean {
+        val ctx = appContext
+        if (!matchesNativeBridgeToken(token) || ctx == null) return false
+        val ok = com.paragrav.oauth.ChatGptAuthManager.removeAccount(ctx, accountId)
+        if (ok) com.paragrav.oauth.ChatGptAuthManager.applyChatGptConfigChange(ctx)
+        return ok
+    }
+
+    // -------------------------------------------------------------------------
+    // Claude Console Multi-Account (5 methods)
+    // -------------------------------------------------------------------------
+
+    @JavascriptInterface
+    fun getClaudeAccounts(token: String?): String {
+        val ctx = appContext
+        if (!matchesNativeBridgeToken(token) || ctx == null) return UNAUTHORIZED_JSON
+        return com.paragrav.oauth.ClaudeAuthManager.getAccountsStatusJson(ctx)
+    }
+
+    @JavascriptInterface
+    fun addClaudeApiKey(token: String?, apiKey: String?, label: String?): Boolean {
+        val ctx = appContext
+        if (!matchesNativeBridgeToken(token) || ctx == null) return false
+        val key = apiKey?.trim().orEmpty()
+        if (key.isEmpty()) return false
+        bridgeExecutor.execute {
+            val (creds, err) = com.paragrav.oauth.ClaudeAuthManager.addApiKeyAccount(ctx, key, label, validateOnline = true)
+            if (creds != null) {
+                com.paragrav.oauth.ClaudeAuthManager.applyClaudeConfigChange(ctx)
+            }
+            val payload = JSONObject().apply {
+                put("ok", creds != null)
+                put("name", label?.trim().orEmpty())
+                if (err != null) put("error", err)
+            }
+            val safeJson = escapeJsonForEvaluateJavascript(payload.toString())
+            dispatchWebJs("window.__onAgClaudeLoginResult && window.__onAgClaudeLoginResult($safeJson);")
+        }
+        return true
+    }
+
+    @JavascriptInterface
+    fun openClaudeConsole(token: String?): Boolean {
+        if (!matchesNativeBridgeToken(token)) return false
+        val act = currentActivity() ?: return false
+        act.runOnUiThread {
+            if (!act.isFinishing && !act.isDestroyed) {
+                com.paragrav.oauth.ClaudeAuthManager.openConsoleLogin(act) { opened ->
+                    val payload = JSONObject().apply {
+                        put("ok", opened)
+                        put("consoleUrl", com.paragrav.oauth.ClaudeAuthManager.DEFAULT_CONSOLE_URL)
+                        if (!opened) put("error", "Could not open Claude Console in browser.")
+                    }
+                    val safeJson = escapeJsonForEvaluateJavascript(payload.toString())
+                    dispatchWebJs("window.__onAgClaudeLoginResult && window.__onAgClaudeLoginResult($safeJson);")
+                }
+            }
+        }
+        return true
+    }
+
+    @JavascriptInterface
+    fun switchClaudeAccount(token: String?, accountId: String?): Boolean {
+        val ctx = appContext
+        if (!matchesNativeBridgeToken(token) || ctx == null) return false
+        val ok = com.paragrav.oauth.ClaudeAuthManager.switchToAccount(ctx, accountId, enableByok = true)
+        if (ok) com.paragrav.oauth.ClaudeAuthManager.applyClaudeConfigChange(ctx)
+        return ok
+    }
+
+    @JavascriptInterface
+    fun removeClaudeAccount(token: String?, accountId: String?): Boolean {
+        val ctx = appContext
+        if (!matchesNativeBridgeToken(token) || ctx == null) return false
+        val ok = com.paragrav.oauth.ClaudeAuthManager.removeAccount(ctx, accountId)
+        if (ok) com.paragrav.oauth.ClaudeAuthManager.applyClaudeConfigChange(ctx)
+        return ok
     }
 
     // -------------------------------------------------------------------------

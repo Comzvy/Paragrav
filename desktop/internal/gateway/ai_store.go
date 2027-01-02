@@ -564,6 +564,45 @@ func (s *Server) persistXaiTokens(profileID, accessToken, refreshToken, expiresA
 	return s.applyAndPersistAIConfigLocked(merged, nil)
 }
 
+func (s *Server) persistChatGptTokens(profileID, accessToken, refreshToken, expiresAt string, earliestRefreshAt int64) error {
+	profileID = strings.TrimSpace(profileID)
+	accessToken = strings.TrimSpace(accessToken)
+	if profileID == "" || accessToken == "" {
+		return nil
+	}
+	s.aiWriteMu.Lock()
+	defer s.aiWriteMu.Unlock()
+	cfg := s.GetAIConfig()
+	profs, ok := cfg["profiles"].([]any)
+	if !ok {
+		return nil
+	}
+	updated := false
+	for _, item := range profs {
+		p, ok := item.(map[string]any)
+		if !ok || strings.TrimSpace(asStringValue(p["id"])) != profileID {
+			continue
+		}
+		p["apiKey"] = accessToken
+		if strings.TrimSpace(refreshToken) != "" {
+			p["chatgptRefreshToken"] = strings.TrimSpace(refreshToken)
+		}
+		if strings.TrimSpace(expiresAt) != "" {
+			p["chatgptTokenExpiresAt"] = strings.TrimSpace(expiresAt)
+		}
+		if earliestRefreshAt > 0 {
+			p["chatgptEarliestRefreshAt"] = fmt.Sprintf("%d", earliestRefreshAt)
+		}
+		updated = true
+		break
+	}
+	if !updated {
+		return nil
+	}
+	merged := byok.MigrateAndNormalizeConfig(cfg)
+	return s.applyAndPersistAIConfigLocked(merged, nil)
+}
+
 func asStringValue(v any) string {
 	if s, ok := v.(string); ok {
 		return s

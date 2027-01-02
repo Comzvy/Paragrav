@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func newCommandCodeTLSJSONServer(t *testing.T, handler http.HandlerFunc) *httptest.Server {
@@ -619,15 +620,32 @@ func TestFetchCommandCodeQuotaFull(t *testing.T) {
 		t.Fatalf("expected fiveHour and weekly windows: %+v", q)
 	}
 	// (14 - 2.1666)/14 = 84.5% -> 85
-	if q.FiveHour.RemainingPercent != 85 || q.FiveHour.Exceeded {
+	if q.FiveHour.UsedPercent != 15 || q.FiveHour.RemainingPercent != 85 || q.FiveHour.Exceeded {
 		t.Fatalf("unexpected fiveHour: %+v", q.FiveHour)
 	}
 	// (35 - 13.909)/35 = 60.26% -> 60
-	if q.Weekly.RemainingPercent != 60 || q.Weekly.Exceeded {
+	if q.Weekly.UsedPercent != 40 || q.Weekly.RemainingPercent != 60 || q.Weekly.Exceeded {
 		t.Fatalf("unexpected weekly: %+v", q.Weekly)
 	}
 	if q.FiveHour.ResetAtMs != 1_800_003_600_000 || q.Weekly.ResetAtMs != 1_800_600_000_000 {
 		t.Fatalf("unexpected resetAtMs: 5h=%d weekly=%d", q.FiveHour.ResetAtMs, q.Weekly.ResetAtMs)
+	}
+	if q.Monthly == nil {
+		t.Fatalf("expected derived monthly window, got nil")
+	}
+	expectedCap := 43.384 + 26.605
+	if math.Abs(q.Monthly.Used-43.384) > 1e-4 || math.Abs(q.Monthly.Cap-expectedCap) > 1e-3 {
+		t.Fatalf("unexpected monthly used/cap: %+v", q.Monthly)
+	}
+	if q.Monthly.UsedPercent != 62 || q.Monthly.RemainingPercent != 38 || q.Monthly.Exceeded {
+		t.Fatalf("unexpected monthly pct/exceeded: %+v", q.Monthly)
+	}
+	expectedPeriodMs, _ := time.Parse(time.RFC3339Nano, "2027-01-16T00:00:00.000Z")
+	if q.Monthly.ResetAtMs != expectedPeriodMs.UnixMilli() {
+		t.Fatalf("unexpected monthly resetAtMs: got %d want %d", q.Monthly.ResetAtMs, expectedPeriodMs.UnixMilli())
+	}
+	if q.Monthly.ResetRemainingMs <= 0 {
+		t.Fatalf("expected positive monthly resetRemainingMs: %+v", q.Monthly)
 	}
 }
 
@@ -662,11 +680,14 @@ func TestFetchCommandCodeQuotaExceededAndPartial404(t *testing.T) {
 	if q == nil || !q.OK {
 		t.Fatalf("expected partial ok quota despite 404/500, got %+v", q)
 	}
-	if q.FiveHour == nil || q.FiveHour.RemainingPercent != 0 || !q.FiveHour.Exceeded {
+	if q.FiveHour == nil || q.FiveHour.UsedPercent != 100 || q.FiveHour.RemainingPercent != 0 || !q.FiveHour.Exceeded {
 		t.Fatalf("expected exceeded fiveHour percent 0, got %+v", q.FiveHour)
 	}
-	if q.Weekly == nil || q.Weekly.RemainingPercent != -1 {
+	if q.Weekly == nil || q.Weekly.UsedPercent != -1 || q.Weekly.RemainingPercent != -1 {
 		t.Fatalf("expected cap==0 weekly percent -1, got %+v", q.Weekly)
+	}
+	if q.Monthly != nil {
+		t.Fatalf("expected nil monthly when usage summary fails, got %+v", q.Monthly)
 	}
 }
 
@@ -690,4 +711,109 @@ func TestFetchCommandCodeQuotaUnauthorizedRedactsKey(t *testing.T) {
 	if strings.Contains(q.Error, secret) || !strings.Contains(q.Error, "401") {
 		t.Fatalf("expected redacted HTTP 401 error, got %q", q.Error)
 	}
+}
+
+func TestFetchCommandCodeQuotaMonthlyPrecedenceAndEdgeCases(t *testing.T) {
+	t.Run("explicit monthly overrides derived and backfills periodEnd", func(t *testing.T) {
+		origClient := commandCodeHTTPClient
+		periodEnd := time.Now().UTC().Add(48 * time.Hour).Truncate(time.Second).Format(time.RFC3339Nano)
+		srv := newCommandCodeTLSJSONServer(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case CommandCodeCreditsPath:
+				_, _ = w.Write([]byte(`{
+					"credits": {"monthlyCredits": 80, "purchasedCredits": 0, "freeCredits": 0},
+					"windowLimits": {
+						"limited": false,
+						"fiveHour": {"used": 1, "cap": 10, "exceeded": false, "resetAt": 0},
+						"weekly": {"used": 2, "cap": 20, "exceeded": false, "resetAt": 0},
+						"monthly": {"used": 30, "cap": 100, "exceeded": false, "resetAt": 0}
+					}
+				}`))
+			case CommandCodeSubscriptionsPath:
+				_, _ = w.Write([]byte(`{"status":"active","planId":"individual-pro","currentPeriodEnd":"` + periodEnd + `"}`))
+			case CommandCodeUsageSummaryPath:
+				_, _ = w.Write([]byte(`{"totalMonthlyCredits":20}`))
+			default:
+				http.NotFound(w, r)
+			}
+		})
+		defer srv.Close()
+		client := srv.Client()
+		client.CheckRedirect = origClient.CheckRedirect
+		commandCodeHTTPClient = client
+		t.Cleanup(func() { commandCodeHTTPClient = origClient })
+
+		q := FetchCommandCodeQuota(nil, srv.URL, "cc_explicit_monthly", "")
+		if q == nil || !q.OK || q.Monthly == nil {
+			t.Fatalf("expected monthly window, got %+v", q)
+		}
+		if q.Monthly.Used != 30 || q.Monthly.Cap != 100 || q.Monthly.UsedPercent != 30 || q.Monthly.RemainingPercent != 70 || q.Monthly.Exceeded {
+			t.Fatalf("unexpected explicit monthly values: %+v", q.Monthly)
+		}
+		expectedMs, _ := time.Parse(time.RFC3339Nano, periodEnd)
+		if q.Monthly.ResetAtMs != expectedMs.UnixMilli() || q.Monthly.ResetRemainingMs <= 0 {
+			t.Fatalf("expected backfilled resetAtMs=%d, got %+v", expectedMs.UnixMilli(), q.Monthly)
+		}
+	})
+
+	t.Run("pay-as-you-go without rolling windows does not fabricate monthly", func(t *testing.T) {
+		origClient := commandCodeHTTPClient
+		srv := newCommandCodeTLSJSONServer(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case CommandCodeCreditsPath:
+				_, _ = w.Write([]byte(`{"credits":{"monthlyCredits":0,"purchasedCredits":25,"freeCredits":0},"windowLimits":{"limited":false}}`))
+			case CommandCodeSubscriptionsPath:
+				http.NotFound(w, r)
+			case CommandCodeUsageSummaryPath:
+				_, _ = w.Write([]byte(`{"totalMonthlyCredits":12.5}`))
+			default:
+				http.NotFound(w, r)
+			}
+		})
+		defer srv.Close()
+		client := srv.Client()
+		client.CheckRedirect = origClient.CheckRedirect
+		commandCodeHTTPClient = client
+		t.Cleanup(func() { commandCodeHTTPClient = origClient })
+
+		q := FetchCommandCodeQuota(nil, srv.URL, "cc_payg", "")
+		if q == nil || !q.OK {
+			t.Fatalf("expected ok quota, got %+v", q)
+		}
+		if q.Monthly != nil {
+			t.Fatalf("expected nil monthly for pay-as-you-go account, got %+v", q.Monthly)
+		}
+	})
+
+	t.Run("exhausted subscription produces exceeded monthly window", func(t *testing.T) {
+		origClient := commandCodeHTTPClient
+		srv := newCommandCodeTLSJSONServer(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case CommandCodeCreditsPath:
+				_, _ = w.Write([]byte(`{"credits":{"monthlyCredits":0,"purchasedCredits":0,"freeCredits":0},"windowLimits":{"limited":true,"fiveHour":{"used":5,"cap":14}}}`))
+			case CommandCodeSubscriptionsPath:
+				http.NotFound(w, r)
+			case CommandCodeUsageSummaryPath:
+				_, _ = w.Write([]byte(`{"totalMonthlyCredits":70}`))
+			default:
+				http.NotFound(w, r)
+			}
+		})
+		defer srv.Close()
+		client := srv.Client()
+		client.CheckRedirect = origClient.CheckRedirect
+		commandCodeHTTPClient = client
+		t.Cleanup(func() { commandCodeHTTPClient = origClient })
+
+		q := FetchCommandCodeQuota(nil, srv.URL, "cc_exhausted", "")
+		if q == nil || !q.OK || q.Monthly == nil {
+			t.Fatalf("expected monthly window for exhausted subscription, got %+v", q)
+		}
+		if !q.Monthly.Exceeded || q.Monthly.UsedPercent != 100 || q.Monthly.RemainingPercent != 0 {
+			t.Fatalf("expected exceeded monthly 100/0, got %+v", q.Monthly)
+		}
+	})
 }

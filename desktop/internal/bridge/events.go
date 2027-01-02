@@ -14,7 +14,7 @@ import (
 	"paragrav-desktop/internal/contracts"
 )
 
-// All 24 canonical native-to-JS callback names expected on window by web/src/**.
+// All 26 canonical native-to-JS callback names expected on window by web/src/**.
 const (
 	CallbackDirectoryPicked              = "__onDirectoryPicked"
 	CallbackSystemThemeChanged           = "__agOnSystemThemeChanged"
@@ -26,6 +26,8 @@ const (
 	CallbackOpenCodeLoginResult          = "__onAgOpenCodeLoginResult"
 	CallbackXaiLoginResult               = "__onAgXaiLoginResult"
 	CallbackXaiQuotaResult               = "__onAgXaiQuotaResult"
+	CallbackChatGptLoginResult           = "__onAgChatGptLoginResult"
+	CallbackClaudeLoginResult            = "__onAgClaudeLoginResult"
 	CallbackLocalLlmEvent                = "__onAgLocalLlmEvent"
 	CallbackLocalLlmSearchResult         = "__onAgLocalLlmSearchResult"
 	CallbackLocalLlmFilesResult          = "__onAgLocalLlmFilesResult"
@@ -42,7 +44,7 @@ const (
 	CallbackAmbientThemeChanged          = "__onAgAmbientThemeChanged"
 )
 
-// AllCallbacks lists all 24 canonical native-to-JS callback names.
+// AllCallbacks lists all 26 canonical native-to-JS callback names.
 var AllCallbacks = []string{
 	CallbackDirectoryPicked,
 	CallbackSystemThemeChanged,
@@ -54,6 +56,8 @@ var AllCallbacks = []string{
 	CallbackOpenCodeLoginResult,
 	CallbackXaiLoginResult,
 	CallbackXaiQuotaResult,
+	CallbackChatGptLoginResult,
+	CallbackClaudeLoginResult,
 	CallbackLocalLlmEvent,
 	CallbackLocalLlmSearchResult,
 	CallbackLocalLlmFilesResult,

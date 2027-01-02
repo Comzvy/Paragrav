@@ -89,6 +89,24 @@ function getXaiCount() {
   return 0;
 }
 
+function getChatGptCount() {
+  try {
+    if (typeof normalizeChatGptAccounts === 'function' && typeof fetchChatGptState === 'function') {
+      return normalizeChatGptAccounts(fetchChatGptState()).length;
+    }
+  } catch (_) {}
+  return 0;
+}
+
+function getClaudeCount() {
+  try {
+    if (typeof normalizeClaudeAccounts === 'function' && typeof fetchClaudeState === 'function') {
+      return normalizeClaudeAccounts(fetchClaudeState()).length;
+    }
+  } catch (_) {}
+  return 0;
+}
+
 function getSummaryText(data) {
   if (data && data.ok === false) {
     return 'Unable to read Account (bridge unavailable). Reopen the app to reconnect.';
@@ -356,6 +374,11 @@ function updateProviderToolbarForState(viewState) {
             modalState.xaiStatusMsg = '';
             modalState.xaiStatusKind = '';
             modalState.xaiStatusTarget = '';
+            modalState.chatgptStatusMsg = '';
+            modalState.chatgptStatusKind = '';
+            modalState.chatgptStatusTarget = '';
+            modalState.claudeStatusMsg = '';
+            modalState.claudeStatusKind = '';
           }
           renderProviderStateActive(viewState, nextTab === 'google');
         }
@@ -395,6 +418,10 @@ function renderProviderStateActive(viewState, forceQuota) {
   };
   if (tab === 'xai') {
     renderXaiContent(body, footer, rerenderSelf, true);
+  } else if (tab === 'chatgpt') {
+    renderChatGptContent(body, footer, rerenderSelf, true);
+  } else if (tab === 'claude') {
+    renderClaudeContent(body, footer, rerenderSelf, true);
   } else if (tab === 'opencode') {
     renderOpenCodeContent(body, footer, rerenderSelf, true);
   } else if (tab === 'commandcode') {
@@ -689,6 +716,46 @@ function fetchXaiState(forceRefresh) {
   return window.__agXaiAccountsCache || { ok: true, accounts: [], connected: false };
 }
 
+function normalizeChatGptAccounts(cg) {
+  if (!cg || typeof cg !== 'object') return [];
+  var list = Array.isArray(cg.accounts) ? cg.accounts : [];
+  return list.filter(function (a) { return a && (a.name || a.email || a.id); });
+}
+
+function fetchChatGptState(forceRefresh) {
+  try {
+    if (window.Android && typeof window.Android.getChatGptAccounts === 'function') {
+      var raw = window.Android.getChatGptAccounts(getBridgeToken());
+      var obj = parseJsonSafe(raw, null);
+      if (obj && typeof obj === 'object') {
+        if (forceRefresh) window.__agChatGptAccountsCache = obj;
+        return obj;
+      }
+    }
+  } catch (_) {}
+  return window.__agChatGptAccountsCache || { ok: true, accounts: [], connected: false };
+}
+
+function normalizeClaudeAccounts(cl) {
+  if (!cl || typeof cl !== 'object') return [];
+  var list = Array.isArray(cl.accounts) ? cl.accounts : [];
+  return list.filter(function (a) { return a && (a.name || a.email || a.id); });
+}
+
+function fetchClaudeState(forceRefresh) {
+  try {
+    if (window.Android && typeof window.Android.getClaudeAccounts === 'function') {
+      var raw = window.Android.getClaudeAccounts(getBridgeToken());
+      var obj = parseJsonSafe(raw, null);
+      if (obj && typeof obj === 'object') {
+        if (forceRefresh) window.__agClaudeAccountsCache = obj;
+        return obj;
+      }
+    }
+  } catch (_) {}
+  return window.__agClaudeAccountsCache || { ok: true, accounts: [], connected: false };
+}
+
 function scanAndInjectGoogleAccounts() {
   try {
     var data = fetchAccountsState();
@@ -884,6 +951,32 @@ function ensureAccountCallbacksInstalled() {
   };
 
   ensureXaiLoginCallbackInstalled();
+
+  var prevChatGptLoginCb = typeof window.__onAgChatGptLoginResult === 'function'
+    ? window.__onAgChatGptLoginResult
+    : null;
+  window.__onAgChatGptLoginResult = function (result) {
+    try { if (typeof prevChatGptLoginCb === 'function') prevChatGptLoginCb(result); } catch (_) {}
+    invalidateAccountsCache();
+    if (typeof handleChatGptLoginResult === 'function') {
+      handleChatGptLoginResult(result);
+      return;
+    }
+    refreshAllAccountViews(true);
+  };
+
+  var prevClaudeLoginCb = typeof window.__onAgClaudeLoginResult === 'function'
+    ? window.__onAgClaudeLoginResult
+    : null;
+  window.__onAgClaudeLoginResult = function (result) {
+    try { if (typeof prevClaudeLoginCb === 'function') prevClaudeLoginCb(result); } catch (_) {}
+    invalidateAccountsCache();
+    if (typeof handleClaudeLoginResult === 'function') {
+      handleClaudeLoginResult(result);
+      return;
+    }
+    refreshAllAccountViews(true);
+  };
 
   var prevXaiQuotaCb = typeof window.__onAgXaiQuotaResult === 'function'
     ? window.__onAgXaiQuotaResult

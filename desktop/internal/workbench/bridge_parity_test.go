@@ -16,8 +16,8 @@ func TestBridgeRegistryFullParity132(t *testing.T) {
 		Tokens: &config.SessionTokens{BridgeToken: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"},
 	})
 	dispMethods := disp.RegisteredMethods()
-	if len(dispMethods) != 134 {
-		t.Fatalf("expected 134 dispatcher methods, got %d", len(dispMethods))
+	if len(dispMethods) != 145 {
+		t.Fatalf("expected 145 dispatcher methods, got %d", len(dispMethods))
 	}
 
 	httpMethods := make(map[string]string, len(noTokenBridgeMethods)+len(tokenGatedMethodMeta))
@@ -27,8 +27,8 @@ func TestBridgeRegistryFullParity132(t *testing.T) {
 	for m, meta := range tokenGatedMethodMeta {
 		httpMethods[m] = meta.returnKind
 	}
-	if len(httpMethods) != 134 {
-		t.Fatalf("expected 134 bridge_http methods (5 no-token + 129 token-gated), got %d", len(httpMethods))
+	if len(httpMethods) != 145 {
+		t.Fatalf("expected 145 bridge_http methods (5 no-token + 140 token-gated), got %d", len(httpMethods))
 	}
 
 	jsSrc := string(assets.DesktopBridgeJS)
@@ -39,8 +39,8 @@ func TestBridgeRegistryFullParity132(t *testing.T) {
 	for _, m := range matches {
 		jsMethods[m[1]] = m[2]
 	}
-	if len(jsMethods) != 134 {
-		t.Fatalf("expected 134 desktop-bridge.js methods, got %d", len(jsMethods))
+	if len(jsMethods) != 145 {
+		t.Fatalf("expected 145 desktop-bridge.js methods, got %d", len(jsMethods))
 	}
 
 	for _, name := range dispMethods {

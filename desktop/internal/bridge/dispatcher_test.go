@@ -390,6 +390,19 @@ func TestAll86MethodsRegisteredAndUnauthorizedShapes(t *testing.T) {
 		"removeXaiAccount":     {"bool", false},
 		"saveXaiBillingConfig": {"bool", false},
 		"syncXaiQuota":         {"bool", false},
+		// ChatGPT Account (6 token-gated)
+		"getChatGptAccounts":     {"json", UnauthorizedJSON},
+		"beginChatGptOAuthLogin": {"bool", false},
+		"addChatGptApiKey":       {"bool", false},
+		"openChatGptConsole":     {"bool", false},
+		"switchChatGptAccount":   {"bool", false},
+		"removeChatGptAccount":   {"bool", false},
+		// Claude Console Account (5 token-gated)
+		"getClaudeAccounts":   {"json", UnauthorizedJSON},
+		"addClaudeApiKey":     {"bool", false},
+		"openClaudeConsole":   {"bool", false},
+		"switchClaudeAccount": {"bool", false},
+		"removeClaudeAccount": {"bool", false},
 		// Voice (6 token-gated)
 		"startVoiceRecognition":  {"bool", false},
 		"stopVoiceRecognition":   {"void", nil},
@@ -448,10 +461,10 @@ func TestAll86MethodsRegisteredAndUnauthorizedShapes(t *testing.T) {
 	}
 
 	registered := d.RegisteredMethods()
-	if len(registered) != 134 {
-		t.Fatalf("expected exactly 134 registered methods (96 Android + 15 Desktop + 12 OpenCode + 9 xAI/CommandCode + 2 AI Telemetry), got %d", len(registered))
+	if len(registered) != 145 {
+		t.Fatalf("expected exactly 145 registered methods (96 Android + 15 Desktop + 12 OpenCode + 9 xAI/CommandCode + 11 ChatGPT/Claude + 2 AI Telemetry), got %d", len(registered))
 	}
-	if len(expectedNoToken)+len(expectedTokenGated) != 134 {
+	if len(expectedNoToken)+len(expectedTokenGated) != 145 {
 		t.Fatalf("test table mismatch: %d", len(expectedNoToken)+len(expectedTokenGated))
 	}
 
@@ -2495,5 +2508,192 @@ func TestCommandCodePlanIDExposedInAccountsStatus(t *testing.T) {
 	}
 	if !strings.Contains(raw, `"planId":"individual-goat"`) {
 		t.Fatalf("expected planId in getCommandCodeAccounts: %s", raw)
+	}
+}
+
+func TestSaveAndSwitchMultipleChatGptAccounts(t *testing.T) {
+	d, _, _, _, _, _, _, _ := setupTestDispatcher(t)
+	tok := d.BridgeToken()
+
+	if !d.saveChatGptAccount(byok.ChatGptCredentials{
+		AuthMode:          "oauth",
+		APIKey:            "oaiapp-secret-access-1",
+		RefreshToken:      "chatgpt-secret-refresh-1",
+		OAuthClientID:     "oaiapp_client_1",
+		Email:             "alice@example.com",
+		UserID:            "user_chatgpt_1",
+		UserName:          "Alice",
+		PlanType:          "plus",
+		EarliestRefreshAt: 1800000000,
+	}, nil) {
+		t.Fatalf("saveChatGptAccount oauth failed")
+	}
+	if !d.saveChatGptAccount(byok.ChatGptCredentials{
+		AuthMode: "api_key",
+		APIKey:   "sk-chatgpt-secret-key-2",
+		KeyName:  "work",
+	}, nil) {
+		t.Fatalf("saveChatGptAccount api_key failed")
+	}
+
+	cfg := d.currentAIConfig()
+	profiles, _ := cfg["profiles"].([]any)
+	if len(profiles) != 2 {
+		t.Fatalf("expected 2 chatgpt profiles, got %d", len(profiles))
+	}
+	p0, _ := profiles[0].(map[string]any)
+	p1, _ := profiles[1].(map[string]any)
+	if p0["providerId"] != "chatgpt" || p0["chatgptAuthMode"] != "oauth" || p0["wireProtocol"] != "openai_responses" {
+		t.Fatalf("unexpected oauth profile fields: %+v", p0)
+	}
+	if p0["chatgptEmail"] != "alice@example.com" || p0["chatgptRefreshToken"] != "chatgpt-secret-refresh-1" || p0["chatgptUserId"] != "user_chatgpt_1" {
+		t.Fatalf("expected direct metadata keys on oauth profile: %+v", p0)
+	}
+	if p1["providerId"] != "chatgpt" || p1["chatgptAuthMode"] != "api_key" || p1["wireProtocol"] != "openai" {
+		t.Fatalf("unexpected api_key profile fields: %+v", p1)
+	}
+	if _, nested := p0["rawJson"]; nested {
+		t.Fatalf("metadata must be stored directly on profile, not under rawJson")
+	}
+
+	res := d.Dispatch(context.Background(), "getChatGptAccounts", rawArgs(tok), tok)
+	if !res.OK || res.ReturnKind != "json" {
+		t.Fatalf("getChatGptAccounts kind=%+v", res)
+	}
+	rawJSON, _ := res.Value.(string)
+	if strings.Contains(rawJSON, "oaiapp-secret-access-1") ||
+		strings.Contains(rawJSON, "chatgpt-secret-refresh-1") ||
+		strings.Contains(rawJSON, "sk-chatgpt-secret-key-2") {
+		t.Fatalf("getChatGptAccounts leaked secret: %s", rawJSON)
+	}
+	var parsed struct {
+		OK       bool             `json:"ok"`
+		Accounts []map[string]any `json:"accounts"`
+	}
+	if err := json.Unmarshal([]byte(rawJSON), &parsed); err != nil {
+		t.Fatalf("unmarshal getChatGptAccounts: %v", err)
+	}
+	if !parsed.OK || len(parsed.Accounts) != 2 {
+		t.Fatalf("expected 2 chatgpt accounts, got %+v", parsed)
+	}
+	oauthAcct := parsed.Accounts[0]
+	if oauthAcct["authMode"] != "oauth" || oauthAcct["email"] != "alice@example.com" || oauthAcct["hasRefreshToken"] != true {
+		t.Fatalf("unexpected oauth account metadata: %+v", oauthAcct)
+	}
+	apiKeyAcct := parsed.Accounts[1]
+	if apiKeyAcct["authMode"] != "api_key" || apiKeyAcct["keyName"] != "work" || apiKeyAcct["hasRefreshToken"] != false {
+		t.Fatalf("unexpected api_key account metadata: %+v", apiKeyAcct)
+	}
+	firstID, _ := oauthAcct["id"].(string)
+	secondID, _ := apiKeyAcct["id"].(string)
+	if firstID == "" || secondID == "" {
+		t.Fatalf("missing chatgpt account ids: first=%q second=%q", firstID, secondID)
+	}
+
+	switchRes := d.Dispatch(context.Background(), "switchChatGptAccount", rawArgs(tok, firstID), tok)
+	if !switchRes.OK || switchRes.Value != true {
+		t.Fatalf("switchChatGptAccount failed: %+v", switchRes)
+	}
+	if d.currentAIConfig()["activeProfileId"] != firstID {
+		t.Fatalf("expected activeProfileId=%s after switch", firstID)
+	}
+
+	rmRes := d.Dispatch(context.Background(), "removeChatGptAccount", rawArgs(tok, secondID), tok)
+	if !rmRes.OK || rmRes.Value != true {
+		t.Fatalf("removeChatGptAccount failed: %+v", rmRes)
+	}
+	resAfter := d.Dispatch(context.Background(), "getChatGptAccounts", rawArgs(tok), tok)
+	rawAfter, _ := resAfter.Value.(string)
+	var parsedAfter struct {
+		Accounts []map[string]any `json:"accounts"`
+	}
+	if err := json.Unmarshal([]byte(rawAfter), &parsedAfter); err != nil {
+		t.Fatalf("unmarshal getChatGptAccounts after remove: %v", err)
+	}
+	if len(parsedAfter.Accounts) != 1 {
+		t.Fatalf("expected 1 chatgpt account after remove, got %d", len(parsedAfter.Accounts))
+	}
+}
+
+func TestSaveAndSwitchMultipleClaudeAccounts(t *testing.T) {
+	d, _, _, _, _, _, _, _ := setupTestDispatcher(t)
+	tok := d.BridgeToken()
+
+	if !d.saveClaudeAccount(byok.ClaudeCredentials{
+		APIKey:          "sk-ant-secret-key-1",
+		KeyName:         "personal",
+		Email:           "alice@example.com",
+		OrgID:           "org_abc123",
+		AuthenticatedAt: "2026-01-01T00:00:00Z",
+	}, nil) {
+		t.Fatalf("saveClaudeAccount A failed")
+	}
+	if !d.saveClaudeAccount(byok.ClaudeCredentials{
+		APIKey:  "sk-ant-secret-key-2",
+		KeyName: "work",
+	}, nil) {
+		t.Fatalf("saveClaudeAccount B failed")
+	}
+
+	cfg := d.currentAIConfig()
+	profiles, _ := cfg["profiles"].([]any)
+	if len(profiles) != 2 {
+		t.Fatalf("expected 2 claude profiles, got %d", len(profiles))
+	}
+	p0, _ := profiles[0].(map[string]any)
+	if p0["providerId"] != "anthropic" || p0["wireProtocol"] != "anthropic" || p0["anthropicKeyName"] != "personal" || p0["anthropicOrgId"] != "org_abc123" {
+		t.Fatalf("unexpected claude profile fields: %+v", p0)
+	}
+	if _, nested := p0["rawJson"]; nested {
+		t.Fatalf("claude metadata must be stored directly on profile, not under rawJson")
+	}
+
+	res := d.Dispatch(context.Background(), "getClaudeAccounts", rawArgs(tok), tok)
+	if !res.OK || res.ReturnKind != "json" {
+		t.Fatalf("getClaudeAccounts kind=%+v", res)
+	}
+	rawJSON, _ := res.Value.(string)
+	if strings.Contains(rawJSON, "sk-ant-secret-key-1") || strings.Contains(rawJSON, "sk-ant-secret-key-2") {
+		t.Fatalf("getClaudeAccounts leaked apiKey: %s", rawJSON)
+	}
+	var parsed struct {
+		OK           bool             `json:"ok"`
+		PolicyNotice string           `json:"policyNotice"`
+		Accounts     []map[string]any `json:"accounts"`
+	}
+	if err := json.Unmarshal([]byte(rawJSON), &parsed); err != nil {
+		t.Fatalf("unmarshal getClaudeAccounts: %v", err)
+	}
+	if !parsed.OK || len(parsed.Accounts) != 2 || !strings.Contains(parsed.PolicyNotice, "Claude Console API key") {
+		t.Fatalf("unexpected getClaudeAccounts payload: %+v", parsed)
+	}
+	firstID, _ := parsed.Accounts[0]["id"].(string)
+	secondID, _ := parsed.Accounts[1]["id"].(string)
+	if firstID == "" || secondID == "" {
+		t.Fatalf("missing claude account ids: first=%q second=%q", firstID, secondID)
+	}
+
+	switchRes := d.Dispatch(context.Background(), "switchClaudeAccount", rawArgs(tok, firstID), tok)
+	if !switchRes.OK || switchRes.Value != true {
+		t.Fatalf("switchClaudeAccount failed: %+v", switchRes)
+	}
+	if d.currentAIConfig()["activeProfileId"] != firstID {
+		t.Fatalf("expected activeProfileId=%s after claude switch", firstID)
+	}
+
+	rmRes := d.Dispatch(context.Background(), "removeClaudeAccount", rawArgs(tok, secondID), tok)
+	if !rmRes.OK || rmRes.Value != true {
+		t.Fatalf("removeClaudeAccount failed: %+v", rmRes)
+	}
+	resAfter := d.Dispatch(context.Background(), "getClaudeAccounts", rawArgs(tok), tok)
+	rawAfter, _ := resAfter.Value.(string)
+	var parsedAfter struct {
+		Accounts []map[string]any `json:"accounts"`
+	}
+	if err := json.Unmarshal([]byte(rawAfter), &parsedAfter); err != nil {
+		t.Fatalf("unmarshal getClaudeAccounts after remove: %v", err)
+	}
+	if len(parsedAfter.Accounts) != 1 {
+		t.Fatalf("expected 1 claude account after remove, got %d", len(parsedAfter.Accounts))
 	}
 }

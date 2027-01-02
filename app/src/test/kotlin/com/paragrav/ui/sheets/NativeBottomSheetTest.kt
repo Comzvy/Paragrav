@@ -582,8 +582,9 @@ class NativeBottomSheetTest {
                         "purchasedCredits": 3.0,
                         "freeCredits": 0.0,
                         "totalMonthlyCredits": 43.4,
-                        "fiveHour": {"used": 2.0, "cap": 14.0, "remainingPercent": 86, "exceeded": false, "resetAtMs": 1800003600000, "resetRemainingMs": 300000},
-                        "weekly": {"used": 14.0, "cap": 35.0, "remainingPercent": 60, "exceeded": false, "resetAtMs": 1800600000000, "resetRemainingMs": 600000}
+                        "fiveHour": {"used": 2.0, "cap": 14.0, "usedPercent": 14, "remainingPercent": 86, "exceeded": false, "resetAtMs": 1800003600000, "resetRemainingMs": 300000},
+                        "weekly": {"used": 14.0, "cap": 35.0, "usedPercent": 40, "remainingPercent": 60, "exceeded": false, "resetAtMs": 1800600000000, "resetRemainingMs": 600000},
+                        "monthly": {"used": 26.5, "cap": 43.4, "usedPercent": 61, "remainingPercent": 39, "exceeded": false, "resetAtMs": 1800600000000, "resetRemainingMs": 1987200000}
                       }
                     },
                     {"id": "prof_commandcode_2", "name": "CommandCode (Bob)", "email": "bob@example.com", "userId": "u2", "active": false, "enabled": true, "priority": 1}
@@ -600,8 +601,30 @@ class NativeBottomSheetTest {
             val ccQuota = parsedCc.accounts[0].quota!!
             assertTrue("commandcode quota ok", ccQuota.ok)
             assertEq("commandcode 5h remaining", 86, ccQuota.fiveHour?.remainingPercent)
+            assertEq("commandcode 5h used", 14, ccQuota.fiveHour?.usedPercent)
             assertEq("commandcode weekly remaining", 60, ccQuota.weekly?.remainingPercent)
+            assertEq("commandcode weekly used", 40, ccQuota.weekly?.usedPercent)
             assertTrue("commandcode monthly credits", ccQuota.monthlyCredits == 26.5)
+            assertTrue("commandcode monthly limit parsed", ccQuota.monthly != null)
+            assertEq("commandcode monthly used", 61, ccQuota.monthly?.usedPercent)
+            assertEq("commandcode monthly remaining", 39, ccQuota.monthly?.remainingPercent)
+
+            val pwDirect = NativeAccountsSheet.ParsedQuotaWindow(used = 6.0, cap = 20.0, usedPercent = 31, remainingPercent = 70)
+            assertEq("resolveCommandCodeUsedPercent prefers usedPercent", 31, NativeAccountsSheet.resolveCommandCodeUsedPercent(pwDirect))
+            val pwCapFallback = NativeAccountsSheet.ParsedQuotaWindow(used = 6.0, cap = 20.0, usedPercent = -1, remainingPercent = 69)
+            assertEq("resolveCommandCodeUsedPercent falls back to used/cap", 30, NativeAccountsSheet.resolveCommandCodeUsedPercent(pwCapFallback))
+            val pwRemFallback = NativeAccountsSheet.ParsedQuotaWindow(used = 0.0, cap = 0.0, usedPercent = -1, remainingPercent = 25)
+            assertEq("resolveCommandCodeUsedPercent falls back to 100 - remainingPercent", 75, NativeAccountsSheet.resolveCommandCodeUsedPercent(pwRemFallback))
+            val pwExceeded = NativeAccountsSheet.ParsedQuotaWindow(used = 15.0, cap = 14.0, usedPercent = 10, remainingPercent = 10, exceeded = true, resetRemainingMs = 600000)
+            assertEq("resolveCommandCodeUsedPercent exceeded is 100", 100, NativeAccountsSheet.resolveCommandCodeUsedPercent(pwExceeded))
+            assertEq("footnote 5h", "Resets in 10m", NativeAccountsSheet.formatCommandCodeWindowFootnote(false, pwExceeded, ""))
+            val monthlyFootnote = NativeAccountsSheet.formatCommandCodeWindowFootnote(
+                true,
+                NativeAccountsSheet.ParsedQuotaWindow(resetAtMs = 1800600000000L, resetRemainingMs = 2_030_400_000L),
+                "",
+            )
+            assertTrue("monthly footnote contains Renews and in", monthlyFootnote.startsWith("Renews ") && monthlyFootnote.contains(" \u00B7 in 23d 12h"))
+            assertEq("monthly footnote periodEnd fallback", "Renews 2027-01-16T00:00:00.000Z", NativeAccountsSheet.formatCommandCodeWindowFootnote(true, NativeAccountsSheet.ParsedQuotaWindow(), "2027-01-16T00:00:00.000Z"))
 
             val ocJson = """
                 {

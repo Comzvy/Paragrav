@@ -99,6 +99,10 @@ func TestDesktopBridgeContainsAll108MethodsAnd18Callbacks(t *testing.T) {
 		"getXaiAccounts", "beginXaiOAuthLogin", "openXaiConsole",
 		"addXaiApiKey", "switchXaiAccount", "removeXaiAccount",
 		"saveXaiBillingConfig", "syncXaiQuota",
+		"getChatGptAccounts", "beginChatGptOAuthLogin", "addChatGptApiKey",
+		"openChatGptConsole", "switchChatGptAccount", "removeChatGptAccount",
+		"getClaudeAccounts", "addClaudeApiKey", "openClaudeConsole",
+		"switchClaudeAccount", "removeClaudeAccount",
 		"checkEngineReady", "startVoiceRecognition", "stopVoiceRecognition", "cancelVoiceRecognition",
 		"transcribeAudio", "speakText", "stopSpeaking",
 		"listInstalledCatalogue", "installCatalogueItem", "uninstallCatalogueItem", "restartCoreForCatalogue",
@@ -118,8 +122,8 @@ func TestDesktopBridgeContainsAll108MethodsAnd18Callbacks(t *testing.T) {
 		"getEngineStatus", "switchEngine", "installOpenCodeBinary",
 		"cancelOpenCodeInstall", "importOpenCodeBinary", "syncOpenCodeConfig",
 	}
-	if len(methods) != 134 {
-		t.Fatalf("expected 134 methods in test list, got %d", len(methods))
+	if len(methods) != 145 {
+		t.Fatalf("expected 145 methods in test list, got %d", len(methods))
 	}
 	for _, m := range methods {
 		if !strings.Contains(src, m+":") {

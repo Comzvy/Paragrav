@@ -666,6 +666,18 @@ func ClassifyHTTPFailure(
 			Permanent:      false,
 		}
 	}
+	if (statusCode == 400 || statusCode == 422) && IsMaxOutputTokensValidationError(statusCode, responseBody) &&
+		!structuredCodesMatch(codes, quotaCodes) {
+		// Outbound max-output-token validation errors are request-level 400/422s, not credential exhaustion.
+		return FailoverDecision{
+			ShouldFailover: false,
+			Category:       StatusClientError,
+			CooldownMs:     0,
+			ShortReason:    formatReason(statusCode, "Bad request", preview),
+			StatusCode:     statusCode,
+			Permanent:      false,
+		}
+	}
 	if statusCode == 400 || statusCode == 404 {
 		if statusCode == 400 && strings.Contains(bodyLower, "budget") &&
 			(strings.Contains(bodyLower, "thinking") || strings.Contains(bodyLower, "reasoning") || strings.Contains(bodyLower, "budget_tokens")) &&

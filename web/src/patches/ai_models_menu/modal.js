@@ -2114,7 +2114,7 @@ function openAiModelsModal(initialProvider, initialTab) {
     parent.appendChild(row);
   }
 
-  function addUsageBar(parent, label, pct, extra) {
+  function addUsageBar(parent, label, pct, extra, toneOverride) {
     var row = document.createElement('div');
     row.className = 'agy-ai-usage-bar-row';
     var lbl = document.createElement('span');
@@ -2124,7 +2124,7 @@ function openAiModelsModal(initialProvider, initialTab) {
     track.className = 'agy-ai-usage-bar-track';
     var fill = document.createElement('div');
     var clamped = Math.max(0, Math.min(100, Number(pct) || 0));
-    var tone = clamped <= 0 ? 'low' : (clamped < 50 ? 'mid' : 'high');
+    var tone = toneOverride || (clamped <= 0 ? 'low' : (clamped < 50 ? 'mid' : 'high'));
     fill.className = 'agy-ai-usage-bar-fill ' + tone;
     fill.style.width = clamped + '%';
     track.appendChild(fill);
@@ -2264,22 +2264,66 @@ function openAiModelsModal(initialProvider, initialTab) {
         var metaParts = [];
         if (q.planId) metaParts.push('Plan ' + q.planId);
         if (q.subscriptionStatus) metaParts.push(String(q.subscriptionStatus));
-        if (q.periodEnd) metaParts.push('Renews ' + q.periodEnd);
+        if (q.periodEnd && !q.monthly) metaParts.push('Renews ' + q.periodEnd);
         if (metaParts.length) {
           var meta = document.createElement('div');
           meta.className = 'agy-ai-usage-meta';
           meta.textContent = metaParts.join(' · ');
           grid.appendChild(meta);
         }
-        [{ key: 'fiveHour', label: '5-Hour' }, { key: 'weekly', label: 'Weekly' }].forEach(function (win) {
+        var ccUsedPct = function (w) {
+          if (!w) return -1;
+          if (w.exceeded) return 100;
+          if (typeof w.usedPercent === 'number' && w.usedPercent >= 0) {
+            return Math.max(0, Math.min(100, Math.round(w.usedPercent)));
+          }
+          if (typeof w.cap === 'number' && w.cap > 0) {
+            var used = typeof w.used === 'number' ? w.used : 0;
+            return Math.max(0, Math.min(100, Math.round((used / w.cap) * 100)));
+          }
+          if (typeof w.remainingPercent === 'number' && w.remainingPercent >= 0) {
+            return Math.max(0, Math.min(100, 100 - Math.round(w.remainingPercent)));
+          }
+          return -1;
+        };
+        [
+          { key: 'fiveHour', label: '5-Hour Limit', isMonthly: false },
+          { key: 'weekly', label: 'Weekly Limit', isMonthly: false },
+          { key: 'monthly', label: 'Monthly Limit', isMonthly: true }
+        ].forEach(function (win) {
           var w = q[win.key];
           if (!w) return;
-          var pct = w.exceeded ? 0 : (typeof w.remainingPercent === 'number' && w.remainingPercent >= 0 ? w.remainingPercent : 0);
-          var extra = (typeof w.remainingPercent === 'number' && w.remainingPercent < 0 && !w.exceeded) ? 'Ready' : (pct + '% left');
-          if (w.resetRemainingMs > 0 && typeof formatDurationHuman === 'function') {
-            extra += ' · ' + formatDurationHuman(w.resetRemainingMs);
+          var usedPct = ccUsedPct(w);
+          var barPct = usedPct >= 0 ? usedPct : 0;
+          var tone = (w.exceeded || usedPct >= 100) ? 'low' : (usedPct >= 80 ? 'mid' : 'high');
+          var extra;
+          if (usedPct < 0 && !w.exceeded) {
+            extra = 'Ready';
+            tone = 'high';
+          } else {
+            extra = usedPct + '%';
+            if (win.isMonthly) {
+              var dateStr = '';
+              if (w.resetAtMs && w.resetAtMs > 0) {
+                try {
+                  dateStr = new Date(w.resetAtMs).toLocaleString('en-US', {
+                    month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'
+                  });
+                } catch (_) {}
+              }
+              if (dateStr) {
+                extra += ' · Renews ' + dateStr;
+              } else if (!(w.resetRemainingMs > 0) && q.periodEnd) {
+                extra += ' · Renews ' + String(q.periodEnd).trim();
+              }
+              if (w.resetRemainingMs > 0 && typeof formatDurationHuman === 'function') {
+                extra += ' · in ' + formatDurationHuman(w.resetRemainingMs);
+              }
+            } else if (w.resetRemainingMs > 0 && typeof formatDurationHuman === 'function') {
+              extra += ' · Resets in ' + formatDurationHuman(w.resetRemainingMs);
+            }
           }
-          addUsageBar(grid, win.label, pct, extra);
+          addUsageBar(grid, win.label, barPct, extra, tone);
         });
         addUsageRow(grid, 'Monthly', formatUsageUsd(q.monthlyCredits));
         if (Number(q.purchasedCredits) > 0) addUsageRow(grid, 'Purchased', formatUsageUsd(q.purchasedCredits));
@@ -5194,7 +5238,7 @@ function openAiModelsModal(initialProvider, initialTab) {
           supportsThinking: isThink,
           enabled: true,
           maxTokens: isClaude ? 200000 : 128000,
-          maxOutputTokens: isClaude ? 64000 : 16384
+          maxOutputTokens: isClaude ? 64000 : 32768
         };
         if (isThink && !isLocalProfileObj(curProf)) {
           var addEffs = defaultEffortsForProfile(curProf);

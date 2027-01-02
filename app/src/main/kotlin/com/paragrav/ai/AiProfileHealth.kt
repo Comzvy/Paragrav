@@ -569,6 +569,18 @@ class AiProfileHealth {
                     formatReason(statusCode, "Upstream server error", preview), statusCode, false
                 )
             }
+            if ((statusCode == 400 || statusCode == 422) &&
+                OutputLimitGuard.isMaxOutputTokensValidationError(statusCode, responseBody) &&
+                !containsAny(
+                    bodyLower,
+                    "insufficient_quota", "quota_exceeded", "resource_exhausted", "credit balance", "billing"
+                )
+            ) {
+                return FailureDecision(
+                    false, STATUS_CLIENT_ERROR, 0L,
+                    formatReason(statusCode, "Bad request", preview), statusCode, false
+                )
+            }
             if (statusCode == 400 || statusCode == 404) {
                 if (containsAny(
                         bodyLower,

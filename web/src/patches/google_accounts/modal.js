@@ -10,6 +10,8 @@ var lastRenderedModalSig = '';
 var lastRenderedCcSig = '';
 var lastRenderedOcSig = '';
 var lastRenderedXaiSig = '';
+var lastRenderedChatGptSig = '';
+var lastRenderedClaudeSig = '';
 
 function closeGaAccountPicker(opts) {
   if (typeof activeGaPickerCleanup === 'function') {
@@ -1562,6 +1564,60 @@ function formatCommandCodePlanLabel(raw) {
   return parts.map(function (p) { return p.charAt(0).toUpperCase() + p.slice(1); }).join(' ');
 }
 
+function getCommandCodeUsedPercent(w) {
+  if (!w) return -1;
+  if (w.exceeded) return 100;
+  if (typeof w.usedPercent === 'number' && w.usedPercent >= 0) {
+    return Math.max(0, Math.min(100, Math.round(w.usedPercent)));
+  }
+  if (typeof w.cap === 'number' && w.cap > 0) {
+    var used = typeof w.used === 'number' ? w.used : 0;
+    return Math.max(0, Math.min(100, Math.round((used / w.cap) * 100)));
+  }
+  if (typeof w.remainingPercent === 'number' && w.remainingPercent >= 0) {
+    return Math.max(0, Math.min(100, 100 - Math.round(w.remainingPercent)));
+  }
+  return -1;
+}
+
+function formatCommandCodeRenewalDate(ms) {
+  if (!ms || ms <= 0) return '';
+  try {
+    return new Date(ms).toLocaleString('en-US', {
+      month: 'short',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit'
+    });
+  } catch (_) {
+    return '';
+  }
+}
+
+function formatCommandCodeWindowFoot(isMonthly, w, periodEnd) {
+  if (!w) return '';
+  if (isMonthly) {
+    var dateStr = formatCommandCodeRenewalDate(w.resetAtMs);
+    var durStr = (w.resetRemainingMs && w.resetRemainingMs > 0) ? formatDurationMs(w.resetRemainingMs) : '';
+    if (dateStr && durStr) return 'Renews ' + dateStr + ' · in ' + durStr;
+    if (durStr) return 'Renews in ' + durStr;
+    if (dateStr) return 'Renews ' + dateStr;
+    if (periodEnd) return 'Renews ' + String(periodEnd).trim();
+    if (w.exceeded) return 'Limit reached';
+    return 'Current billing month';
+  }
+  var rem = w.resetRemainingMs || 0;
+  if (rem > 0) return 'Resets in ' + formatDurationMs(rem);
+  if (w.exceeded) return 'Limit reached';
+  return 'Available';
+}
+
+function commandCodeUsedBarTone(w, usedPct) {
+  if ((w && w.exceeded) || usedPct >= 100) return 'low';
+  if (usedPct >= 80) return 'mid';
+  return 'high';
+}
+
 function buildCommandCodeRenderSignature(st) {
   try {
     return JSON.stringify({
@@ -1592,36 +1648,25 @@ function buildCommandCodeQuotaTiles(acct) {
     }];
   }
   var tiles = [];
-  if (q.fiveHour) {
-    var w5 = q.fiveHour;
-    var p5 = w5.exceeded ? 0 : (typeof w5.remainingPercent === 'number' ? Math.max(0, Math.min(100, w5.remainingPercent)) : 0);
-    var r5 = w5.resetRemainingMs || 0;
+  var windowDefs = [
+    { key: 'fiveHour', label: '5-Hour Limit', isMonthly: false },
+    { key: 'weekly', label: 'Weekly Limit', isMonthly: false },
+    { key: 'monthly', label: 'Monthly Limit', isMonthly: true }
+  ];
+  windowDefs.forEach(function (cfg) {
+    var w = q[cfg.key];
+    if (!w) return;
+    var usedPct = getCommandCodeUsedPercent(w);
     tiles.push({
-      group: 'COMMANDCODE',
-      windowLabel: '5-Hour',
-      valueText: p5 + '%',
-      percent: p5,
-      barTone: w5.exceeded || p5 <= 0 ? 'low' : (p5 < 50 ? 'mid' : 'high'),
-      footText: w5.exceeded
-        ? (r5 > 0 ? ('Resets in ' + formatDurationMs(r5)) : 'Limit reached')
-        : (p5 === 100 ? (r5 > 0 ? ('Full • ' + formatDurationMs(r5)) : 'Full quota') : (r5 > 0 ? ('Resets in ' + formatDurationMs(r5)) : 'Available'))
+      group: 'USAGE LIMITS',
+      windowLabel: cfg.label,
+      valueText: usedPct >= 0 ? (usedPct + '%') : 'Ready',
+      percent: usedPct >= 0 ? usedPct : 0,
+      barTone: commandCodeUsedBarTone(w, usedPct),
+      footText: formatCommandCodeWindowFoot(cfg.isMonthly, w, q.periodEnd),
+      fullSpan: cfg.isMonthly
     });
-  }
-  if (q.weekly) {
-    var ww = q.weekly;
-    var pw = ww.exceeded ? 0 : (typeof ww.remainingPercent === 'number' ? Math.max(0, Math.min(100, ww.remainingPercent)) : 0);
-    var rw = ww.resetRemainingMs || 0;
-    tiles.push({
-      group: 'COMMANDCODE',
-      windowLabel: 'Weekly',
-      valueText: pw + '%',
-      percent: pw,
-      barTone: ww.exceeded || pw <= 0 ? 'low' : (pw < 50 ? 'mid' : 'high'),
-      footText: ww.exceeded
-        ? (rw > 0 ? ('Resets in ' + formatDurationMs(rw)) : 'Limit reached')
-        : (pw === 100 ? (rw > 0 ? ('Full • ' + formatDurationMs(rw)) : 'Full quota') : (rw > 0 ? ('Resets in ' + formatDurationMs(rw)) : 'Available'))
-    });
-  }
+  });
   if (typeof q.monthlyCredits === 'number') {
     tiles.push({
       group: 'CREDITS',
@@ -1657,8 +1702,13 @@ function getCommandCodeHeroSummary(acct) {
   if (q && q.ok) {
     var avail = 0;
     var total = 0;
-    if (q.fiveHour) { total++; if (!q.fiveHour.exceeded && (q.fiveHour.remainingPercent == null || q.fiveHour.remainingPercent > 0)) avail++; }
-    if (q.weekly) { total++; if (!q.weekly.exceeded && (q.weekly.remainingPercent == null || q.weekly.remainingPercent > 0)) avail++; }
+    ['fiveHour', 'weekly', 'monthly'].forEach(function (key) {
+      var w = q[key];
+      if (!w) return;
+      total++;
+      var usedPct = getCommandCodeUsedPercent(w);
+      if (!w.exceeded && (usedPct < 0 || usedPct < 100)) avail++;
+    });
     if (total > 0) return avail + '/' + total + ' available';
     return 'Monthly ' + formatUsdValue(q.monthlyCredits || 0);
   }
@@ -1721,7 +1771,7 @@ function renderCommandCodeContent(body, footer, onAfterChange, force) {
       ? ((st.error ? (st.error + ' — ') : '') + 'Unable to read CommandCode accounts. Force-close and reopen Paragrav to reconnect the native bridge.')
       : '',
     emptyTitle: 'No CommandCode accounts signed in',
-    emptySubtitle: 'Sign in with your CommandCode browser account to view credits, 5-Hour & Weekly quotas, and switch accounts seamlessly.',
+    emptySubtitle: 'Sign in with your CommandCode browser account to view credits, 5-Hour, Weekly & Monthly quotas, and switch accounts seamlessly.',
     emptyActionLabel: (st && st.loginInProgress) ? 'Signing in...' : '+ Sign in with Browser',
     emptyActionDisabled: !!(st && (st.loginInProgress || st.ok === false)),
     onEmptyAction: startCcLogin,
@@ -1746,7 +1796,7 @@ function renderCommandCodeContent(body, footer, onAfterChange, force) {
         {
           id: '__sync__',
           label: 'Refresh Quota',
-          sub: 'Sync latest credits, 5-Hour & Weekly quota',
+          sub: 'Sync latest credits, 5-Hour, Weekly & Monthly quota',
           onSelect: function () { syncCommandCodeQuotaNow(acct, rerender); }
         }
       ];
@@ -3045,3 +3095,402 @@ function openXaiModal() {
   activeXaiModalRender = render;
   render();
 }
+
+var activeChatGptModal = null;
+var activeChatGptModalRender = null;
+var chatGptLoginCallbackInstalled = false;
+window.__agChatGptAccountsCache = window.__agChatGptAccountsCache || null;
+
+function closeChatGptModal() {
+  closeGaAccountPicker({ force: true });
+  if (activeChatGptModal && activeChatGptModal.parentNode) {
+    activeChatGptModal.parentNode.removeChild(activeChatGptModal);
+  }
+  activeChatGptModal = null;
+  modalState.chatgptStatusMsg = '';
+  modalState.chatgptStatusKind = '';
+  modalState.chatgptStatusTarget = '';
+}
+
+function handleChatGptLoginResult(result) {
+  invalidateAccountsCache();
+  if (result && result.ok === false) {
+    if (!result.loginUrl) {
+      modalState.chatgptStatusMsg = result.error || 'ChatGPT sign-in failed.';
+      modalState.chatgptStatusKind = 'err';
+      modalState.chatgptStatusTarget = modalState.chatgptAddMode || 'api_key';
+      modalState.showChatGptAddForm = true;
+    }
+  } else if (result && result.ok) {
+    modalState.chatgptStatusMsg = 'ChatGPT account connected.';
+    modalState.chatgptStatusKind = 'ok';
+    modalState.chatgptStatusTarget = '';
+    modalState.showChatGptAddForm = false;
+  }
+  lastRenderedChatGptSig = '';
+  refreshAllAccountViews(true);
+  if (typeof activeChatGptModalRender === 'function') activeChatGptModalRender();
+}
+
+function ensureChatGptLoginCallbackInstalled() {
+  if (chatGptLoginCallbackInstalled || typeof window === 'undefined') return;
+  chatGptLoginCallbackInstalled = true;
+  var prev = typeof window.__onAgChatGptLoginResult === 'function' ? window.__onAgChatGptLoginResult : null;
+  window.__onAgChatGptLoginResult = function (result) {
+    try { if (typeof prev === 'function') prev(result); } catch (_) {}
+    handleChatGptLoginResult(result);
+  };
+}
+
+function buildChatGptAddFormCard(isEmpty, rerender) {
+  var card = document.createElement('div');
+  card.className = 'agy-ga-form-card';
+  var head = document.createElement('div');
+  head.className = 'agy-ga-form-head';
+  var title = document.createElement('div');
+  title.className = 'agy-ga-form-title';
+  title.textContent = isEmpty ? 'Connect ChatGPT Account' : 'Add ChatGPT Account';
+  head.appendChild(title);
+  if (!isEmpty) {
+    var hideBtn = document.createElement('button');
+    hideBtn.type = 'button';
+    hideBtn.className = 'agy-ga-section-link';
+    hideBtn.textContent = 'Hide';
+    hideBtn.addEventListener('click', function () { modalState.showChatGptAddForm = false; rerender(); });
+    head.appendChild(hideBtn);
+  }
+  card.appendChild(head);
+
+  var mode = modalState.chatgptAddMode === 'api_key' ? 'api_key' : 'oauth';
+  var seg = document.createElement('div');
+  seg.className = 'agy-ga-seg-tabs';
+  var oauthTab = document.createElement('button');
+  oauthTab.type = 'button';
+  oauthTab.className = 'agy-ga-seg-tab' + (mode === 'oauth' ? ' active' : '');
+  oauthTab.textContent = 'Sign in with ChatGPT';
+  oauthTab.addEventListener('click', function () { modalState.chatgptAddMode = 'oauth'; rerender(); });
+  var apiTab = document.createElement('button');
+  apiTab.type = 'button';
+  apiTab.className = 'agy-ga-seg-tab' + (mode === 'api_key' ? ' active' : '');
+  apiTab.textContent = 'API Key';
+  apiTab.addEventListener('click', function () { modalState.chatgptAddMode = 'api_key'; rerender(); });
+  seg.appendChild(oauthTab);
+  seg.appendChild(apiTab);
+  card.appendChild(seg);
+
+  if (mode === 'api_key') {
+    var keyInput = document.createElement('input');
+    keyInput.type = 'password';
+    keyInput.className = 'agy-ga-input';
+    keyInput.setAttribute('data-agy-chatgpt-input', 'primary');
+    keyInput.placeholder = 'OpenAI API key (sk-...)';
+    keyInput.autocomplete = 'off';
+    var labelInput = document.createElement('input');
+    labelInput.type = 'text';
+    labelInput.className = 'agy-ga-input';
+    labelInput.placeholder = 'Optional label (e.g. Work / Personal)';
+    labelInput.autocomplete = 'off';
+    var formStatus = document.createElement('div');
+    formStatus.className = 'agy-ga-status err';
+    formStatus.setAttribute('data-agy-chatgpt-status', 'api_key');
+    if (modalState.chatgptStatusMsg && modalState.chatgptStatusKind === 'err' && (!modalState.chatgptStatusTarget || modalState.chatgptStatusTarget === 'api_key')) {
+      formStatus.textContent = modalState.chatgptStatusMsg;
+      formStatus.style.display = 'block';
+    } else {
+      formStatus.style.display = 'none';
+    }
+    var actions = document.createElement('div');
+    actions.className = 'agy-ga-form-actions';
+    var saveBtn = document.createElement('button');
+    saveBtn.type = 'button';
+    saveBtn.className = 'agy-ga-btn agy-ga-btn-primary agy-ga-btn-sm';
+    saveBtn.setAttribute('data-agy-chatgpt-btn', 'api_key');
+    saveBtn.textContent = 'Validate & Save';
+    saveBtn.addEventListener('click', function () {
+      var k = keyInput.value.trim();
+      if (!k) { formStatus.className = 'agy-ga-status err'; formStatus.textContent = 'Enter an OpenAI API key first.'; formStatus.style.display = 'block'; return; }
+      ensureChatGptLoginCallbackInstalled();
+      modalState.chatgptStatusMsg = '';
+      modalState.chatgptStatusKind = '';
+      modalState.chatgptStatusTarget = '';
+      saveBtn.disabled = true;
+      saveBtn.textContent = 'Validating...';
+      try { if (window.Android && window.Android.addChatGptApiKey) window.Android.addChatGptApiKey(getBridgeToken(), k, labelInput.value.trim()); } catch (_) {}
+    });
+    var consoleBtn = document.createElement('button');
+    consoleBtn.type = 'button';
+    consoleBtn.className = 'agy-ga-btn agy-ga-btn-sm';
+    consoleBtn.textContent = 'Open platform.openai.com';
+    consoleBtn.addEventListener('click', function () {
+      try { if (window.Android && window.Android.openChatGptConsole) window.Android.openChatGptConsole(getBridgeToken()); } catch (_) {}
+    });
+    actions.appendChild(saveBtn);
+    actions.appendChild(consoleBtn);
+    card.appendChild(keyInput);
+    card.appendChild(labelInput);
+    card.appendChild(formStatus);
+    card.appendChild(actions);
+  } else {
+    var hint = document.createElement('div');
+    hint.className = 'agy-ga-hint';
+    hint.textContent = 'Official "Sign in with ChatGPT" OAuth 2.0 + PKCE (dynamic client). Uses your ChatGPT Plus/Pro plan usage via /v1/responses.';
+    var cidInput = document.createElement('input');
+    cidInput.type = 'text';
+    cidInput.className = 'agy-ga-input';
+    cidInput.placeholder = 'Optional existing Client ID (oaiapp_... leaves blank for dynamic registration)';
+    cidInput.autocomplete = 'off';
+    var portInput = document.createElement('input');
+    portInput.type = 'text';
+    portInput.className = 'agy-ga-input';
+    portInput.placeholder = 'Optional callback port (0 = ephemeral, e.g. 49152)';
+    portInput.autocomplete = 'off';
+    var formStatusO = document.createElement('div');
+    formStatusO.className = 'agy-ga-status err';
+    if (modalState.chatgptStatusMsg && modalState.chatgptStatusKind === 'err' && modalState.chatgptStatusTarget === 'oauth') {
+      formStatusO.textContent = modalState.chatgptStatusMsg;
+      formStatusO.style.display = 'block';
+    } else {
+      formStatusO.style.display = 'none';
+    }
+    var actionsO = document.createElement('div');
+    actionsO.className = 'agy-ga-form-actions';
+    var signBtn = document.createElement('button');
+    signBtn.type = 'button';
+    signBtn.className = 'agy-ga-btn agy-ga-btn-primary agy-ga-btn-sm';
+    signBtn.textContent = 'Sign in with ChatGPT';
+    signBtn.addEventListener('click', function () {
+      ensureChatGptLoginCallbackInstalled();
+      modalState.chatgptStatusMsg = '';
+      modalState.chatgptStatusKind = '';
+      modalState.chatgptStatusTarget = '';
+      signBtn.disabled = true;
+      signBtn.textContent = 'Opening browser...';
+      try {
+        if (window.Android && window.Android.beginChatGptOAuthLogin) {
+          window.Android.beginChatGptOAuthLogin(getBridgeToken(), JSON.stringify({ clientId: cidInput.value.trim(), callbackPort: portInput.value.trim() }));
+        }
+      } catch (_) {}
+    });
+    actionsO.appendChild(signBtn);
+    card.appendChild(hint);
+    card.appendChild(cidInput);
+    card.appendChild(portInput);
+    card.appendChild(formStatusO);
+    card.appendChild(actionsO);
+  }
+  return card;
+}
+
+function renderChatGptContent(body, footer, onAfterChange, force) {
+  var st = typeof fetchChatGptState === 'function' ? fetchChatGptState(true) : { ok: true, accounts: [] };
+  var list = typeof normalizeChatGptAccounts === 'function' ? normalizeChatGptAccounts(st) : [];
+  var rerender = function () { if (typeof onAfterChange === 'function') onAfterChange(); else renderChatGptContent(body, footer, onAfterChange, true); };
+  var showAddForm = list.length === 0 || !!modalState.showChatGptAddForm;
+  var syncChatGpt = function (acct) { try { if (window.Android && window.Android.switchChatGptAccount) window.Android.switchChatGptAccount(getBridgeToken(), acct.id); } catch (_) {} };
+  renderBentoProviderDashboard({
+    providerId: 'chatgpt',
+    providerLabel: 'ChatGPT',
+    body: body,
+    footer: footer,
+    accounts: list,
+    selectedId: modalState.selectedChatGptId || '',
+    onSyncSelectedId: function (val) { modalState.selectedChatGptId = val; },
+    onSelectId: function (val) { modalState.selectedChatGptId = String(val || ''); rerender(); },
+    statusMsg: (!showAddForm && modalState.chatgptStatusMsg && modalState.chatgptStatusKind === 'ok') ? modalState.chatgptStatusMsg : '',
+    statusKind: modalState.chatgptStatusKind || 'ok',
+    noticeText: (st && st.loginInProgress) ? 'Signing in to ChatGPT...' : '',
+    errorText: (st && st.ok === false) ? ((st.error || '') + 'Unable to read ChatGPT accounts.') : '',
+    emptyTitle: 'No ChatGPT accounts saved',
+    emptySubtitle: 'Tap "Sign in with ChatGPT" to use your ChatGPT Plus/Pro plan via OAuth 2.0, or add an OpenAI API key.',
+    switchAvatarCls: 'provider-chatgpt',
+    getTitle: function (a) { return a.name || a.email || a.id; },
+    getSwitchSub: function (a) { return [a.active ? 'Active' : 'Saved', a.authMode === 'api_key' ? 'API Key' : 'ChatGPT OAuth'].join(' • '); },
+    getQuotaTiles: function () { return []; },
+    getEmptyQuotaConfig: function (acct) { return { group: 'PLAN', text: acct.authMode === 'api_key' ? 'OpenAI Platform API key (OpenAI-compatible /v1/chat/completions)' : 'Official "Sign in with ChatGPT" OAuth 2.0 (/v1/responses)' }; },
+    onUseNow: function (acct) { syncChatGpt(acct); modalState.chatgptStatusMsg = 'Switched to ' + (acct.name || acct.email || acct.id); modalState.chatgptStatusKind = 'ok'; rerender(); },
+    onConfirmRemove: function (acct) {
+      try { if (window.Android && window.Android.removeChatGptAccount) window.Android.removeChatGptAccount(getBridgeToken(), acct.id); } catch (_) {}
+      if (modalState.selectedChatGptId === acct.id) modalState.selectedChatGptId = '';
+      modalState.chatgptStatusMsg = 'Removed ChatGPT account.';
+      modalState.chatgptStatusKind = 'ok';
+      rerender();
+    },
+    addDisabled: !!(st && (st.loginInProgress || st.ok === false)),
+    onAdd: function () { modalState.showChatGptAddForm = true; modalState.chatgptStatusMsg = ''; rerender(); },
+    addFormEl: showAddForm ? buildChatGptAddFormCard(list.length === 0, rerender) : null,
+    banners: [{
+      iconSvg: createGaExternalSvg(),
+      title: 'Open platform.openai.com',
+      subtitle: 'Manage OpenAI API keys & ChatGPT usage limits',
+      onClick: function () { try { if (window.Android && window.Android.openChatGptConsole) window.Android.openChatGptConsole(getBridgeToken()); } catch (_) {} }
+    }],
+    hideFooterCount: true,
+    footerText: list.length === 1 ? '1 ChatGPT account' : (list.length + ' ChatGPT accounts'),
+    onRerender: rerender
+  });
+}
+
+var activeClaudeModal = null;
+var activeClaudeModalRender = null;
+var claudeLoginCallbackInstalled = false;
+window.__agClaudeAccountsCache = window.__agClaudeAccountsCache || null;
+
+function closeClaudeModal() {
+  closeGaAccountPicker({ force: true });
+  if (activeClaudeModal && activeClaudeModal.parentNode) {
+    activeClaudeModal.parentNode.removeChild(activeClaudeModal);
+  }
+  activeClaudeModal = null;
+  modalState.claudeStatusMsg = '';
+  modalState.claudeStatusKind = '';
+}
+
+function handleClaudeLoginResult(result) {
+  invalidateAccountsCache();
+  if (result && result.ok === false) {
+    modalState.claudeStatusMsg = result.error || 'Claude API key validation failed.';
+    modalState.claudeStatusKind = 'err';
+    modalState.showClaudeAddForm = true;
+  } else if (result && result.ok) {
+    modalState.claudeStatusMsg = 'Claude account saved.';
+    modalState.claudeStatusKind = 'ok';
+    modalState.showClaudeAddForm = false;
+  }
+  lastRenderedClaudeSig = '';
+  refreshAllAccountViews(true);
+  if (typeof activeClaudeModalRender === 'function') activeClaudeModalRender();
+}
+
+function ensureClaudeLoginCallbackInstalled() {
+  if (claudeLoginCallbackInstalled || typeof window === 'undefined') return;
+  claudeLoginCallbackInstalled = true;
+  var prev = typeof window.__onAgClaudeLoginResult === 'function' ? window.__onAgClaudeLoginResult : null;
+  window.__onAgClaudeLoginResult = function (result) {
+    try { if (typeof prev === 'function') prev(result); } catch (_) {}
+    handleClaudeLoginResult(result);
+  };
+}
+
+function buildClaudeAddFormCard(isEmpty, rerender) {
+  var card = document.createElement('div');
+  card.className = 'agy-ga-form-card';
+  var head = document.createElement('div');
+  head.className = 'agy-ga-form-head';
+  var title = document.createElement('div');
+  title.className = 'agy-ga-form-title';
+  title.textContent = isEmpty ? 'Connect Claude Account' : 'Add Claude Account';
+  head.appendChild(title);
+  if (!isEmpty) {
+    var hideBtn = document.createElement('button');
+    hideBtn.type = 'button';
+    hideBtn.className = 'agy-ga-section-link';
+    hideBtn.textContent = 'Hide';
+    hideBtn.addEventListener('click', function () { modalState.showClaudeAddForm = false; rerender(); });
+    head.appendChild(hideBtn);
+  }
+  card.appendChild(head);
+
+  var notice = document.createElement('div');
+  notice.className = 'agy-ga-notice';
+  notice.textContent = 'Use an official Claude Console API key (sk-ant-...). Anthropic prohibits consumer claude.ai / Claude Code subscription OAuth tokens in third-party apps.';
+  card.appendChild(notice);
+
+  var keyInput = document.createElement('input');
+  keyInput.type = 'password';
+  keyInput.className = 'agy-ga-input';
+  keyInput.setAttribute('data-agy-claude-input', 'key');
+  keyInput.placeholder = 'Claude Console API key (sk-ant-...)';
+  keyInput.autocomplete = 'off';
+  var labelInput = document.createElement('input');
+  labelInput.type = 'text';
+  labelInput.className = 'agy-ga-input';
+  labelInput.placeholder = 'Optional label (e.g. Work / Personal)';
+  labelInput.autocomplete = 'off';
+  var formStatus = document.createElement('div');
+  formStatus.className = 'agy-ga-status err';
+  if (modalState.claudeStatusMsg && modalState.claudeStatusKind === 'err') {
+    formStatus.textContent = modalState.claudeStatusMsg;
+    formStatus.style.display = 'block';
+  } else {
+    formStatus.style.display = 'none';
+  }
+  var actions = document.createElement('div');
+  actions.className = 'agy-ga-form-actions';
+  var saveBtn = document.createElement('button');
+  saveBtn.type = 'button';
+  saveBtn.className = 'agy-ga-btn agy-ga-btn-primary agy-ga-btn-sm';
+  saveBtn.textContent = 'Validate & Save';
+  saveBtn.addEventListener('click', function () {
+    var k = keyInput.value.trim();
+    if (!k) { formStatus.className = 'agy-ga-status err'; formStatus.textContent = 'Enter a Claude Console API key first.'; formStatus.style.display = 'block'; keyInput.focus(); return; }
+    ensureClaudeLoginCallbackInstalled();
+    modalState.claudeStatusMsg = '';
+    modalState.claudeStatusKind = '';
+    saveBtn.disabled = true;
+    saveBtn.textContent = 'Validating...';
+    try { if (window.Android && window.Android.addClaudeApiKey) window.Android.addClaudeApiKey(getBridgeToken(), k, labelInput.value.trim()); } catch (_) {}
+  });
+  var consoleBtn = document.createElement('button');
+  consoleBtn.type = 'button';
+  consoleBtn.className = 'agy-ga-btn agy-ga-btn-sm';
+  consoleBtn.textContent = 'Open console.anthropic.com';
+  consoleBtn.addEventListener('click', function () {
+    try { if (window.Android && window.Android.openClaudeConsole) window.Android.openClaudeConsole(getBridgeToken()); } catch (_) {}
+  });
+  actions.appendChild(saveBtn);
+  actions.appendChild(consoleBtn);
+  card.appendChild(keyInput);
+  card.appendChild(labelInput);
+  card.appendChild(formStatus);
+  card.appendChild(actions);
+  return card;
+}
+
+function renderClaudeContent(body, footer, onAfterChange, force) {
+  var st = typeof fetchClaudeState === 'function' ? fetchClaudeState(true) : { ok: true, accounts: [] };
+  var list = typeof normalizeClaudeAccounts === 'function' ? normalizeClaudeAccounts(st) : [];
+  var rerender = function () { if (typeof onAfterChange === 'function') onAfterChange(); else renderClaudeContent(body, footer, onAfterChange, true); };
+  var showAddForm = list.length === 0 || !!modalState.showClaudeAddForm;
+  var syncClaude = function (acct) { try { if (window.Android && window.Android.switchClaudeAccount) window.Android.switchClaudeAccount(getBridgeToken(), acct.id); } catch (_) {} };
+  renderBentoProviderDashboard({
+    providerId: 'claude',
+    providerLabel: 'Claude',
+    body: body,
+    footer: footer,
+    accounts: list,
+    selectedId: modalState.selectedClaudeId || '',
+    onSyncSelectedId: function (val) { modalState.selectedClaudeId = val; },
+    onSelectId: function (val) { modalState.selectedClaudeId = String(val || ''); rerender(); },
+    statusMsg: (!showAddForm && modalState.claudeStatusMsg && modalState.claudeStatusKind === 'ok') ? modalState.claudeStatusMsg : '',
+    statusKind: modalState.claudeStatusKind || 'ok',
+    errorText: (st && st.ok === false) ? ((st.error || '') + 'Unable to read Claude accounts.') : '',
+    emptyTitle: 'No Claude Console accounts saved',
+    emptySubtitle: 'Paste an official Claude Console API key (sk-ant-...) to validate and switch between multiple Claude accounts.',
+    switchAvatarCls: 'provider-claude',
+    getTitle: function (a) { return a.name || a.email || a.id; },
+    getSwitchSub: function (a) { return [a.active ? 'Active' : 'Saved', a.keyName || 'Claude Console API Key'].join(' • '); },
+    getQuotaTiles: function () { return []; },
+    getEmptyQuotaConfig: function (acct) { return { group: 'CLAUDE CONSOLE', text: acct.orgId ? ('Organization: ' + acct.orgId + ' • Anthropic Messages API (/v1/messages)') : 'Official Anthropic Messages API (/v1/messages)' }; },
+    onUseNow: function (acct) { syncClaude(acct); modalState.claudeStatusMsg = 'Switched to ' + (acct.name || acct.id); modalState.claudeStatusKind = 'ok'; rerender(); },
+    onConfirmRemove: function (acct) {
+      try { if (window.Android && window.Android.removeClaudeAccount) window.Android.removeClaudeAccount(getBridgeToken(), acct.id); } catch (_) {}
+      if (modalState.selectedClaudeId === acct.id) modalState.selectedClaudeId = '';
+      modalState.claudeStatusMsg = 'Removed Claude account.';
+      modalState.claudeStatusKind = 'ok';
+      rerender();
+    },
+    addDisabled: !!(st && (st.loginInProgress || st.ok === false)),
+    onAdd: function () { modalState.showClaudeAddForm = true; modalState.claudeStatusMsg = ''; rerender(); },
+    addFormEl: showAddForm ? buildClaudeAddFormCard(list.length === 0, rerender) : null,
+    banners: [{
+      iconSvg: createGaExternalSvg(),
+      title: 'Open console.anthropic.com',
+      subtitle: 'Create or manage official Claude Console API keys',
+      onClick: function () { try { if (window.Android && window.Android.openClaudeConsole) window.Android.openClaudeConsole(getBridgeToken()); } catch (_) {} }
+    }],
+    hideFooterCount: true,
+    footerText: list.length === 1 ? '1 Claude account' : (list.length + ' Claude accounts'),
+    onRerender: rerender
+  });
+}
+

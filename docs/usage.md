@@ -28,7 +28,7 @@
 Shared across Android and Windows 11 Desktop:
 
 1. Open **Settings ➔ Models & Usage** (or **Account**) ➔ **AI Models & API Keys**, or tap/click **Without Account** on the welcome screen.
-2. In **Edit Profile**, choose one of the **12 provider presets** (**Google GenAI API**, OpenRouter, OpenAI, Anthropic Claude, Custom Anthropic, DeepSeek, Groq Cloud, xAI Grok, Mistral/Codestral, CommandCode, OpenCode, or Custom/Local Ollama), enter your API key/Base URL, run **Test Connection** to discover models, and optionally tune per-model **Max ctx** (`maxTokens`).
+2. In **Edit Profile**, choose one of the **13 provider presets** (**Google GenAI API**, OpenRouter, OpenAI, ChatGPT (OAuth / OpenAI), Anthropic Claude, Custom Anthropic, DeepSeek, Groq Cloud, xAI Grok, Mistral/Codestral, CommandCode, OpenCode, or Custom/Local Ollama), enter your API key/Base URL, run **Test Connection** to discover models, and optionally tune per-model **Max ctx** (`maxTokens`).
 3. In **Profiles**, enable multiple profiles and drag to reorder priority (press-and-hold on Android). When a profile hits quota limits or errors, Paragrav automatically fails over to the next healthy profile.
 4. Open the **Local** tab to run offline models over loopback (`127.0.0.1:45272`) with idle auto-unload:
    - **Android — LiteRT-LM NPU / GPU / CPU (`.litertlm` / `.litert`):** Install the SHA-256-verified Google AI Edge LiteRT-LM runtime on demand (`$HOME/litert_runtime/lib/`) with automatic hardware detection (Google Tensor TPU, Qualcomm Hexagon, MediaTek NeuroPilot, Samsung Exynos, Kirin, NNAPI) and graceful `NPU -> GPU -> CPU` fallback.
@@ -101,6 +101,18 @@ Open **Settings ➔ Account ➔ Manage Account**, switch **Account Provider** to
 - **Official OAuth 2.0 + PKCE (S256):** Supply a user-registered xAI OAuth Application (`oauth_client_...`) and optional client secret/scopes/callback port (default ephemeral; ports `45257..45274` are reserved by Paragrav). Token discovery uses `https://auth.x.ai/.well-known/openid-configuration` with `/oauth2/*` fallback and refreshes expired OAuth tokens automatically without restarting core.
 
 Account tokens, refresh tokens, and client secrets are never exposed in UI/status JSON and are redacted from logs and errors. Multiple xAI accounts can be saved and switched safely; no unofficial CLI proxy or hardware spoofing is used.
+
+### Official ChatGPT Accounts ("Sign in with ChatGPT" OAuth 2.0 + PKCE & OpenAI API Key)
+Open **Settings ➔ Account ➔ Manage Account**, switch **Account Provider** to **ChatGPT**, and connect with either:
+- **Official "Sign in with ChatGPT" OAuth 2.0 + PKCE (S256):** Uses OpenAI's official dynamic-client flow (`client_id=dynamic_agent_client`, `agent_name_hint=Paragrav`, persistent `0600` `filesDir/config/chatgpt-host-id` stored as `ext_agent_host_id`, scope `chatgpt.tokens.use.direct`, resource `https://api.openai.com/v1`) via loopback `http://127.0.0.1:<port>/auth/callback` (ephemeral by default; optional existing `oaiapp_...` client ID or callback port avoiding Paragrav's reserved `45257..45274`). Model discovery filters `visibility == "list"` when present; inference uses `/v1/responses` (`openai_responses` wire protocol, always upstream SSE with `store: false`) and refreshes tokens automatically while honoring `earliest_refresh_at`.
+- **OpenAI Platform API Key (`sk-...`):** Validated via `GET https://api.openai.com/v1/models` (links to `https://platform.openai.com`) and routed through `/v1/chat/completions` (`openai` wire protocol).
+
+Access tokens, refresh tokens, and API keys are stored privately and are never exposed in status JSON, UI state, events, or logs. Multiple ChatGPT accounts (OAuth and API key) can be saved, switched, and removed safely.
+
+### Official Claude Console Accounts (Multi-Account API Key Hub)
+Open **Settings ➔ Account ➔ Manage Account** and switch **Account Provider** to **Claude** to store and switch between multiple official **Claude Console API keys** (`sk-ant-...`).
+- Keys are validated via `GET https://api.anthropic.com/v1/models` and used for inference via `POST https://api.anthropic.com/v1/messages` (`anthropic` wire protocol) with `x-api-key` and `anthropic-version: 2023-06-01` (no `Authorization: Bearer` header sent to official `api.anthropic.com`), linking to `https://console.anthropic.com`.
+- **Anthropic Policy Note:** Anthropic prohibits using consumer `claude.ai` (Pro/Max/Team/Enterprise) or Claude Code subscription OAuth tokens in third-party applications. Paragrav does not implement or accept consumer subscription OAuth for Claude and supports official Claude Console API keys only.
 
 ### Quota & Billing Display (CommandCode & xAI Management API)
 - **CommandCode:** Tapping **Sync Quota** (or opening the CommandCode tab) fetches remaining monthly/purchased/free credits, plan tier, and rolling **5-Hour** and **Weekly** usage window bars via CommandCode's `/alpha/billing/credits`, `/alpha/billing/subscriptions`, and `/alpha/usage/summary` endpoints (best-effort; partial endpoint failures degrade gracefully).

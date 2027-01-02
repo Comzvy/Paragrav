@@ -334,8 +334,32 @@ class AndroidBridgeSecurityTest {
         assertMethodAbsent("addXaiApiKey", String::class.java, String::class.java)
         assertMethodAbsent("switchXaiAccount", String::class.java)
         assertMethodAbsent("removeXaiAccount", String::class.java)
-        assertMethodAbsent("saveXaiBillingConfig", String::class.java, String::class.java)
+	        assertMethodAbsent("saveXaiBillingConfig", String::class.java, String::class.java)
         assertMethodAbsent("syncXaiQuota", String::class.java)
+
+        // ChatGPT & Claude multi-account bridge contracts (token-gated, non-overloaded)
+        assertMethodContract("getChatGptAccounts", String::class.java, String::class.java)
+        assertMethodContract("beginChatGptOAuthLogin", Boolean::class.javaPrimitiveType!!, String::class.java, String::class.java)
+        assertMethodContract("addChatGptApiKey", Boolean::class.javaPrimitiveType!!, String::class.java, String::class.java, String::class.java)
+        assertMethodContract("openChatGptConsole", Boolean::class.javaPrimitiveType!!, String::class.java)
+        assertMethodContract("switchChatGptAccount", Boolean::class.javaPrimitiveType!!, String::class.java, String::class.java)
+        assertMethodContract("removeChatGptAccount", Boolean::class.javaPrimitiveType!!, String::class.java, String::class.java)
+        assertMethodContract("getClaudeAccounts", String::class.java, String::class.java)
+        assertMethodContract("addClaudeApiKey", Boolean::class.javaPrimitiveType!!, String::class.java, String::class.java, String::class.java)
+        assertMethodContract("openClaudeConsole", Boolean::class.javaPrimitiveType!!, String::class.java)
+        assertMethodContract("switchClaudeAccount", Boolean::class.javaPrimitiveType!!, String::class.java, String::class.java)
+        assertMethodContract("removeClaudeAccount", Boolean::class.javaPrimitiveType!!, String::class.java, String::class.java)
+        assertMethodAbsent("getChatGptAccounts")
+        assertMethodAbsent("beginChatGptOAuthLogin")
+        assertMethodAbsent("addChatGptApiKey", String::class.java, String::class.java)
+        assertMethodAbsent("openChatGptConsole")
+        assertMethodAbsent("switchChatGptAccount", String::class.java)
+        assertMethodAbsent("removeChatGptAccount", String::class.java)
+        assertMethodAbsent("getClaudeAccounts")
+        assertMethodAbsent("addClaudeApiKey", String::class.java, String::class.java)
+        assertMethodAbsent("openClaudeConsole")
+        assertMethodAbsent("switchClaudeAccount", String::class.java)
+        assertMethodAbsent("removeClaudeAccount", String::class.java)
 
         // Verify ZERO overloaded @JavascriptInterface method names across the entire AndroidBridge class
         val seenJsMethodNames = HashSet<String>()
@@ -345,8 +369,8 @@ class AndroidBridgeSecurityTest {
             }
         }
         assertTrue(
-            "exact 132 @JavascriptInterface methods exposed (80 stock + 1 performTouchHaptic + 1 reloadApp + 5 LiteRT/storage Local AI + 6 In-App Updater + 2 Native Sheets + 2 Persistent Client Storage + 1 Full-Screen Account + 6 CommandCode Account + 1 CommandCode Quota + 6 OpenCode Account + 6 xAI Account + 2 xAI Quota + 1 BYOK profile usage + 10 Dual-Engine OpenCode Switcher + 2 AI Telemetry)",
-            seenJsMethodNames.size == 132,
+            "exact 143 @JavascriptInterface methods exposed (80 stock + 1 performTouchHaptic + 1 reloadApp + 5 LiteRT/storage Local AI + 6 In-App Updater + 2 Native Sheets + 2 Persistent Client Storage + 1 Full-Screen Account + 6 CommandCode Account + 1 CommandCode Quota + 6 OpenCode Account + 6 xAI Account + 2 xAI Quota + 6 ChatGPT Account + 5 Claude Account + 1 BYOK profile usage + 10 Dual-Engine OpenCode Switcher + 2 AI Telemetry)",
+            seenJsMethodNames.size == 143,
         )
     }
 

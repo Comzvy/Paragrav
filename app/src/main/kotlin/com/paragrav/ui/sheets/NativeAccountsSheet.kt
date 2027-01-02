@@ -24,6 +24,8 @@ import com.paragrav.oauth.OAuthManager
 import com.paragrav.ui.touch.TouchMotionHelper
 import org.json.JSONArray
 import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
@@ -88,6 +90,7 @@ object NativeAccountsSheet {
         val exceeded: Boolean = false,
         val resetAtMs: Long = 0L,
         val resetRemainingMs: Long = 0L,
+        val usedPercent: Int = -1,
     )
 
     data class ParsedCommandCodeQuota(
@@ -104,6 +107,7 @@ object NativeAccountsSheet {
         val limited: Boolean = false,
         val fiveHour: ParsedQuotaWindow? = null,
         val weekly: ParsedQuotaWindow? = null,
+        val monthly: ParsedQuotaWindow? = null,
         val error: String = "",
     )
 
@@ -1640,60 +1644,88 @@ object NativeAccountsSheet {
                 box.addView(errTv)
                 return box
             }
-            val creditParts = ArrayList<String>(3)
-            creditParts.add("Monthly ${formatUsd(q.monthlyCredits)}")
-            if (q.purchasedCredits != 0.0) creditParts.add("Purchased ${formatUsd(q.purchasedCredits)}")
-            if (q.freeCredits != 0.0) creditParts.add("Free ${formatUsd(q.freeCredits)}")
-            val creditsTv = TextView(sheet.activity).apply {
-                text = creditParts.joinToString(" \u2022 ")
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-                setTextColor(p.textSecondary)
-            }
-            box.addView(creditsTv)
 
-            val windows = ArrayList<Pair<String, ParsedQuotaWindow>>(2)
-            q.fiveHour?.let { windows.add("5-Hour" to it) }
-            q.weekly?.let { windows.add("Weekly" to it) }
-            for (i in windows.indices) {
-                val (label, w) = windows[i]
-                val row = sheet.createRow(Gravity.CENTER_VERTICAL)
+            val windows = ArrayList<Triple<String, ParsedQuotaWindow, Boolean>>(3)
+            q.fiveHour?.let { windows.add(Triple("5-Hour Limit", it, false)) }
+            q.weekly?.let { windows.add(Triple("Weekly Limit", it, false)) }
+            q.monthly?.let { windows.add(Triple("Monthly Limit", it, true)) }
+
+            for ((label, w, isMonthly) in windows) {
+                val usedPct = resolveCommandCodeUsedPercent(w)
+                val topRow = sheet.createRow(Gravity.CENTER_VERTICAL)
                 val nameTv = TextView(sheet.activity).apply {
                     text = label
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
                     setTextColor(p.textSecondary)
                     maxLines = 1
                 }
-                val pct = if (w.exceeded) 0 else w.remainingPercent.coerceIn(0, 100).let { if (w.remainingPercent < 0) 0 else it }
-                val barColor = when {
-                    w.exceeded || w.remainingPercent <= 0 -> p.danger
-                    w.remainingPercent < 50 -> p.warning
-                    else -> p.success
-                }
-                val bar = sheet.createProgressBar(pct, fillColor = barColor, heightDp = 6, label = label)
+                val displayValue = if (usedPct >= 0 || w.exceeded) "${if (w.exceeded) 100 else usedPct}%" else "Ready"
                 val valTv = TextView(sheet.activity).apply {
-                    text = formatQuotaStatusText(w.remainingPercent, w.resetRemainingMs, w.exceeded)
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                    text = displayValue
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
                     typeface = Typeface.DEFAULT_BOLD
-                    setTextColor(p.textMuted)
+                    setTextColor(p.textPrimary)
                     gravity = Gravity.END
                 }
-                row.addView(nameTv, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f))
-                row.addView(
-                    bar,
-                    LinearLayout.LayoutParams(0, sheet.dp(6), 1f).apply {
-                        marginStart = sheet.dp(8)
-                        marginEnd = sheet.dp(8)
-                    },
-                )
-                row.addView(valTv, LinearLayout.LayoutParams(sheet.dp(74), ViewGroup.LayoutParams.WRAP_CONTENT))
+                topRow.addView(nameTv, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                topRow.addView(valTv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
                 box.addView(
-                    row,
+                    topRow,
                     LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply { topMargin = if (box.childCount > 0) sheet.dp(10) else 0 },
+                )
+
+                val barPct = when {
+                    w.exceeded -> 100
+                    usedPct >= 0 -> usedPct.coerceIn(0, 100)
+                    else -> 0
+                }
+                val barColor = when {
+                    w.exceeded || usedPct >= 100 -> p.danger
+                    usedPct >= 80 -> p.warning
+                    else -> p.success
+                }
+                val bar = sheet.createProgressBar(barPct, fillColor = barColor, heightDp = 6, label = label)
+                box.addView(
+                    bar,
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        sheet.dp(6),
                     ).apply { topMargin = sheet.dp(6) },
                 )
+
+                val footTv = TextView(sheet.activity).apply {
+                    text = formatCommandCodeWindowFootnote(isMonthly, w, q.periodEnd)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+                    setTextColor(p.textMuted)
+                }
+                box.addView(
+                    footTv,
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply { topMargin = sheet.dp(4) },
+                )
             }
+
+            val creditParts = ArrayList<String>(3)
+            creditParts.add("Remaining: Monthly ${formatUsd(q.monthlyCredits)}")
+            if (q.purchasedCredits != 0.0) creditParts.add("Purchased ${formatUsd(q.purchasedCredits)}")
+            if (q.freeCredits != 0.0) creditParts.add("Free ${formatUsd(q.freeCredits)}")
+            val creditsTv = TextView(sheet.activity).apply {
+                text = creditParts.joinToString(" \u2022 ")
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                setTextColor(p.textSecondary)
+            }
+            box.addView(
+                creditsTv,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = sheet.dp(8) },
+            )
             return box
         }
 
@@ -3231,6 +3263,50 @@ object NativeAccountsSheet {
     // -------------------------------------------------------------------------
 
     @JvmStatic
+    fun resolveCommandCodeUsedPercent(w: ParsedQuotaWindow): Int {
+        if (w.exceeded) return 100
+        if (w.usedPercent >= 0) return w.usedPercent.coerceIn(0, 100)
+        if (w.cap > 0.0) return kotlin.math.round((w.used / w.cap) * 100.0).toInt().coerceIn(0, 100)
+        if (w.remainingPercent >= 0) return (100 - w.remainingPercent).coerceIn(0, 100)
+        return -1
+    }
+
+    @JvmStatic
+    fun formatCommandCodeRenewalDate(ms: Long): String {
+        if (ms <= 0L) return ""
+        return SimpleDateFormat("MMM d, h:mm a", Locale.US).format(Date(ms))
+    }
+
+    @JvmStatic
+    fun formatCommandCodeWindowFootnote(
+        isMonthly: Boolean,
+        w: ParsedQuotaWindow,
+        periodEnd: String,
+    ): String {
+        if (isMonthly) {
+            val dateStr = formatCommandCodeRenewalDate(w.resetAtMs)
+            val durStr = if (w.resetRemainingMs > 0L) {
+                GoogleAccountPool.formatCooldownRemaining(w.resetRemainingMs)
+            } else {
+                ""
+            }
+            return when {
+                dateStr.isNotEmpty() && durStr.isNotEmpty() -> "Renews $dateStr \u00B7 in $durStr"
+                durStr.isNotEmpty() -> "Renews in $durStr"
+                dateStr.isNotEmpty() -> "Renews $dateStr"
+                periodEnd.isNotBlank() -> "Renews $periodEnd"
+                w.exceeded -> "Limit reached"
+                else -> "Current billing month"
+            }
+        }
+        return when {
+            w.resetRemainingMs > 0L -> "Resets in ${GoogleAccountPool.formatCooldownRemaining(w.resetRemainingMs)}"
+            w.exceeded -> "Limit reached"
+            else -> "Available"
+        }
+    }
+
+    @JvmStatic
     private fun parseCommandCodeQuotaWindow(obj: JSONObject?): ParsedQuotaWindow? {
         if (obj == null) return null
         return ParsedQuotaWindow(
@@ -3240,6 +3316,7 @@ object NativeAccountsSheet {
             exceeded = obj.optBoolean("exceeded", false),
             resetAtMs = obj.optLong("resetAtMs", 0L),
             resetRemainingMs = obj.optLong("resetRemainingMs", 0L),
+            usedPercent = obj.optInt("usedPercent", -1),
         )
     }
 
@@ -3260,6 +3337,7 @@ object NativeAccountsSheet {
             limited = obj.optBoolean("limited", false),
             fiveHour = parseCommandCodeQuotaWindow(obj.optJSONObject("fiveHour")),
             weekly = parseCommandCodeQuotaWindow(obj.optJSONObject("weekly")),
+            monthly = parseCommandCodeQuotaWindow(obj.optJSONObject("monthly")),
             error = obj.optString("error", "").trim(),
         )
     }

@@ -2,7 +2,7 @@
  * Paragrav Desktop synchronous bridge shim (`window.Android`, `window.AndroidBridge`,
  * `window.Paragrav`, `window.dialog`) and SSE native-to-JS event receiver.
  *
- * Injected in <head> BEFORE `theme-bootstrap.js` so all 132 bridge
+ * Injected in <head> BEFORE `theme-bootstrap.js` so all 145 bridge
  * methods work synchronously with exact Android return types over same-origin
  * loopback HTTP (`POST /__paragrav_bridge/<method>`).
  */
@@ -18,7 +18,7 @@
   var UNAUTHORIZED_JSON = '{"ok":false,"error":"Unauthorized bridge call"}';
   var UNAUTHORIZED_SWITCH_JSON = '{"ok":false,"switched":false,"error":"Unauthorized bridge call"}';
 
-  // Exact 132-method Paragrav Desktop bridge contract:
+  // Exact 145-method Paragrav Desktop bridge contract:
   //   kind: 'void' | 'bool' | 'string' | 'json'
   //   noToken: true for the 5 no-token getters/helpers
   //   fallback: default value returned if transport/network fails
@@ -138,6 +138,21 @@
     saveXaiBillingConfig: { kind: 'bool', fallback: false },
     syncXaiQuota: { kind: 'bool', fallback: false },
 
+    // --- ChatGPT Account ---
+    getChatGptAccounts: { kind: 'json', fallback: UNAUTHORIZED_JSON, unauth: UNAUTHORIZED_JSON },
+    beginChatGptOAuthLogin: { kind: 'bool', fallback: false },
+    addChatGptApiKey: { kind: 'bool', fallback: false },
+    openChatGptConsole: { kind: 'bool', fallback: false },
+    switchChatGptAccount: { kind: 'bool', fallback: false },
+    removeChatGptAccount: { kind: 'bool', fallback: false },
+
+    // --- Claude Console Account ---
+    getClaudeAccounts: { kind: 'json', fallback: UNAUTHORIZED_JSON, unauth: UNAUTHORIZED_JSON },
+    addClaudeApiKey: { kind: 'bool', fallback: false },
+    openClaudeConsole: { kind: 'bool', fallback: false },
+    switchClaudeAccount: { kind: 'bool', fallback: false },
+    removeClaudeAccount: { kind: 'bool', fallback: false },
+
     // --- Engine & Voice ---
     checkEngineReady: { kind: 'bool', fallback: false },
     startVoiceRecognition: { kind: 'bool', fallback: false },
@@ -224,6 +239,8 @@
     __onAgOpenCodeLoginResult: true,
     __onAgXaiLoginResult: true,
     __onAgXaiQuotaResult: true,
+    __onAgChatGptLoginResult: true,
+    __onAgClaudeLoginResult: true,
     __onAgLocalLlmEvent: true,
     __onAgLocalLlmSearchResult: true,
     __onAgLocalLlmFilesResult: true,

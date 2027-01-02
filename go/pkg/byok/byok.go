@@ -519,6 +519,75 @@ func EnsureFreshXaiAccessToken(
 }
 
 // ---------------------------------------------------------------------------
+// ChatGPT (Sign in with ChatGPT OAuth + API Key) & Claude Console Auth
+// ---------------------------------------------------------------------------
+
+type ChatGptCredentials = ib.ChatGptCredentials
+type ChatGptOAuthLoginOptions = ib.ChatGptOAuthLoginOptions
+type ChatGptTokenRefreshResult = ib.ChatGptTokenRefreshResult
+type ClaudeCredentials = ib.ClaudeCredentials
+
+const (
+	ChatGptAPIBaseURL      = ib.ChatGptAPIBaseURL
+	ChatGptModelsURL       = ib.ChatGptModelsURL
+	ChatGptResponsesURL    = ib.ChatGptResponsesURL
+	ChatGptConsoleURL      = ib.ChatGptConsoleURL
+	ChatGptOAuthIssuer     = ib.ChatGptOAuthIssuer
+	ChatGptAuthorizeURL    = ib.ChatGptAuthorizeURL
+	ChatGptTokenURL        = ib.ChatGptTokenURL
+	ChatGptDynamicClientID = ib.ChatGptDynamicClientID
+	ChatGptAgentNameHint   = ib.ChatGptAgentNameHint
+	ChatGptOAuthScopes     = ib.ChatGptOAuthScopes
+	ChatGptOAuthResource   = ib.ChatGptOAuthResource
+	ClaudeAPIBaseURL       = ib.ClaudeAPIBaseURL
+	ClaudeModelsURL        = ib.ClaudeModelsURL
+	ClaudeConsoleURL       = ib.ClaudeConsoleURL
+)
+
+func ChatGptDefaultModels() []any                          { return ib.ChatGptDefaultModels() }
+func ValidateChatGptCallbackPort(raw string) (int, error)  { return ib.ValidateChatGptCallbackPort(raw) }
+func ResolveOpenAIResponsesURL(rawBaseURL string) (string, error) {
+	return ib.ResolveOpenAIResponsesURL(rawBaseURL)
+}
+func EnsureChatGptExtAgentHostID(configDir string) (string, error) {
+	return ib.EnsureChatGptExtAgentHostID(configDir)
+}
+func DecodeJWTClaimsUnverified(token string) (map[string]any, error) {
+	return ib.DecodeJWTClaimsUnverified(token)
+}
+func ValidateChatGptAccessToken(ctx context.Context, modelsURL, token string) (*ChatGptCredentials, []any, error) {
+	return ib.ValidateChatGptAccessToken(ctx, modelsURL, token)
+}
+func RunChatGptOAuthLogin(ctx context.Context, opts ChatGptOAuthLoginOptions) (*ChatGptCredentials, []any, error) {
+	return ib.RunChatGptOAuthLogin(ctx, opts)
+}
+func NeedsChatGptTokenRefresh(profileRaw map[string]any, accessToken string, now time.Time) bool {
+	return ib.NeedsChatGptTokenRefresh(profileRaw, accessToken, now)
+}
+func RefreshChatGptOAuthToken(ctx context.Context, refreshToken, clientID string) (*ChatGptTokenRefreshResult, error) {
+	return ib.RefreshChatGptOAuthToken(ctx, refreshToken, clientID)
+}
+func EnsureFreshChatGptAccessToken(
+	ctx context.Context,
+	cand *ProfileSpec,
+	persist func(profileID, accessToken, refreshToken, expiresAt string, earliestRefreshAt int64) error,
+) (string, error) {
+	return ib.EnsureFreshChatGptAccessToken(ctx, cand, persist)
+}
+func ValidateClaudeAPIKey(ctx context.Context, baseURL, apiKey string) (*ClaudeCredentials, []any, error) {
+	return ib.ValidateClaudeAPIKey(ctx, baseURL, apiKey)
+}
+func GeminiToOpenAIResponsesRequest(geminiReq map[string]any, modelID, effort, sessionKey string) (map[string]any, error) {
+	return ib.GeminiToOpenAIResponsesRequest(geminiReq, modelID, effort, sessionKey)
+}
+func StreamOpenAIResponsesToGemini(upstream io.Reader, emit EventEmitter, opts StreamOptions) error {
+	return ib.StreamOpenAIResponsesToGemini(upstream, emit, opts)
+}
+func CollectOpenAIResponsesToGemini(upstream io.Reader, opts StreamOptions) (map[string]any, error) {
+	return ib.CollectOpenAIResponsesToGemini(upstream, opts)
+}
+
+// ---------------------------------------------------------------------------
 // Crypto, Bundle Import/Export, State Persistence & Windows ACLs
 // ---------------------------------------------------------------------------
 

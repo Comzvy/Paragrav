@@ -15,6 +15,7 @@
       "gemini",
       "openrouter",
       "openai",
+      "chatgpt",
       "anthropic",
       "custom_anthropic",
       "deepseek",
@@ -25,7 +26,7 @@
       "opencode",
       "custom"
     ],
-    "mjsKnownMissingProviders": ["commandcode", "opencode"]
+    "mjsKnownMissingProviders": ["commandcode", "opencode", "chatgpt"]
   },
   "modelKeys": [
     {

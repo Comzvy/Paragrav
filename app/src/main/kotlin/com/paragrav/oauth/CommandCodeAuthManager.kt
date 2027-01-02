@@ -94,10 +94,12 @@ object CommandCodeAuthManager {
         val exceeded: Boolean = false,
         val resetAtMs: Long = 0L,
         val resetRemainingMs: Long = 0L,
+        val usedPercent: Int = -1,
     ) {
         fun toJson(): JSONObject = JSONObject()
             .put("used", used)
             .put("cap", cap)
+            .put("usedPercent", usedPercent)
             .put("remainingPercent", remainingPercent)
             .put("exceeded", exceeded)
             .put("resetAtMs", resetAtMs)
@@ -118,6 +120,7 @@ object CommandCodeAuthManager {
         val limited: Boolean = false,
         val fiveHour: WindowLimit? = null,
         val weekly: WindowLimit? = null,
+        val monthly: WindowLimit? = null,
         val error: String = "",
     ) {
         fun toJson(): JSONObject {
@@ -135,6 +138,7 @@ object CommandCodeAuthManager {
             if (periodEnd.isNotEmpty()) obj.put("periodEnd", periodEnd)
             if (fiveHour != null) obj.put("fiveHour", fiveHour.toJson()) else obj.put("fiveHour", JSONObject.NULL)
             if (weekly != null) obj.put("weekly", weekly.toJson()) else obj.put("weekly", JSONObject.NULL)
+            if (monthly != null) obj.put("monthly", monthly.toJson()) else obj.put("monthly", JSONObject.NULL)
             if (error.isNotEmpty()) obj.put("error", error)
             return obj
         }
@@ -1073,7 +1077,29 @@ object CommandCodeAuthManager {
                 return if (ms > nowMs) ms else 0L
             }
         }
-        val cleaned = s.substringBefore('.').replace('Z', ' ').trim()
+        val noFrac = s.replace(Regex("\\.\\d+(?=(?:[Zz]|[+-]\\d{2}:?\\d{2})?$)"), "").trim()
+        val offsetMatch = Regex("^(\\d{4}-\\d{2}-\\d{2}[T ]\\d{2}:\\d{2}(?::\\d{2})?)([+-]\\d{2}):?(\\d{2})$").matchEntire(noFrac)
+        if (offsetMatch != null) {
+            val base = offsetMatch.groupValues[1].replace(' ', 'T')
+            val offset = "${offsetMatch.groupValues[2]}${offsetMatch.groupValues[3]}"
+            val hasSeconds = base.length >= 19
+            val pattern = if (hasSeconds) "yyyy-MM-dd'T'HH:mm:ssZ" else "yyyy-MM-dd'T'HH:mmZ"
+            try {
+                val fmt = SimpleDateFormat(pattern, Locale.US)
+                val parsed = fmt.parse("$base$offset")
+                if (parsed != null) {
+                    val ms = parsed.time
+                    return if (ms > nowMs) ms else 0L
+                }
+            } catch (_: Throwable) {
+            }
+            return 0L
+        }
+        val utcCandidate = when {
+            noFrac.endsWith("Z", ignoreCase = true) -> noFrac.dropLast(1).trim()
+            Regex("[+-]\\d{2}:?\\d{2}$").containsMatchIn(noFrac) -> return 0L
+            else -> noFrac
+        }
         for (pattern in arrayOf(
             "yyyy-MM-dd'T'HH:mm:ss",
             "yyyy-MM-dd HH:mm:ss",
@@ -1084,7 +1110,7 @@ object CommandCodeAuthManager {
                 val fmt = SimpleDateFormat(pattern, Locale.US).apply {
                     timeZone = TimeZone.getTimeZone("UTC")
                 }
-                val parsed = fmt.parse(cleaned)
+                val parsed = fmt.parse(utcCandidate)
                 if (parsed != null) {
                     val ms = parsed.time
                     return if (ms > nowMs) ms else 0L
@@ -1095,7 +1121,37 @@ object CommandCodeAuthManager {
         return 0L
     }
 
-    private fun parseWindowLimit(obj: JSONObject?, nowMs: Long): WindowLimit? {
+    @JvmStatic
+    fun buildWindowLimit(
+        used: Double,
+        cap: Double,
+        exceeded: Boolean,
+        resetAtMs: Long,
+        nowMs: Long,
+    ): WindowLimit {
+        var usedPct = -1
+        var remPct = -1
+        if (exceeded) {
+            usedPct = 100
+            remPct = 0
+        } else if (cap > 0.0) {
+            usedPct = kotlin.math.round((used / cap) * 100.0).toInt().coerceIn(0, 100)
+            remPct = 100 - usedPct
+        }
+        val remainingMs = if (resetAtMs > nowMs) resetAtMs - nowMs else 0L
+        return WindowLimit(
+            used = used,
+            cap = cap,
+            remainingPercent = remPct,
+            exceeded = exceeded,
+            resetAtMs = resetAtMs,
+            resetRemainingMs = remainingMs,
+            usedPercent = usedPct,
+        )
+    }
+
+    @JvmStatic
+    fun parseWindowLimit(obj: JSONObject?, nowMs: Long): WindowLimit? {
         if (obj == null) return null
         val used = parseJsonDouble(obj.opt("used"))
         val cap = parseJsonDouble(obj.opt("cap"))
@@ -1103,21 +1159,40 @@ object CommandCodeAuthManager {
         val u = used ?: 0.0
         val c = cap ?: 0.0
         val exceeded = obj.optBoolean("exceeded", false)
-        val pct = when {
-            exceeded -> 0
-            c > 0.0 -> kotlin.math.round(((c - u) / c) * 100.0).toInt().coerceIn(0, 100)
-            else -> -1
-        }
         val resetAtMs = parseResetTimestampMs(obj.opt("resetAt"), nowMs)
-        val remainingMs = if (resetAtMs > nowMs) resetAtMs - nowMs else 0L
-        return WindowLimit(
-            used = u,
-            cap = c,
-            remainingPercent = pct,
-            exceeded = exceeded,
-            resetAtMs = resetAtMs,
-            resetRemainingMs = remainingMs,
-        )
+        return buildWindowLimit(u, c, exceeded, resetAtMs, nowMs)
+    }
+
+    @JvmStatic
+    fun resolveMonthlyWindowLimit(
+        explicit: WindowLimit?,
+        hasMonthlyCredits: Boolean,
+        monthlyCredits: Double,
+        hasTotalMonthlyCredits: Boolean,
+        totalMonthlyCredits: Double,
+        hasRollingWindow: Boolean,
+        periodEnd: String,
+        nowMs: Long,
+    ): WindowLimit? {
+        val periodEndMs = parseResetTimestampMs(periodEnd, nowMs)
+        if (explicit != null) {
+            if (explicit.resetAtMs == 0L && periodEndMs > 0L) {
+                return explicit.copy(
+                    resetAtMs = periodEndMs,
+                    resetRemainingMs = periodEndMs - nowMs,
+                )
+            }
+            return explicit
+        }
+        if (!hasMonthlyCredits || !hasTotalMonthlyCredits) return null
+        val used = kotlin.math.max(0.0, totalMonthlyCredits)
+        val rem = kotlin.math.max(0.0, monthlyCredits)
+        val hasPlanWindow = monthlyCredits > 0.0 || hasRollingWindow
+        if (!hasPlanWindow) return null
+        val cap = used + rem
+        if (cap <= 0.0) return null
+        val exceeded = monthlyCredits <= 0.0 && used > 0.0
+        return buildWindowLimit(used, cap, exceeded, periodEndMs, nowMs)
     }
 
     private fun openHttpsConnection(url: String, method: String = "GET"): HttpsURLConnection? {
@@ -1189,6 +1264,9 @@ object CommandCodeAuthManager {
         var periodEnd = ""
         var fiveHour: WindowLimit? = null
         var weekly: WindowLimit? = null
+        var explicitMonthly: WindowLimit? = null
+        var hasMonthlyCredits = false
+        var hasTotalMonthlyCredits = false
 
         val (creditsObj, cStatus) = commandCodeQuotaGet(base, key, CREDITS_PATH)
         if (cStatus == 401 || cStatus == 403) {
@@ -1201,7 +1279,10 @@ object CommandCodeAuthManager {
         if (creditsObj != null) {
             ok = true
             creditsObj.optJSONObject("credits")?.let { cr ->
-                parseJsonDouble(cr.opt("monthlyCredits"))?.let { monthly = it }
+                parseJsonDouble(cr.opt("monthlyCredits"))?.let {
+                    monthly = it
+                    hasMonthlyCredits = true
+                }
                 parseJsonDouble(cr.opt("purchasedCredits"))?.let { purchased = it }
                 parseJsonDouble(cr.opt("freeCredits"))?.let { free = it }
                 belowThreshold = cr.optBoolean("belowThreshold", false)
@@ -1210,6 +1291,7 @@ object CommandCodeAuthManager {
                 limited = wl.optBoolean("limited", false)
                 fiveHour = parseWindowLimit(wl.optJSONObject("fiveHour"), nowMs)
                 weekly = parseWindowLimit(wl.optJSONObject("weekly"), nowMs)
+                explicitMonthly = parseWindowLimit(wl.optJSONObject("monthly"), nowMs)
             }
         }
 
@@ -1244,8 +1326,22 @@ object CommandCodeAuthManager {
         }
         if (sumRaw != null) {
             ok = true
-            parseJsonDouble(sumRaw.opt("totalMonthlyCredits"))?.let { totalMonthly = it }
+            parseJsonDouble(sumRaw.opt("totalMonthlyCredits"))?.let {
+                totalMonthly = it
+                hasTotalMonthlyCredits = true
+            }
         }
+
+        val monthlyWindow = resolveMonthlyWindowLimit(
+            explicit = explicitMonthly,
+            hasMonthlyCredits = hasMonthlyCredits,
+            monthlyCredits = monthly,
+            hasTotalMonthlyCredits = hasTotalMonthlyCredits,
+            totalMonthlyCredits = totalMonthly,
+            hasRollingWindow = fiveHour != null || weekly != null,
+            periodEnd = periodEnd,
+            nowMs = nowMs,
+        )
 
         if (!ok) {
             error = "Unable to read CommandCode quota endpoints"
@@ -1264,6 +1360,7 @@ object CommandCodeAuthManager {
             limited = limited,
             fiveHour = fiveHour,
             weekly = weekly,
+            monthly = monthlyWindow,
             error = error,
         )
     }

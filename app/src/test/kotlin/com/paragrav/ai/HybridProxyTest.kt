@@ -1253,10 +1253,12 @@ class HybridProxyTest {
         assertEq("text-only mime allows text/plain", true, mime.getBoolean("text/plain"))
 
         val tinyCtx = CloudCodeHybridProxy.buildCatalogModelEntry("Tiny", "MODEL_PLACEHOLDER_M201", true, false, 2048L, 1024L, "Local", false)
-        assertEq("tiny ctx thinkingBudget floored at 1024", 1024L, tinyCtx.getLong("thinkingBudget"))
+        assertEq("tiny ctx thinkingBudget floored and capped at maxOutputTokens/2", 512L, tinyCtx.getLong("thinkingBudget"))
 
         val bigCtx = CloudCodeHybridProxy.buildCatalogModelEntry("Big", "MODEL_PLACEHOLDER_M202", true, true, 128000L, 16384L, "API Key", false)
-        assertEq("big ctx thinkingBudget capped at 16384", 16384L, bigCtx.getLong("thinkingBudget"))
+        assertEq("big ctx thinkingBudget capped at maxOutputTokens/2 (8192)", 8192L, bigCtx.getLong("thinkingBudget"))
+        val bigCtx32k = CloudCodeHybridProxy.buildCatalogModelEntry("Big32k", "MODEL_PLACEHOLDER_M202", true, true, 128000L, 32768L, "API Key", false)
+        assertEq("big ctx 32768 thinkingBudget capped at 16384", 16384L, bigCtx32k.getLong("thinkingBudget"))
         assertEq("vision model supportsImages=true", true, bigCtx.getBoolean("supportsImages"))
         assertEq("vision model allows image/png", true, bigCtx.getJSONObject("supportedMimeTypes").getBoolean("image/png"))
 
@@ -1669,6 +1671,69 @@ class HybridProxyTest {
     }
 
     @Throws(Exception::class)
+    private fun testOutputLimitGuard() {
+        assertEq("known cap gpt-4o", 16384, OutputLimitGuard.knownMaxOutputCap("gpt-4o"))
+        assertEq("known cap gpt-4o prefixed", 16384, OutputLimitGuard.knownMaxOutputCap("openai/gpt-4o-2024-11-20"))
+        assertEq("known cap claude-3-5", 8192, OutputLimitGuard.knownMaxOutputCap("claude-3-5-sonnet-20241022"))
+        assertEq("known cap claude-opus-4-20250514", 32000, OutputLimitGuard.knownMaxOutputCap("claude-opus-4-20250514"))
+        assertEq("known cap deepseek modern", 0, OutputLimitGuard.knownMaxOutputCap("deepseek/deepseek-v4.1-flash"))
+
+        assertEq(
+            "parse 400 max_tokens <= 16384",
+            16384,
+            OutputLimitGuard.parseMaxOutputTokensLimitError(
+                400,
+                "{\"error\":{\"message\":\"Invalid max_completion_tokens <= 16384\"}}",
+                32768
+            )
+        )
+        assertEq(
+            "parse 422 fallback step-down",
+            16384,
+            OutputLimitGuard.parseMaxOutputTokensLimitError(
+                422,
+                "{\"error\":{\"message\":\"max_tokens is too high for this model\"}}",
+                32768
+            )
+        )
+        assertEq(
+            "parse excludes required",
+            0,
+            OutputLimitGuard.parseMaxOutputTokensLimitError(
+                400,
+                "{\"error\":{\"message\":\"max_tokens is required\"}}",
+                32768
+            )
+        )
+
+        val retryReq = JSONObject()
+            .put("request", JSONObject().put("contents", JSONArray()
+                .put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", "hi"))))
+                .put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put(
+                    "text",
+                    "A response attempt was discarded because its combined reasoning and output exceeded the output token limit\nPlease keep your reasoning and response shorter\nRetries remaining: 3"
+                ))))
+            ).put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", "SYS")))))
+        val (isRetry, remaining) = OutputLimitGuard.detectOutputTokenLimitRetry(retryReq)
+        assertEq("retry detected", true, isRetry)
+        assertEq("retries remaining parsed", 3, remaining)
+
+        val efforts = listOf("none", "low", "high", "max")
+        assertEq("step down max with 3 retries -> high", "high", OutputLimitGuard.stepDownEffortForOutputRetry("max", 3, efforts))
+        assertEq("step down high with 1 retry -> none", "none", OutputLimitGuard.stepDownEffortForOutputRetry("high", 1, efforts))
+
+        val once = OutputLimitGuard.applyOutputLimitRecoveryReminder(retryReq)
+        val twice = OutputLimitGuard.applyOutputLimitRecoveryReminder(once)
+        val sysText = twice.optJSONObject("request").optJSONObject("systemInstruction")
+            .optJSONArray("parts").optJSONObject(0).optString("text", "")
+        assertEq(
+            "recovery reminder idempotent",
+            1,
+            sysText.split(OutputLimitGuard.OUTPUT_LIMIT_RECOVERY_MARKER).size - 1
+        )
+    }
+
+    @Throws(Exception::class)
     private fun testCapPublishedMaxOutputTokensHelper() {
         assertEq("cap 1M/1M -> 32768", 32768L, AiModelManager.capPublishedMaxOutputTokens(1048576L, 1048576L))
         assertEq("cap 65536/1048576 -> 32768 (2.5 Pro outputTokenLimit)", 32768L, AiModelManager.capPublishedMaxOutputTokens(65536L, 1048576L))
@@ -1677,7 +1742,7 @@ class HybridProxyTest {
         assertEq("cap 0/8192 -> 8192 (16384 fallback clamped by maxTokens)", 8192L, AiModelManager.capPublishedMaxOutputTokens(0L, 8192L))
         assertEq("cap 4096/8192 unchanged", 4096L, AiModelManager.capPublishedMaxOutputTokens(4096L, 8192L))
         assertEq("cap 16384/16384 unchanged", 16384L, AiModelManager.capPublishedMaxOutputTokens(16384L, 16384L))
-        assertEq("cap <=0 falls back to 16384", 16384L, AiModelManager.capPublishedMaxOutputTokens(0L, 1048576L))
+        assertEq("cap <=0 falls back to 32768", 32768L, AiModelManager.capPublishedMaxOutputTokens(0L, 1048576L))
         assertEq("cap never exceeds small maxTokens", 4096L, AiModelManager.capPublishedMaxOutputTokens(1048576L, 4096L))
         assertEq("cap <=0 maxTokens falls back to 128000 floor", 32768L, AiModelManager.capPublishedMaxOutputTokens(1048576L, 0L))
 
@@ -2196,6 +2261,7 @@ class HybridProxyTest {
         testPureByokCatalogFloorAndCapabilitiesSyncGuard()
         testCatalogMaxOutputTokensLanguageServerCap()
         testCapPublishedMaxOutputTokensHelper()
+        testOutputLimitGuard()
         testBoundedGatewayExecutor()
         testOAuthRefreshStatusAndOrchestratorV242()
         testPostForceRefreshUserStatusHttp()

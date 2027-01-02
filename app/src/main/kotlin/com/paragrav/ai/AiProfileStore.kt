@@ -31,7 +31,7 @@ object AiProfileStore {
     )
 
     private val PROVIDER_ORDER = arrayOf(
-        "gemini", "openrouter", "openai", "anthropic", "custom_anthropic",
+        "gemini", "openrouter", "openai", "chatgpt", "anthropic", "custom_anthropic",
         "deepseek", "groq", "xai", "mistral", "commandcode", "opencode", "custom"
     )
 
@@ -80,6 +80,9 @@ object AiProfileStore {
         if ("commandcode" == p || "command-code" == p) {
             return "commandcode"
         }
+        if ("openai_responses" == p || "responses" == p) {
+            return "openai_responses"
+        }
         if ("openai" == p) {
             return "openai"
         }
@@ -87,6 +90,9 @@ object AiProfileStore {
             "command-code".equals(providerId, ignoreCase = true)
         ) {
             return "commandcode"
+        }
+        if ("chatgpt".equals(providerId, ignoreCase = true)) {
+            return "openai_responses"
         }
         if ("gemini".equals(providerId, ignoreCase = true)) {
             return "genai"
@@ -1092,6 +1098,21 @@ object AiProfileStore {
         "xaiOAuthScopes",
         "xaiTeamId",
         "xaiManagementKey",
+        "chatgptAuthMode",
+        "chatgptEmail",
+        "chatgptUserId",
+        "chatgptUserName",
+        "chatgptKeyName",
+        "chatgptPlanType",
+        "chatgptAuthenticatedAt",
+        "chatgptRefreshToken",
+        "chatgptTokenExpiresAt",
+        "chatgptEarliestRefreshAt",
+        "chatgptOAuthClientId",
+        "anthropicEmail",
+        "anthropicKeyName",
+        "anthropicAuthenticatedAt",
+        "anthropicOrgId",
     )
 
     private fun findProfileJsonInArray(arr: JSONArray?, profileId: String?): JSONObject? {

@@ -383,7 +383,8 @@ function installTouchGestures(global, doc) {
     try {
       return Boolean(doc.querySelector(
         '.agy-ai-backdrop, .agy-cat-backdrop, .agy-ga-backdrop, .agy-remote-backdrop, ' +
-        '.agy-picker-backdrop, .agy-cat-filter-backdrop, .agy-term-copy-backdrop, .agy-mz-overlay'
+        '.agy-picker-backdrop, .agy-cat-filter-backdrop, .agy-term-copy-backdrop, .agy-mz-overlay, ' +
+        '.agy-tel-modal-backdrop, .agy-tel-picker-backdrop, .agy-tel-drawer-backdrop'
       ));
     } catch (_) {
       return false;
@@ -2337,6 +2338,7 @@ function installTouchGestures(global, doc) {
     if (tid === 'settings-menu-drawer' || tid === 'media-modal' || tid === 'agy-media-zoom-lightbox') return true;
     if (sheet.classList && (
       sheet.classList.contains('agy-mz-overlay') ||
+      sheet.classList.contains('agy-tel-modal-backdrop') ||
       sheet.classList.contains('agy-gem-settings-drawer') ||
       sheet.classList.contains('agy-gem-right-drawer')
     )) return true;

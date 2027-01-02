@@ -361,6 +361,7 @@ function createAgyTelHeaderButton(doc, onClick) {
 function markTelInteraction() { agyTelState.lastInteractMs = Date.now(); }
 function isTelUserInteracting() {
   if (agyTelState.pickerOpen || agyTelState.drawerOpen) return true;
+  if (typeof document !== 'undefined' && typeof document.querySelector === 'function' && document.querySelector('.agy-picker-backdrop')) return true;
   if (typeof document !== 'undefined' && document.activeElement && agyTelState.modalEl && agyTelState.modalEl.contains(document.activeElement)) {
     var activeTag = String(document.activeElement.tagName || '').toUpperCase();
     if (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT') return true;
@@ -1158,7 +1159,12 @@ function handleAgyTelGlobalEscape(ev) {
       ev.preventDefault(); ev.stopPropagation();
       if (agyTelState.drawerBackdropEl.parentNode) agyTelState.drawerBackdropEl.parentNode.removeChild(agyTelState.drawerBackdropEl);
       agyTelState.drawerBackdropEl = null; agyTelState.drawerOpen = false;
-    } else if (agyTelState.modalOpen) { ev.preventDefault(); ev.stopPropagation(); closeAgyTelObservatory(); }
+    } else if (agyTelState.modalOpen) {
+      if (typeof window !== 'undefined' && typeof window.__agCloseSelectPicker === 'function' && window.__agCloseSelectPicker()) {
+        ev.preventDefault(); ev.stopPropagation(); return;
+      }
+      ev.preventDefault(); ev.stopPropagation(); closeAgyTelObservatory();
+    }
     return;
   }
   if (!agyTelState.modalOpen || agyTelState.pickerOpen || agyTelState.drawerOpen || isTyping) return;
@@ -1306,6 +1312,8 @@ function renderTelTrafficTab(frag, doc, snap, rerender) {
   topRow.appendChild(search);
   var sortSel = doc.createElement('select');
   sortSel.className = 'agy-tel-input';
+  sortSel.setAttribute('data-picker-title', 'Sort Traffic');
+  sortSel.setAttribute('aria-label', 'Sort Traffic');
   sortSel.style.cssText = 'width:auto;min-width:118px;';
   [
     { id: 'newest', label: 'Newest' }, { id: 'slowest', label: 'Slowest' },

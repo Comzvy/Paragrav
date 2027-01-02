@@ -618,6 +618,7 @@ function getGeminiSheetsCss() {
     '  align-items: flex-end;',
     '  justify-content: center;',
     '  padding: 0;',
+    '  pointer-events: auto;',
     '  box-sizing: border-box;',
     '}',
     '.agy-picker-sheet {',

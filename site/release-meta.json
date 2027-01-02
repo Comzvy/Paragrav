@@ -1,12 +1,12 @@
 {
-  "version": "v1.1.6-rc.26",
-  "version_code": 76,
+  "version": "v1.1.6-rc.27",
+  "version_code": 77,
   "core_version": "v2.43.1",
   "build_id": "2.43.1-4643048328658944",
   "android_bridge_methods": 132,
   "remote_bridge_methods": 19,
   "splash_bridge_methods": 3,
   "highlights": [
-    "Mobile Settings Crash Fix (22d7723): Fixed TypeError: Cannot read properties of undefined (reading 'get') when opening Settings after disabling Desktop Mode (ej.Web.Mobile narrow layout renders nYc, which overwrites f with navHeading). Updated PatchMobileProjectSettings to call wk().get(\"settings\")?.hideProjects directly (and qk() on the legacy v2.43.0 fallback), added a VerifyPatchedContent regression guard (mobile_project_settings:hide_projs_hook), and added TestPatchMobileProjectSettingsUsesFeatureHook."
+    "Mobile Settings Strict-Mode Fix (e694a99): Fixed ReferenceError: E is not defined (and undeclared F, G) when opening mobile Settings (nYc) with Desktop Mode disabled by restoring var before E= after the injected __agSettingsNavigateScreen useEffect in PatchEmbeddedSettingsScreens."
   ]
 }

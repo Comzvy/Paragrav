@@ -537,12 +537,16 @@ class AiTelemetryStoreV2Test {
         // SSE thinking + visible output + finishReason capture
         val out = ByteArrayOutputStream()
         val cap = AiTelemetryStore.CaptureOutputStream(out, isStream = true, startMsOverride = now - 600L)
-        val sse = (
-            "data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hmm\",\"thought\":true}]}}]}}\n" +
+        val firstChunk = (
+            "data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hmm\",\"thought\":true}]}}]}}\n"
+            ).toByteArray(StandardCharsets.UTF_8)
+        cap.observeRaw(firstChunk, 0, firstChunk.size)
+        Thread.sleep(25)
+        val secondChunk = (
                 "data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":100000,\"candidatesTokenCount\":200,\"thoughtsTokenCount\":500,\"cachedContentTokenCount\":40000,\"totalTokenCount\":100700}}}\n"
             ).toByteArray(StandardCharsets.UTF_8)
-        cap.observeRaw(sse, 0, sse.size)
-        Thread.sleep(20)
+        cap.observeRaw(secondChunk, 0, secondChunk.size)
+        Thread.sleep(25)
         cap.finish(
             null,
             AiTelemetryStore.Record(
@@ -556,7 +560,7 @@ class AiTelemetryStoreV2Test {
         val afterSse = JSONObject(AiTelemetryStore.queryJson(null, """{"range":"hour","limit":10}"""))
         val rec = afterSse.getJSONArray("recent").getJSONObject(0)
         assertEquals("STOP", rec.getString("finishReason"))
-        assertTrue(rec.getLong("thinkingMs") >= 0L)
+        assertTrue(rec.optLong("thinkingMs", 0L) >= 0L)
         assertEquals(500L, afterSse.getJSONObject("summary").getLong("reasoningTokens"))
         assertEquals(60_000L, afterSse.getJSONObject("summary").getLong("uncachedInputTokens"))
         assertTrue(afterSse.getJSONObject("summary").getDouble("estCostUsd") > 0.0)

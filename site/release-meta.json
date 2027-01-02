@@ -1,13 +1,13 @@
 {
-  "version": "v1.1.6-rc.23",
-  "version_code": 73,
+  "version": "v1.1.6-rc.24",
+  "version_code": 74,
   "core_version": "v2.43.1",
   "build_id": "2.43.1-4643048328658944",
   "android_bridge_methods": 132,
   "remote_bridge_methods": 19,
   "splash_bridge_methods": 3,
   "highlights": [
-    "BYOK, Third-Party AI Wire Parity & Performance Fixes (bda457c, 2463805, 48b2567): Activated Anthropic & OpenRouter Anthropic prompt caching (cache_control: { type: \"ephemeral\" }, max 3 breakpoints) across Go (go/internal/byok/), Android Kotlin (GeminiWireTranslator.kt), Desktop (desktop/internal/gateway/), and Remote MJS (byok-proxy.mjs), with disablePromptCaching honored everywhere including OpenRouter.",
-    "First-Run Notice Cards Ambient Glass Readability (fca8e2a): Improved contrast and legibility of the first-run Turbo and API key notice cards on the Ambient Glass theme."
+    "AI Telemetry & Observatory v2 (b163ac9, dfba6a3, e44f3a1, cfa8ba0): Redesigned AI Telemetry & Observatory v2 (Hybrid Unified v2) across Go, Android Kotlin, and WebView UI with richer reasoning/cache/latency breakdowns and CommandCode prompt-cache token extraction.",
+    "Cross-Platform AI Bottleneck, Token-Waste & Wire-Parity Fixes (7c6c126, bdfdeae, ea3c295): Shared Go BYOK & Catalog (go/): Fixed byokModelCostTier ordering, preserved disablePromptCaching, expanded IsReasoningModelID accuracy, updated DeepSeek/Grok defaults, lifted the 32K output clamp, added deterministic 40-char tool-call ID caps, rolling Anthropic/OpenRouter Claude prompt caching, PDF document mapping, active-tool-loop-only reasoning replay, Mistral stream_options guard, CommandCode TTL static workspace cache, local /props TTL cache, HTTP 529 & thinking-budget 400 handling, and race-safe async telemetry persistence."
   ]
 }

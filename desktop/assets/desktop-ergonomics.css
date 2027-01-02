@@ -26,6 +26,13 @@ html[data-agy-desktop-platform="windows"] {
   --agy-fluent-radius: 8px;
   --agy-fluent-radius-md: 12px;
   --agy-fluent-radius-lg: 14px;
+  --app-mobile-font-offset: 0.125rem;
+  --sdk-font-size-xs: 13px;
+  --sdk-font-size-sm: 14px;
+  --sdk-font-size-md: 15px;
+  --sdk-font-size-lg: 16px;
+  --sdk-font-size-xl: 18px;
+  --sdk-font-size-2xl: 20px;
 }
 
 /* Override oversized mobile Gemini corner radii (24-32px) on Windows Desktop
@@ -140,7 +147,7 @@ html[data-agy-desktop-platform="windows"]:not([data-agy-native-titlebar="true"])
   height: 26px !important;
   max-width: 210px !important;
   border-radius: 7px !important;
-  font-size: 12.5px !important;
+  font-size: 13.5px !important;
 }
 
 /* Adaptive 2-row tab strip when right side panel is narrow (< ~400px) with open tabs:
@@ -387,7 +394,7 @@ html.dark #agy-win-controls .agy-win-btn:active {
   background: var(--sidebar, #F3F1EE);
   border-top: 1px solid var(--border, rgba(0, 0, 0, 0.08));
   color: var(--muted-foreground, #6B6A68);
-  font-size: 11.5px;
+  font-size: 12.5px;
   line-height: 1.3;
   user-select: none;
   box-sizing: border-box;
@@ -482,9 +489,9 @@ html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [da
 html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="sidebar-navigation-items"] button,
 html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="sidebar-navigation-items"] a,
 html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="sidebar-navigation-items"] [aria-current="page"] {
-  min-height: 34px !important;
-  height: 34px !important;
-  font-size: 13.5px !important;
+  min-height: 36px !important;
+  height: 36px !important;
+  font-size: 14.5px !important;
   line-height: 1.3 !important;
   border-radius: 8px !important;
   padding: 0 10px !important;
@@ -495,17 +502,17 @@ html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [da
 html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-sidebar-row,
 html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="conversation-row-history"],
 html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="conversation-list-sidebar"] [data-testid^="conversation-row"] {
-  min-height: 32px !important;
-  font-size: 13px !important;
+  min-height: 34px !important;
+  font-size: 14px !important;
   line-height: 1.35 !important;
   border-radius: 8px !important;
   padding: 4px 10px !important;
 }
 
 html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="settings-button"] {
-  min-height: 34px !important;
-  height: 34px !important;
-  font-size: 13.5px !important;
+  min-height: 36px !important;
+  height: 36px !important;
+  font-size: 14.5px !important;
   border-radius: 8px !important;
   padding: 0 10px !important;
   gap: 10px !important;
@@ -515,9 +522,9 @@ html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [da
 html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="settings-sidebar"] input.agy-field,
 html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="settings-sidebar"] input[type="search"],
 html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="settings-sidebar"] input[type="text"] {
-  height: 32px !important;
-  min-height: 32px !important;
-  font-size: 13px !important;
+  height: 34px !important;
+  min-height: 34px !important;
+  font-size: 14px !important;
   border-radius: 8px !important;
 }
 
@@ -525,7 +532,7 @@ html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [da
 .agy-kbd-hint {
   margin-left: auto;
   font-family: "Segoe UI", system-ui, sans-serif;
-  font-size: 10.5px;
+  font-size: 11.5px;
   font-weight: 500;
   color: var(--muted-foreground, #706E6C);
   opacity: 0.72;
@@ -629,8 +636,8 @@ html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [da
   width: 100% !important;
   max-width: 100% !important;
   min-width: 0 !important;
-  height: 34px !important;
-  min-height: 34px !important;
+  height: 36px !important;
+  min-height: 36px !important;
   border-radius: 9999px !important;
   box-sizing: border-box !important;
   overflow: hidden !important;
@@ -660,11 +667,11 @@ html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [da
   width: 100% !important;
   max-width: 100% !important;
   min-width: 0 !important;
-  height: 32px !important;
-  min-height: 32px !important;
+  height: 34px !important;
+  min-height: 34px !important;
   padding-left: 34px !important;
   padding-right: 30px !important;
-  font-size: 13px !important;
+  font-size: 14px !important;
   box-sizing: border-box !important;
   background: transparent !important;
   border: none !important;
@@ -694,9 +701,9 @@ html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [da
 html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="settings-sidebar"] [data-testid^="settings-nav-item-"]:not([data-testid="settings-nav-item-Account"]) {
   width: 100% !important;
   max-width: 100% !important;
-  min-height: 34px !important;
-  height: 34px !important;
-  font-size: 13px !important;
+  min-height: 36px !important;
+  height: 36px !important;
+  font-size: 14px !important;
   line-height: 1.3 !important;
   border-radius: 8px !important;
   padding: 0 10px !important;
@@ -727,11 +734,11 @@ html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [da
   width: 100% !important;
   max-width: 100% !important;
   margin: 0 !important;
-  min-height: 36px !important;
+  min-height: 38px !important;
   height: auto !important;
   border-radius: 8px !important;
   padding: 6px 10px !important;
-  font-size: 13px !important;
+  font-size: 14px !important;
   box-shadow: none !important;
   box-sizing: border-box !important;
 }
@@ -835,7 +842,7 @@ html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [da
 }
 
 html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="conversation-view"] pre {
-  font-size: 13px !important;
+  font-size: 14px !important;
   line-height: 1.5 !important;
   border-radius: 8px !important;
 }
@@ -967,7 +974,7 @@ html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [da
 html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="byok-section-header"],
 html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="local-hf-section-header"] {
   padding: 4px 8px 3px !important;
-  font-size: 11.5px !important;
+  font-size: 12.5px !important;
   line-height: 1.25 !important;
   font-weight: 600 !important;
   font-variation-settings: "wght" 600 !important;
@@ -1003,14 +1010,14 @@ html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [ro
 html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [role="menu"] [role="menuitemradio"],
 html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-popover-popup] [role="menuitem"],
 html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-popover-popup] [role="menuitemradio"] {
-  min-height: 29px !important;
-  height: 29px !important;
+  min-height: 32px !important;
+  height: 32px !important;
   padding: 0 8px !important;
   margin: 0 !important;
   gap: 6px !important;
   border: 0 solid transparent !important;
   border-radius: 6px !important;
-  font-size: 12.5px !important;
+  font-size: 13.5px !important;
   line-height: 1.25 !important;
   letter-spacing: normal !important;
   font-weight: 500 !important;
@@ -1141,7 +1148,7 @@ html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [da
 html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-selector-effort-group-row"] > span:first-child > span.shrink-0 {
   flex-shrink: 0 !important;
   white-space: nowrap !important;
-  font-size: 11.5px !important;
+  font-size: 12.5px !important;
   font-weight: 500 !important;
   font-variation-settings: "wght" 500 !important;
   opacity: 0.78 !important;
@@ -1157,11 +1164,11 @@ html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [da
 
 html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-selector-panel"] .bg-secondary.rounded-full,
 html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-selector-panel"] [data-testid="model-selector-row-label"] > div.rounded-full {
-  font-size: 10.5px !important;
+  font-size: 11.5px !important;
   line-height: 1.1 !important;
   font-weight: 500 !important;
   font-variation-settings: "wght" 500 !important;
-  height: 18px !important;
+  height: 19px !important;
   padding: 0 6px !important;
   display: inline-flex !important;
   align-items: center !important;
@@ -1588,14 +1595,14 @@ html.dark #agy-shortcuts-modal {
 
 #agy-shortcuts-modal h2 {
   margin: 0 0 4px;
-  font-size: 17px;
+  font-size: 18px;
   font-weight: 600;
   letter-spacing: -0.015em;
 }
 
 #agy-shortcuts-modal .agy-sc-sub {
   margin: 0 0 16px;
-  font-size: 12.5px;
+  font-size: 13.5px;
   color: var(--muted-foreground, #6B6A68);
 }
 
@@ -1606,7 +1613,7 @@ html.dark #agy-shortcuts-modal {
 }
 
 #agy-shortcuts-modal .agy-sc-group-title {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.06em;
@@ -1621,7 +1628,7 @@ html.dark #agy-shortcuts-modal {
   gap: 12px;
   padding: 6px 0;
   border-bottom: 1px solid var(--border, rgba(0, 0, 0, 0.06));
-  font-size: 13px;
+  font-size: 14px;
 }
 
 html.dark #agy-shortcuts-modal .agy-sc-row {
@@ -1640,7 +1647,7 @@ html.dark #agy-shortcuts-modal .agy-sc-row {
   padding: 2px 6px;
   border-radius: 5px;
   font-family: "Segoe UI", system-ui, sans-serif;
-  font-size: 11.5px;
+  font-size: 12.5px;
   font-weight: 600;
   background: rgba(0, 0, 0, 0.06);
   border: 1px solid rgba(0, 0, 0, 0.12);
@@ -1737,9 +1744,9 @@ html.dark[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] bod
 }
 
 html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="fastpick"] input {
-  font-size: 13.5px !important;
-  height: 32px !important;
-  min-height: 32px !important;
+  font-size: 14.5px !important;
+  height: 34px !important;
+  min-height: 34px !important;
   padding-right: 28px !important;
 }
 
@@ -1795,9 +1802,9 @@ html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [da
 
 html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="fastpick"] [role="option"] {
   border-radius: 8px !important;
-  min-height: 36px !important;
+  min-height: 38px !important;
   padding: 6px 10px !important;
-  font-size: 13px !important;
+  font-size: 14px !important;
 }
 
 /* ============================================================================
@@ -1836,7 +1843,7 @@ html.dark #agy-desktop-remote-host-panel {
 }
 
 .agy-rh-title {
-  font-size: 13.5px;
+  font-size: 14.5px;
   font-weight: 600;
   color: var(--foreground, #141416);
 }
@@ -1851,7 +1858,7 @@ html.dark .agy-rh-title {
   gap: 5px;
   padding: 2px 8px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   background: rgba(0, 0, 0, 0.06);
   color: var(--muted-foreground, #6B6A68);
@@ -1910,7 +1917,7 @@ html.dark .agy-rh-badge.warn {
 }
 
 .agy-rh-device-label {
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 500;
   color: var(--muted-foreground, #6B6A68);
   flex-shrink: 0;
@@ -1919,13 +1926,13 @@ html.dark .agy-rh-badge.warn {
 .agy-rh-device-input {
   flex: 1 1 180px;
   min-width: 140px;
-  height: 30px;
+  height: 32px;
   padding: 0 10px;
   border-radius: 7px;
   border: 1px solid var(--border, rgba(0, 0, 0, 0.14));
   background: var(--card, #FFFFFF);
   color: var(--foreground, #141416);
-  font-size: 12.5px;
+  font-size: 13.5px;
   outline: none;
 }
 
@@ -1941,7 +1948,7 @@ html.dark .agy-rh-device-input {
 }
 
 .agy-rh-field-label {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.04em;
@@ -2003,7 +2010,7 @@ html.dark .agy-rh-cloud-section.agy-rh-cloud-secondary {
 }
 
 .agy-rh-info-note {
-  font-size: 11.5px;
+  font-size: 13px;
   line-height: 1.45;
   padding: 7px 10px;
   border-radius: 8px;
@@ -2050,7 +2057,7 @@ html[data-agy-lan-remote-mobile="true"] .agy-ai-modal [data-agy-desktop-hidden="
   gap: 8px;
   cursor: pointer;
   list-style: none;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 500;
   color: var(--muted-foreground, #6B6A68);
   user-select: none;
@@ -2076,7 +2083,7 @@ html.dark .agy-rh-lan-summary:hover {
 }
 
 .agy-rh-warn-note {
-  font-size: 11.5px;
+  font-size: 13px;
   line-height: 1.45;
   padding: 7px 10px;
   border-radius: 8px;
@@ -2097,7 +2104,7 @@ html.dark .agy-rh-warn-note {
   align-items: center;
   gap: 8px;
   cursor: pointer;
-  font-size: 12.5px;
+  font-size: 13.5px;
   font-weight: 500;
   color: inherit;
   user-select: none;
@@ -2164,7 +2171,7 @@ html.dark .agy-rh-switch-track {
 }
 
 .agy-rh-qr-cap {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
   color: #52525B;
 }
@@ -2196,7 +2203,7 @@ html.dark .agy-rh-url-box {
   flex: 1 1 auto;
   min-width: 0;
   font-family: "Cascadia Code", Consolas, monospace;
-  font-size: 11.5px;
+  font-size: 12.5px;
   color: var(--foreground, #141416);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2220,7 +2227,7 @@ html.dark .agy-rh-url-code {
   color: inherit;
   border-radius: 999px;
   padding: 3px 9px;
-  font-size: 11.5px;
+  font-size: 12.5px;
   cursor: pointer;
   transition: background-color 110ms ease, border-color 110ms ease;
 }
@@ -2246,13 +2253,13 @@ html.dark .agy-rh-chip.active {
 }
 
 .agy-rh-hint {
-  font-size: 12px;
+  font-size: 13px;
   line-height: 1.45;
   color: var(--muted-foreground, #6B6A68);
 }
 
 .agy-rh-err {
-  font-size: 12px;
+  font-size: 13px;
   padding: 7px 10px;
   border-radius: 8px;
   background: rgba(220, 38, 38, 0.10);
@@ -2292,7 +2299,7 @@ html.dark #agy-desktop-cuda-panel {
 }
 
 .agy-cuda-gpu-name {
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
   color: var(--foreground, #141416);
 }
@@ -2313,7 +2320,7 @@ html.dark .agy-cuda-gpu-name {
   align-items: center;
   padding: 2px 8px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   background: rgba(0, 0, 0, 0.07);
   color: var(--muted-foreground, #6B6A68);
@@ -2338,7 +2345,7 @@ html.dark .agy-cuda-pill.cuda {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 11.5px;
+  font-size: 12.5px;
   color: var(--muted-foreground, #6B6A68);
 }
 
@@ -2382,7 +2389,7 @@ html.dark .agy-cuda-vram-track {
 }
 
 .agy-cuda-ctrl-label {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--muted-foreground, #6B6A68);
   text-transform: uppercase;
@@ -2401,7 +2408,7 @@ html.dark .agy-cuda-vram-track {
   color: var(--foreground, #141416);
   border-radius: 7px;
   padding: 4px 8px;
-  font-size: 11.5px;
+  font-size: 12.5px;
   font-weight: 500;
   cursor: pointer;
   transition: background-color 110ms ease, border-color 110ms ease, color 110ms ease;
@@ -2431,7 +2438,7 @@ html.dark .agy-cuda-seg-btn {
 }
 
 .agy-cuda-status {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--muted-foreground, #6B6A68);
 }
 
@@ -2461,7 +2468,7 @@ html.dark .agy-cuda-status.err {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--muted-foreground, #6B6A68);
 }
 
@@ -2551,14 +2558,14 @@ html.dark .agy-app-submenu {
 
 .agy-app-menu-item {
   width: 100%;
-  min-height: 32px;
+  min-height: 34px;
   padding: 6px 10px;
   border: none;
   border-radius: 8px;
   background: transparent;
   color: inherit;
   font-family: inherit;
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 450;
   display: flex;
   align-items: center;
@@ -2589,7 +2596,7 @@ html.dark .agy-app-menu-item:focus-visible {
   align-items: center;
   gap: 6px;
   color: var(--muted-foreground, #6B6A68);
-  font-size: 11.5px;
+  font-size: 12.5px;
   flex-shrink: 0;
 }
 
@@ -2600,7 +2607,7 @@ html.dark .agy-app-menu-item-right {
 .agy-app-menu-badge {
   padding: 1px 6px;
   border-radius: 999px;
-  font-size: 10.5px;
+  font-size: 11.5px;
   font-weight: 600;
   background: rgba(0, 0, 0, 0.06);
   color: inherit;
@@ -2622,7 +2629,7 @@ html.dark .agy-app-menu-sep {
 
 .agy-app-menu-version {
   padding: 6px 10px 4px;
-  font-size: 11.5px;
+  font-size: 12.5px;
   color: var(--muted-foreground, #6B6A68);
   cursor: default;
 }
@@ -2731,7 +2738,7 @@ html.dark .agy-agent-toast-icon {
 }
 
 .agy-agent-toast-title {
-  font-size: 12.5px;
+  font-size: 13.5px;
   font-weight: 600;
   font-variation-settings: "wght" 600;
   line-height: 1.3;
@@ -2739,7 +2746,7 @@ html.dark .agy-agent-toast-icon {
 }
 
 .agy-agent-toast-msg {
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 450;
   font-variation-settings: "wght" 450;
   line-height: 1.38;
@@ -3091,4 +3098,128 @@ html.light #agy-core-recovery .agy-core-recovery-card {
 #agy-core-recovery-logs {
   background: rgba(127, 127, 127, 0.18);
   color: inherit;
+}
+
+/* ============================================================================
+ * 20. Desktop Typography & Readability Overrides
+ *     Lifts upstream tiny arbitrary Tailwind classes and hardcoded <=11.5px
+ *     patch-modal typography to legible desktop sizes.
+ * ============================================================================ */
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .text-\[9px\] {
+  font-size: calc(11px * var(--app-font-scale, 1)) !important;
+}
+
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .text-\[10px\] {
+  font-size: calc(12px * var(--app-font-scale, 1)) !important;
+}
+
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .text-\[11px\] {
+  font-size: calc(13px * var(--app-font-scale, 1)) !important;
+}
+
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .text-\[12px\] {
+  font-size: calc(13.5px * var(--app-font-scale, 1)) !important;
+}
+
+/* AI Models / BYOK / Local HF modal */
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-ai-field-label,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-ai-usage-meta,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-hf-log,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-hf-stat-label,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-hf-stat-cap,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-hf-hw-chip {
+  font-size: 12px !important;
+}
+
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-ai-prof-avatar,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-hf-ribbon-npu,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-hf-stat-sub,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-hf-ngl-btn,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-hf-dl-progress .agy-hf-dl-meta,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-hf-preset-btn,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-hf-strip-btn,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-hf-fmt-tile,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-hf-status-inline,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-hf-sort-btn,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-ai-tab {
+  font-size: 12.5px !important;
+}
+
+/* Google Accounts / CommandCode / xAI modal */
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-ga-quota-val,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-ga-quota-group {
+  font-size: 12px !important;
+}
+
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-ga-hero-status,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-ga-sync-pill,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-ga-confirm-btn,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-ga-quota-reset,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-ga-section-kicker,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-ga-switch-sub,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-ga-switch-use,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-ga-byok-sub {
+  font-size: 12.5px !important;
+}
+
+/* App Updates modal */
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-upd-pill,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-upd-progress-meta,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-upd-toggle-sub,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-upd-notes-label,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-upd-notes-scroll code {
+  font-size: 12.5px !important;
+}
+
+/* Engine Switcher cards */
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-eng-section-label,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-eng-pill,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-eng-diag-key {
+  font-size: 12px !important;
+}
+
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-eng-log-pre {
+  font-size: 12.5px !important;
+}
+
+/* Catalogue modal */
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-cat-hint,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-cat-tab {
+  font-size: 12.5px !important;
+}
+
+/* Remote Desktop modal */
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-remote-byok-url,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-remote-byok-cmd {
+  font-size: 12px !important;
+}
+
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-remote-ws-sub,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-remote-pair-divider,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-remote-byok-chip {
+  font-size: 12.5px !important;
+}
+
+/* AI Telemetry & Observatory */
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-tel-badge,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-tel-matrix th,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-tel-picker-sec {
+  font-size: 11.5px !important;
+}
+
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-tel-live-pill,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-tel-kpi-lbl,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-tel-kpi-unit,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-tel-kpi-sub,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-tel-tok-meta,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-tel-legend,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-tel-tooltip,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-tel-sec-lbl,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-tel-row-r,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-tel-pill-btn,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-tel-err-box,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-tel-chip,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-tel-gantt-row,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-tel-insight-detail {
+  font-size: 12.5px !important;
 }

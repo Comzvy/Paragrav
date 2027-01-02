@@ -4858,10 +4858,10 @@
 
     var info = doc.createElement('div');
     var lbl = doc.createElement('div');
-    lbl.style.cssText = 'font-size:13.5px;font-weight:500;';
+    lbl.style.cssText = 'font-size:14.5px;font-weight:500;';
     lbl.textContent = 'Seasonal touches';
     var desc = doc.createElement('div');
-    desc.style.cssText = 'font-size:12px;color:var(--muted-foreground,#706E6C);margin-top:2px;';
+    desc.style.cssText = 'font-size:13px;color:var(--muted-foreground,#706E6C);margin-top:2px;';
     desc.textContent = 'Show subtle seasonal frost and snow accents around the chat composer.';
     info.appendChild(lbl);
     info.appendChild(desc);

@@ -187,8 +187,8 @@ func TestSeedOnboardingIsolationAndIdempotency(t *testing.T) {
 	if us["themeMode"] != "THEME_MODE_INHERIT" {
 		t.Fatalf("expected themeMode=THEME_MODE_INHERIT, got %v", us["themeMode"])
 	}
-	if fs, _ := us["fontSize"].(float64); int(fs) != 13 {
-		t.Fatalf("expected fontSize=13, got %v", us["fontSize"])
+	if fs, _ := us["fontSize"].(float64); int(fs) != 14 {
+		t.Fatalf("expected fontSize=14, got %v", us["fontSize"])
 	}
 
 	// Check outside-of-project.json id.

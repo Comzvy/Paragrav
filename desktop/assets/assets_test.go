@@ -260,6 +260,10 @@ func TestDesktopErgonomicsAndSplashContracts(t *testing.T) {
 		`.agy-overlay.overflow-y-auto`,
 		`html.dark:not([data-agy-ambient="true"])[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay.surface-glass`,
 		`[data-popover-popup]:not(.agy-overlay):not(.surface-glass)`,
+		`--app-mobile-font-offset: 0.125rem`,
+		`--sdk-font-size-sm: 14px`,
+		`.text-\[10px\]`,
+		`.text-\[11px\]`,
 	} {
 		if !strings.Contains(css, sel) {
 			t.Errorf("desktop-ergonomics.css missing %q", sel)

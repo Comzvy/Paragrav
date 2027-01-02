@@ -355,7 +355,7 @@ func seedUserConfig(configFile, themeOverride string) error {
 
 	fontSize, hasFont := numericToInt(userSettings["fontSize"])
 	if !hasFont || fontSize <= 0 {
-		userSettings["fontSize"] = 13
+		userSettings["fontSize"] = 14
 		needsWrite = true
 	}
 

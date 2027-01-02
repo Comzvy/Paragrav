@@ -2063,6 +2063,46 @@ function clearHeaderPillClasses(container, cls) {
   } catch (_) {}
 }
 
+function isHeaderDrawerTransforming(doc, auxOuter) {
+  if (!doc) return false;
+  var classes = getGeminiClassesSafe();
+  var tokens = [
+    classes.DRAWER_OPEN,
+    classes.DRAWER_PUSHING,
+    classes.DRAWER_ANIMATING,
+    SIDEBAR_CLASSES.RIGHT_OPEN,
+    SIDEBAR_CLASSES.RIGHT_PUSHING,
+    SIDEBAR_CLASSES.RIGHT_ANIMATING
+  ];
+  var targets = [];
+  try {
+    if (doc.body) targets.push(doc.body);
+    var shell = null;
+    if (auxOuter && typeof auxOuter.closest === 'function') {
+      shell = auxOuter.closest('.agy-shell');
+    }
+    if (!shell && typeof doc.querySelector === 'function') {
+      shell = doc.querySelector('.agy-shell');
+    }
+    if (shell) targets.push(shell);
+    if (typeof doc.querySelector === 'function') {
+      var rightHost = doc.querySelector('.agy-gem-right-host');
+      if (rightHost) targets.push(rightHost);
+    }
+  } catch (_) {}
+  for (var i = 0; i < targets.length; i++) {
+    var el = targets[i];
+    if (!el || !el.classList || typeof el.classList.contains !== 'function') continue;
+    for (var j = 0; j < tokens.length; j++) {
+      if (!tokens[j]) continue;
+      try {
+        if (el.classList.contains(tokens[j])) return true;
+      } catch (_) {}
+    }
+  }
+  return false;
+}
+
 function syncHeaderPillJoinState(doc) {
   if (!doc || !doc.body) return false;
   var classes = getGeminiClassesSafe();
@@ -2112,25 +2152,34 @@ function syncHeaderPillJoinState(doc) {
     if (!shouldJoin || winW > 600) {
       try { toolbar.style.removeProperty('--agy-hdr-aux-join-pad'); } catch (_) {}
     } else if (
-      bar &&
       leftGrp &&
       rightGrp &&
-      typeof bar.getBoundingClientRect === 'function' &&
       typeof leftGrp.getBoundingClientRect === 'function' &&
       typeof rightGrp.getBoundingClientRect === 'function'
     ) {
       try {
+        var drawerTransforming = isHeaderDrawerTransforming(doc, auxOuter);
         var prevTransform = (rightGrp.style && rightGrp.style.transform) ? String(rightGrp.style.transform) : '';
         var prevDyMatch = prevTransform.match(/translateY\(\s*([+-]?\d+(?:\.\d+)?)px\s*\)/i);
         var prevDy = prevDyMatch ? parseFloat(prevDyMatch[1]) : 0;
-        var barRect = bar.getBoundingClientRect();
+        var barRect = (bar && typeof bar.getBoundingClientRect === 'function') ? bar.getBoundingClientRect() : null;
+        var auxRect = (auxOuter && typeof auxOuter.getBoundingClientRect === 'function') ? auxOuter.getBoundingClientRect() : null;
         var lRect = leftGrp.getBoundingClientRect();
         var rRect = rightGrp.getBoundingClientRect();
-        if (barRect && rRect && barRect.width > 0 && rRect.width > 0) {
-          var pad = Math.max(0, Math.floor(barRect.right - rRect.left));
-          toolbar.style.setProperty('--agy-hdr-aux-join-pad', pad + 'px');
+        if (rRect && rRect.width > 0) {
+          var pad = null;
+          if (auxRect && auxRect.width > 0 && auxRect.right >= rRect.right - 1) {
+            pad = Math.max(0, Math.floor(auxRect.right - rRect.left));
+          } else if (!drawerTransforming && barRect && barRect.width > 0) {
+            pad = Math.max(0, Math.floor(barRect.right - rRect.left));
+          }
+          if (pad !== null) {
+            toolbar.style.setProperty('--agy-hdr-aux-join-pad', pad + 'px');
+          }
         }
-        if (lRect && rRect && lRect.height > 0 && rRect.height > 0) {
+        if (drawerTransforming) {
+          nextTransform = prevTransform;
+        } else if (lRect && rRect && lRect.height > 0 && rRect.height > 0) {
           var naturalRightCenter = (rRect.top - prevDy) + (rRect.height / 2);
           var dy = (lRect.top + lRect.height / 2) - naturalRightCenter;
           if (Math.abs(dy) >= 0.5 && Math.abs(dy) <= 16) {
@@ -2226,7 +2275,7 @@ function syncGeminiDomState(docArg) {
     } catch (_) {}
 
     if (drawerOpen !== _gemLastLeftOpen && !gemPrefersReducedMotion()) {
-      armLeftDrawerAnimating(doc, gemMotionTimeoutMs(drawerOpen ? 260 : 230, drawerOpen ? 115 : 105), false, null);
+      armLeftDrawerAnimating(doc, gemMotionTimeoutMs(drawerOpen ? 260 : 230, drawerOpen ? 115 : 105), false, function () { syncHeaderPillJoinState(doc); });
     }
     _gemLastLeftOpen = drawerOpen;
     gemToggleClass(doc.body, classes.DRAWER_OPEN, drawerOpen);
@@ -2294,7 +2343,7 @@ function syncGeminiDomState(docArg) {
     }
     if (!isRightPushing) {
       if (prevRightOpen !== rightOpen && !gemPrefersReducedMotion()) {
-        armRightCloseAnimation(doc, rightParts.host, gemMotionTimeoutMs(rightOpen ? 280 : 240, rightOpen ? 120 : 110), false, null, true);
+        armRightCloseAnimation(doc, rightParts.host, gemMotionTimeoutMs(rightOpen ? 280 : 240, rightOpen ? 120 : 110), false, function () { syncHeaderPillJoinState(doc); }, true);
       }
       if (rightParts.host) gemToggleClass(rightParts.host, SIDEBAR_CLASSES.RIGHT_OPEN, rightOpen);
     }

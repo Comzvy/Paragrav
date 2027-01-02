@@ -700,6 +700,54 @@ async function runTests() {
   assert.strictEqual(fallbackRightGrp.style.transform, "translateY(-4px)", "fallback right group vertically aligned");
   body.removeChild(fallbackShell);
 
+  // 3d. Drawer transform resilience: left drawer open/slide must not inflate --agy-hdr-aux-join-pad,
+  // right drawer slide must not collapse it, and zero-width auxOuter during transform must not overwrite it.
+  const drawerShell = makeEl("div"); drawerShell.className = "agy-shell";
+  const drawerHeader = makeEl("div", { "data-main-content-header": "true" });
+  drawerHeader._rect = { left: 120, right: 510, width: 390, top: 0, bottom: 56, height: 56 };
+  const drawerToolbar = makeEl("div", { "data-testid": "pane-titlebar-toolbar" });
+  const drawerLeftGrp = makeEl("div");
+  drawerLeftGrp.className = "flex items-center gap-1";
+  drawerLeftGrp._rect = { left: 382, right: 458, width: 76, top: 8, bottom: 48, height: 40 };
+  drawerLeftGrp.appendChild(makeEl("button", { "data-testid": "more-actions-overflow" }));
+  drawerLeftGrp.appendChild(makeEl("button", { "data-testid": "toggle-overview-panel" }));
+  drawerToolbar.appendChild(drawerLeftGrp);
+  drawerHeader.appendChild(drawerToolbar);
+  const drawerAuxOuter = makeEl("div");
+  drawerAuxOuter.className = "absolute right-0 z-50";
+  drawerAuxOuter._rect = { left: 338, right: 390, width: 52, top: 0, bottom: 56, height: 56 };
+  const drawerRightGrp = makeEl("div");
+  drawerRightGrp._rect = { left: 338, right: 380, width: 42, top: 10, bottom: 50, height: 40 };
+  drawerRightGrp.appendChild(makeEl("button", { "data-testid": "toggle-aux-sidebar" }));
+  drawerAuxOuter.appendChild(drawerRightGrp);
+  drawerShell.appendChild(drawerHeader);
+  drawerShell.appendChild(drawerAuxOuter);
+  body.appendChild(drawerShell);
+
+  body.classList.add("agy-gem-drawer-animating");
+  api.syncState();
+  assert.strictEqual(drawerToolbar.style.getPropertyValue("--agy-hdr-aux-join-pad"), "52px", "left drawer mid-slide keeps exact 52px aux join pad");
+  body.classList.remove("agy-gem-drawer-animating");
+  body.classList.add("agy-gem-drawer-open");
+  drawerHeader._rect = { left: 390, right: 780, width: 390, top: 0, bottom: 56, height: 56 };
+  api.syncState();
+  assert.strictEqual(drawerToolbar.style.getPropertyValue("--agy-hdr-aux-join-pad"), "52px", "left drawer open keeps exact 52px aux join pad");
+  body.classList.remove("agy-gem-drawer-open");
+
+  body.classList.add("agy-gem-right-animating");
+  drawerHeader._rect = { left: -200, right: 190, width: 390, top: 0, bottom: 56, height: 56 };
+  api.syncState();
+  assert.strictEqual(drawerToolbar.style.getPropertyValue("--agy-hdr-aux-join-pad"), "52px", "right drawer mid-slide keeps exact 52px aux join pad");
+  body.classList.remove("agy-gem-right-animating");
+
+  drawerAuxOuter._rect = { left: 0, right: 0, width: 0, top: 0, bottom: 0, height: 0 };
+  drawerHeader._rect = { left: 120, right: 510, width: 390, top: 0, bottom: 56, height: 56 };
+  body.classList.add("agy-gem-drawer-animating");
+  api.syncState();
+  assert.strictEqual(drawerToolbar.style.getPropertyValue("--agy-hdr-aux-join-pad"), "52px", "zero-width auxOuter during drawer transform preserves existing 52px aux join pad");
+  body.classList.remove("agy-gem-drawer-animating");
+  body.removeChild(drawerShell);
+
   console.log("ALL_HEADER_COMPOSER_REDESIGN_TESTS_PASSED");
 }
 

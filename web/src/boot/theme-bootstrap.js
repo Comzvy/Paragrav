@@ -267,4 +267,17 @@
   document.documentElement.style.colorScheme = theme;
   document.documentElement.classList.remove('dark', 'light');
   document.documentElement.classList.add(theme);
+
+  // Pre-paint Bar Position hydration (top / bottom) so cold start has zero layout flash.
+  try {
+    var barPos = window.localStorage ? window.localStorage.getItem('paragrav.barPosition') : null;
+    if (typeof barPos === 'string' && barPos.trim().toLowerCase() === 'bottom') {
+      document.documentElement.setAttribute('data-agy-bar-pos', 'bottom');
+    } else if (document.documentElement.getAttribute) {
+      var existingBarPos = document.documentElement.getAttribute('data-agy-bar-pos');
+      if (existingBarPos === 'bottom' && barPos !== null) {
+        document.documentElement.removeAttribute('data-agy-bar-pos');
+      }
+    }
+  } catch (e) {}
 })();

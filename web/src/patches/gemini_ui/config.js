@@ -40,6 +40,13 @@ var _gemLiteMotionEnabled = false;
 var _gemLiteMotionInitialized = false;
 var _gemLiteMotionStorageBound = false;
 
+var BAR_POS_STORAGE_KEY = 'paragrav.barPosition';
+var BAR_POS_ATTR = 'data-agy-bar-pos';
+var BAR_POS_EVENT_NAME = 'ag-bar-position-changed';
+var _gemBarPosition = 'top';
+var _gemBarPositionInitialized = false;
+var _gemBarPositionStorageBound = false;
+
 function parseGeminiLiteMotionBool(val) {
   if (val === true || val === 'true' || val === '1' || val === 1) return true;
   if (val === false || val === 'false' || val === '0' || val === 0) return false;
@@ -162,6 +169,120 @@ function initGeminiLiteMotion(doc) {
     }
   } catch (_) {}
   return _gemLiteMotionEnabled;
+}
+
+function normalizeGeminiBarPosition(val) {
+  if (val === null || val === undefined) return 'top';
+  return String(val).trim().toLowerCase() === 'bottom' ? 'bottom' : 'top';
+}
+
+function readInitialGeminiBarPosition(doc) {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      var stored = window.localStorage.getItem(BAR_POS_STORAGE_KEY);
+      if (stored !== null && stored !== undefined && String(stored).trim() !== '') {
+        return normalizeGeminiBarPosition(stored);
+      }
+    }
+  } catch (_) {}
+  try {
+    if (typeof window !== 'undefined' && typeof window.__AG_BAR_POSITION__ === 'string') {
+      var seeded = normalizeGeminiBarPosition(window.__AG_BAR_POSITION__);
+      try {
+        if (window.localStorage) {
+          window.localStorage.setItem(BAR_POS_STORAGE_KEY, seeded);
+        }
+      } catch (_) {}
+      return seeded;
+    }
+  } catch (_) {}
+  try {
+    var targetDoc = doc || (typeof document !== 'undefined' ? document : null);
+    if (targetDoc && targetDoc.documentElement && typeof targetDoc.documentElement.getAttribute === 'function') {
+      var attr = targetDoc.documentElement.getAttribute(BAR_POS_ATTR);
+      if (attr !== null && attr !== undefined) {
+        return normalizeGeminiBarPosition(attr);
+      }
+    }
+  } catch (_) {}
+  return 'top';
+}
+
+function applyGeminiBarPositionAttr(doc, position) {
+  var targetDoc = doc || (typeof document !== 'undefined' ? document : null);
+  if (!targetDoc || !targetDoc.documentElement) return;
+  var root = targetDoc.documentElement;
+  var normalized = normalizeGeminiBarPosition(position);
+  try {
+    if (normalized === 'bottom') {
+      if (root.getAttribute(BAR_POS_ATTR) !== 'bottom') {
+        root.setAttribute(BAR_POS_ATTR, 'bottom');
+      }
+    } else if (root.getAttribute(BAR_POS_ATTR) !== null) {
+      root.removeAttribute(BAR_POS_ATTR);
+    }
+  } catch (_) {}
+}
+
+function getGeminiBarPosition() {
+  return _gemBarPosition === 'bottom' ? 'bottom' : 'top';
+}
+
+function dispatchGeminiBarPositionChanged(next, prev) {
+  try {
+    if (typeof window !== 'undefined') {
+      if (typeof window.dispatchEvent === 'function') {
+        var ev = typeof CustomEvent === 'function'
+          ? new CustomEvent(BAR_POS_EVENT_NAME, { detail: { position: next, previous: prev } })
+          : { type: BAR_POS_EVENT_NAME, detail: { position: next, previous: prev } };
+        window.dispatchEvent(ev);
+      }
+    }
+  } catch (_) {}
+}
+
+function setGeminiBarPosition(position, opts) {
+  var next = normalizeGeminiBarPosition(position);
+  var prev = getGeminiBarPosition();
+  _gemBarPosition = next;
+  _gemBarPositionInitialized = true;
+  try {
+    if (typeof window !== 'undefined') {
+      window.__AG_BAR_POSITION__ = next;
+      if ((!opts || opts.persist !== false) && window.localStorage) {
+        window.localStorage.setItem(BAR_POS_STORAGE_KEY, next);
+      }
+    }
+  } catch (_) {}
+
+  applyGeminiBarPositionAttr(typeof document !== 'undefined' ? document : null, next);
+  dispatchGeminiBarPositionChanged(next, prev);
+  return next;
+}
+
+function initGeminiBarPosition(doc) {
+  var targetDoc = doc || (typeof document !== 'undefined' ? document : null);
+  if (!_gemBarPositionInitialized) {
+    _gemBarPosition = readInitialGeminiBarPosition(targetDoc);
+    _gemBarPositionInitialized = true;
+  }
+  applyGeminiBarPositionAttr(targetDoc, _gemBarPosition);
+
+  try {
+    if (typeof window !== 'undefined') {
+      window.__AG_BAR_POSITION__ = _gemBarPosition;
+      window.__agGetBarPosition = getGeminiBarPosition;
+      window.__agSetBarPosition = setGeminiBarPosition;
+      if (!_gemBarPositionStorageBound && typeof window.addEventListener === 'function') {
+        _gemBarPositionStorageBound = true;
+        window.addEventListener('storage', function (ev) {
+          if (!ev || ev.key !== BAR_POS_STORAGE_KEY) return;
+          setGeminiBarPosition(ev.newValue, { persist: false });
+        }, false);
+      }
+    }
+  } catch (_) {}
+  return _gemBarPosition;
 }
 
 var GEMINI_CLASSES = {

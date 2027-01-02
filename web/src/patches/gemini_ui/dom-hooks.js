@@ -1462,6 +1462,30 @@ function tagSettingsShellParts(parts) {
   if (parts.backdrop) gemToggleClass(parts.backdrop, SIDEBAR_CLASSES.SETTINGS_BACKDROP, true);
 }
 
+function tagSettingsSearchWrapper(doc) {
+  if (!doc || typeof doc.querySelectorAll !== 'function') return;
+  try {
+    var sidebars = doc.querySelectorAll('[data-testid="settings-sidebar"]');
+    if (!sidebars || !sidebars.length) return;
+    for (var i = 0; i < sidebars.length; i++) {
+      var sb = sidebars[i];
+      if (!sb || gemSafeClosest(sb, '.' + SIDEBAR_CLASSES.SETTINGS_GHOST)) continue;
+      var searchInput = sb.querySelector ? sb.querySelector('[data-testid="settings-search-input"]') : null;
+      if (!searchInput) continue;
+      var stickyEl = gemSafeClosest(searchInput, '.sticky');
+      if (!stickyEl) continue;
+      gemToggleClass(stickyEl, 'agy-gem-settings-search-sticky', true);
+      var wrapEl = stickyEl.parentElement;
+      if (wrapEl && wrapEl !== sb) {
+        var insideSidebar = typeof sb.contains === 'function' ? sb.contains(wrapEl) : true;
+        if (insideSidebar) {
+          gemToggleClass(wrapEl, 'agy-gem-settings-search-wrap', true);
+        }
+      }
+    }
+  } catch (_) {}
+}
+
 function isSettingsDrawerMotionActive(doc, shell) {
   try {
     var bCls = doc && doc.body && doc.body.classList;
@@ -1572,6 +1596,8 @@ function syncSettingsLayoutState(docArg, opts) {
     (opts && opts.fastTransition) ||
     isSettingsDrawerMotionActive(doc, settingsParts && settingsParts.shell)
   );
+
+  tagSettingsSearchWrapper(doc);
 
   if (settingsScroller) {
     gemToggleClass(settingsScroller, classes.SETTINGS_OPEN, true);
@@ -2524,6 +2550,9 @@ function installGeminiDomHooks(docArg) {
   if (typeof initGeminiLiteMotion === 'function') {
     try { initGeminiLiteMotion(doc); } catch (_) {}
   }
+  if (typeof initGeminiBarPosition === 'function') {
+    try { initGeminiBarPosition(doc); } catch (_) {}
+  }
 
   var classes = getGeminiClassesSafe();
 
@@ -2877,6 +2906,17 @@ function installGeminiDomHooks(docArg) {
     window.addEventListener('hashchange', function () { scheduleQuickDomSync(doc); }, { passive: true });
     window.addEventListener('popstate', function () { scheduleQuickDomSync(doc); }, { passive: true });
     window.addEventListener('agy:hybrid-orch-changed', function () { scheduleQuickDomSync(doc); });
+    window.addEventListener('ag-bar-position-changed', function () {
+      var runBarPosSync = function () {
+        try { syncHeaderPillJoinState(doc); } catch (_) {}
+        try { syncSettingsLayoutState(doc); } catch (_) {}
+      };
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(runBarPosSync);
+      } else {
+        runBarPosSync();
+      }
+    });
     window.addEventListener('resize', function () {
       if (_gemHdrResizeRaf) return;
       var runResize = function () {

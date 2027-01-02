@@ -34,6 +34,9 @@ function initGeminiUi() {
   if (typeof initGeminiLiteMotion === 'function') {
     try { initGeminiLiteMotion(doc); } catch (_) {}
   }
+  if (typeof initGeminiBarPosition === 'function') {
+    try { initGeminiBarPosition(doc); } catch (_) {}
+  }
 
   if (doc && (doc.head || doc.documentElement)) {
     installAllGeminiStyles();
@@ -79,6 +82,8 @@ function initGeminiUi() {
     syncState: typeof syncGeminiDomState === 'function' ? syncGeminiDomState : function () { return false; },
     isLiteMotion: typeof isGeminiLiteMotionEnabled === 'function' ? isGeminiLiteMotionEnabled : function () { return false; },
     setLiteMotion: typeof setGeminiLiteMotionEnabled === 'function' ? setGeminiLiteMotionEnabled : function () { return false; },
+    getBarPosition: typeof getGeminiBarPosition === 'function' ? getGeminiBarPosition : function () { return 'top'; },
+    setBarPosition: typeof setGeminiBarPosition === 'function' ? setGeminiBarPosition : function (p) { return p === 'bottom' ? 'bottom' : 'top'; },
     shortenAutoTitle: typeof shortenAutoConversationTitle === 'function' ? shortenAutoConversationTitle : function (s) { return s; },
     IDS: typeof GEMINI_IDS !== 'undefined' ? GEMINI_IDS : getGeminiIdsSafe(),
     CLASSES: typeof GEMINI_CLASSES !== 'undefined' ? GEMINI_CLASSES : getGeminiClassesSafe()

@@ -307,6 +307,180 @@ function ambientMountPerfSettingsCard(doc, ambientCardEl, fallbackContainer) {
   return perfEl;
 }
 
+function ambientParseBarPosition(val) {
+  if (val === null || val === undefined) return 'top';
+  return String(val).trim().toLowerCase() === 'bottom' ? 'bottom' : 'top';
+}
+
+function ambientReadBarPosition(doc) {
+  try {
+    if (typeof window !== 'undefined' &&
+        typeof window.__agGetBarPosition === 'function') {
+      return ambientParseBarPosition(window.__agGetBarPosition());
+    }
+  } catch (_) {}
+  var targetDoc = doc || (typeof document !== 'undefined' ? document : null);
+  try {
+    if (targetDoc && targetDoc.documentElement && typeof targetDoc.documentElement.getAttribute === 'function') {
+      var attr = targetDoc.documentElement.getAttribute(AMBIENT_BAR_POS_ATTR);
+      if (attr !== null && attr !== undefined) {
+        return ambientParseBarPosition(attr);
+      }
+    }
+  } catch (_) {}
+  try {
+    if (typeof window !== 'undefined' && typeof window.__AG_BAR_POSITION__ === 'string') {
+      return ambientParseBarPosition(window.__AG_BAR_POSITION__);
+    }
+  } catch (_) {}
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      var stored = window.localStorage.getItem(AMBIENT_BAR_POS_STORAGE_KEY);
+      if (stored !== null && stored !== undefined && String(stored).trim() !== '') {
+        return ambientParseBarPosition(stored);
+      }
+    }
+  } catch (_) {}
+  return 'top';
+}
+
+function ambientWriteBarPosition(position, doc, opts) {
+  var next = ambientParseBarPosition(position);
+  var targetDoc = doc || (typeof document !== 'undefined' ? document : null);
+  try {
+    if (typeof window !== 'undefined' &&
+        typeof window.__agSetBarPosition === 'function' &&
+        !window.__agSetBarPosition.__ambientFallback) {
+      return ambientParseBarPosition(window.__agSetBarPosition(next, opts));
+    }
+  } catch (_) {}
+
+  var prev = ambientReadBarPosition(targetDoc);
+  try {
+    if (typeof window !== 'undefined') {
+      window.__AG_BAR_POSITION__ = next;
+      if ((!opts || opts.persist !== false) && window.localStorage) {
+        window.localStorage.setItem(AMBIENT_BAR_POS_STORAGE_KEY, next);
+      }
+    }
+  } catch (_) {}
+  if (targetDoc && targetDoc.documentElement) {
+    try {
+      if (next === 'bottom') {
+        targetDoc.documentElement.setAttribute(AMBIENT_BAR_POS_ATTR, 'bottom');
+      } else {
+        targetDoc.documentElement.removeAttribute(AMBIENT_BAR_POS_ATTR);
+      }
+    } catch (_) {}
+  }
+  try {
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      var ev = typeof CustomEvent === 'function'
+        ? new CustomEvent(AMBIENT_BAR_POS_EVENT_NAME, { detail: { position: next, previous: prev } })
+        : { type: AMBIENT_BAR_POS_EVENT_NAME, detail: { position: next, previous: prev } };
+      window.dispatchEvent(ev);
+    }
+  } catch (_) {}
+  return next;
+}
+
+function ambientUpdateBarPosCardUi(cardRoot, doc) {
+  if (!cardRoot) return;
+  var current = ambientReadBarPosition(doc);
+  var btns = cardRoot.querySelectorAll('[data-agy-bar-pos-opt]');
+  for (var i = 0; i < btns.length; i++) {
+    btns[i].setAttribute(
+      'aria-pressed',
+      btns[i].getAttribute('data-agy-bar-pos-opt') === current ? 'true' : 'false'
+    );
+  }
+}
+
+function ambientBuildBarPosSettingsCard(doc) {
+  var wrap = doc.createElement('section');
+  wrap.id = AMBIENT_BAR_POS_CARD_ID;
+  wrap.setAttribute('data-testid', 'bar-position-settings-section');
+  wrap.setAttribute('data-agy-bar-pos-settings', '1');
+
+  var title = doc.createElement('h3');
+  title.className = 'agy-amb-section-title';
+  title.textContent = ambientText('Navigation & Layout', 'Navigasi & Tata Letak');
+  wrap.appendChild(title);
+
+  var card = doc.createElement('div');
+  card.className = 'agy-amb-card';
+  wrap.appendChild(card);
+
+  var row = doc.createElement('div');
+  row.className = 'agy-amb-row';
+  row.setAttribute('data-testid', 'bar-position-setting-row');
+
+  var copy = doc.createElement('div');
+  copy.className = 'agy-amb-row-copy';
+  var lbl = doc.createElement('div');
+  lbl.className = 'agy-amb-row-label';
+  lbl.textContent = ambientText('Bar Position', 'Posisi Bar');
+  var desc = doc.createElement('div');
+  desc.className = 'agy-amb-row-desc';
+  desc.textContent = ambientText(
+    'Place mobile header, drawer, and Settings bars at the top or bottom of the screen',
+    'Pindahkan bar atas, header laci, dan bar Pengaturan di mobile ke atas atau bawah layar'
+  );
+  copy.appendChild(lbl);
+  copy.appendChild(desc);
+
+  var seg = doc.createElement('div');
+  seg.className = 'agy-amb-seg';
+  seg.setAttribute('role', 'group');
+  seg.setAttribute('aria-label', ambientText('Bar position', 'Posisi bar'));
+
+  var options = [
+    { id: 'top', labelEn: 'Top', labelId: 'Atas' },
+    { id: 'bottom', labelEn: 'Bottom', labelId: 'Bawah' }
+  ];
+  for (var i = 0; i < options.length; i++) {
+    (function (opt) {
+      var b = doc.createElement('button');
+      b.type = 'button';
+      b.className = 'agy-amb-seg-btn';
+      b.setAttribute('data-agy-bar-pos-opt', opt.id);
+      b.setAttribute('data-testid', 'bar-position-' + opt.id);
+      b.textContent = ambientText(opt.labelEn, opt.labelId);
+      b.addEventListener('click', function () {
+        ambientWriteBarPosition(opt.id, doc);
+        ambientUpdateBarPosCardUi(wrap, doc);
+      });
+      seg.appendChild(b);
+    })(options[i]);
+  }
+
+  row.appendChild(copy);
+  row.appendChild(seg);
+  card.appendChild(row);
+
+  ambientUpdateBarPosCardUi(wrap, doc);
+  return wrap;
+}
+
+function ambientMountBarPosSettingsCard(doc, perfCardEl, fallbackContainer) {
+  if (!doc) return null;
+  var existingBarPos = doc.getElementById(AMBIENT_BAR_POS_CARD_ID);
+  if (existingBarPos) {
+    ambientUpdateBarPosCardUi(existingBarPos, doc);
+    return existingBarPos;
+  }
+  var barPosEl = ambientBuildBarPosSettingsCard(doc);
+  var host = (perfCardEl && perfCardEl.parentNode) ? perfCardEl.parentNode : fallbackContainer;
+  if (!host) return null;
+  if (perfCardEl && perfCardEl.parentNode === host && perfCardEl.nextSibling &&
+      typeof host.insertBefore === 'function') {
+    host.insertBefore(barPosEl, perfCardEl.nextSibling);
+  } else {
+    host.appendChild(barPosEl);
+  }
+  return barPosEl;
+}
+
 function ambientBuildSettingsCard(doc) {
   var wrap = doc.createElement('section');
   wrap.id = AMBIENT_CARD_ID;
@@ -676,6 +850,7 @@ function ambientMountSettingsCard(doc) {
   var found = ambientIsAppearanceScreenOpen(targetDoc);
   var existing = targetDoc.getElementById(AMBIENT_CARD_ID);
   var existingPerf = targetDoc.getElementById(AMBIENT_PERF_CARD_ID);
+  var existingBarPos = targetDoc.getElementById(AMBIENT_BAR_POS_CARD_ID);
   if (!found) {
     if (existing && existing.parentNode) {
       try { existing.parentNode.removeChild(existing); } catch (_) {}
@@ -683,13 +858,17 @@ function ambientMountSettingsCard(doc) {
     if (existingPerf && existingPerf.parentNode) {
       try { existingPerf.parentNode.removeChild(existingPerf); } catch (_) {}
     }
+    if (existingBarPos && existingBarPos.parentNode) {
+      try { existingBarPos.parentNode.removeChild(existingBarPos); } catch (_) {}
+    }
     return null;
   }
 
   var container = found.scroller.querySelector('.max-w-2xl') || found.scroller;
   if (existing) {
     ambientUpdateCardUi(existing, ambientGetState());
-    ambientMountPerfSettingsCard(targetDoc, existing, container);
+    var mountedPerf = ambientMountPerfSettingsCard(targetDoc, existing, container);
+    ambientMountBarPosSettingsCard(targetDoc, mountedPerf, container);
     return existing;
   }
 
@@ -705,12 +884,14 @@ function ambientMountSettingsCard(doc) {
     } else {
       parent.appendChild(cardEl);
     }
-    ambientMountPerfSettingsCard(targetDoc, cardEl, parent);
+    var perfAfterAnchor = ambientMountPerfSettingsCard(targetDoc, cardEl, parent);
+    ambientMountBarPosSettingsCard(targetDoc, perfAfterAnchor, parent);
     return cardEl;
   }
 
   container.appendChild(cardEl);
-  ambientMountPerfSettingsCard(targetDoc, cardEl, container);
+  var perfFallback = ambientMountPerfSettingsCard(targetDoc, cardEl, container);
+  ambientMountBarPosSettingsCard(targetDoc, perfFallback, container);
   return cardEl;
 }
 
@@ -742,6 +923,10 @@ function installAmbientSettingsObserver(doc) {
     window.addEventListener(AMBIENT_LITE_EVENT_NAME, function () {
       var perfExisting = targetDoc.getElementById(AMBIENT_PERF_CARD_ID);
       if (perfExisting) ambientUpdatePerfCardUi(perfExisting, targetDoc);
+    }, false);
+    window.addEventListener(AMBIENT_BAR_POS_EVENT_NAME, function () {
+      var barPosExisting = targetDoc.getElementById(AMBIENT_BAR_POS_CARD_ID);
+      if (barPosExisting) ambientUpdateBarPosCardUi(barPosExisting, targetDoc);
     }, false);
   }
 

@@ -17,10 +17,14 @@ var AMBIENT_STYLE_ID = 'agy-ambient-glass-styles';
 var AMBIENT_BG_ID = 'agy-ambient-glass-bg';
 var AMBIENT_CARD_ID = 'agy-ambient-settings-card';
 var AMBIENT_PERF_CARD_ID = 'agy-perf-settings-section';
+var AMBIENT_BAR_POS_CARD_ID = 'agy-bar-pos-settings-section';
 var AMBIENT_LITE_STORAGE_KEY = 'paragrav.liteMotion';
 var AMBIENT_LITE_PERF_ATTR = 'data-agy-perf';
 var AMBIENT_LITE_PERF_VALUE = 'lite';
 var AMBIENT_LITE_EVENT_NAME = 'ag-lite-motion-changed';
+var AMBIENT_BAR_POS_STORAGE_KEY = 'paragrav.barPosition';
+var AMBIENT_BAR_POS_ATTR = 'data-agy-bar-pos';
+var AMBIENT_BAR_POS_EVENT_NAME = 'ag-bar-position-changed';
 var AMBIENT_UPSTREAM_PRESET_NAME = 'Ambient Glass';
 var AMBIENT_DIRECTIVE_PREFIX = '__pref:ambient_theme=';
 

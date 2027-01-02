@@ -1145,6 +1145,17 @@ function getGeminiComposerCss() {
     '    max-width: 22px !important;',
     '    max-height: 22px !important;',
     '  }',
+    '}',
+    '/* Tighten composer bottom padding when the mobile navigation bar sits at the bottom */',
+    '@media (max-width: 600px) {',
+    '  html[data-agy-bar-pos="bottom"] .agy-home > div > .shrink-0,',
+    '  html[data-agy-bar-pos="bottom"] .agy-home [data-media-drop-scope] > .shrink-0,',
+    '  html[data-agy-bar-pos="bottom"] [data-testid="conversation-view"] .flex-shrink-0.px-4,',
+    '  html[data-agy-bar-pos="bottom"][data-agy-edge-bottom="true"] .agy-home > div > .shrink-0,',
+    '  html[data-agy-bar-pos="bottom"][data-agy-edge-bottom="true"] .agy-home [data-media-drop-scope] > .shrink-0,',
+    '  html[data-agy-bar-pos="bottom"][data-agy-edge-bottom="true"] [data-testid="conversation-view"] .flex-shrink-0.px-4 {',
+    '    padding-bottom: 6px !important;',
+    '  }',
     '}'
   ].join('\n');
 }

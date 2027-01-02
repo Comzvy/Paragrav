@@ -22,8 +22,13 @@ var safeMCPIDRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
 
 // ModelEntry describes one model exposed through an OpenAI-compatible provider.
 type ModelEntry struct {
-	ID   string `json:"id"`
-	Name string `json:"name,omitempty"`
+	ID               string   `json:"id"`
+	Name             string   `json:"name,omitempty"`
+	ContextLimit     int      `json:"contextLimit,omitempty"`
+	OutputLimit      int      `json:"outputLimit,omitempty"`
+	Reasoning        bool     `json:"reasoning,omitempty"`
+	Vision           bool     `json:"vision,omitempty"`
+	SupportedEfforts []string `json:"supportedEfforts,omitempty"`
 }
 
 // ConfigSyncOptions supplies runtime loopback URLs and discovered model lists.
@@ -105,24 +110,28 @@ func MergeConfig(existing map[string]any, gatewayPort, localAIPort int, byokMode
 			},
 			"models": buildModelsMap(byokModels),
 		}
-	} else {
-		delete(providers, ProviderBYOKID)
 	}
 	if len(localModels) > 0 {
-		if localAIPort <= 0 {
-			localAIPort = 45272
+		// Route paragrav-local through the Gateway port when available so local requests
+		// benefit from compaction, auto-start, and unified telemetry.
+		localPort := gatewayPort
+		localKey := GatewayTokenText
+		if localPort <= 0 {
+			localPort = localAIPort
+			if localPort <= 0 {
+				localPort = 45272
+			}
+			localKey = "local"
 		}
 		providers[ProviderLocalID] = map[string]any{
 			"npm":  "@ai-sdk/openai-compatible",
 			"name": "Paragrav Local AI",
 			"options": map[string]any{
-				"baseURL": "http://127.0.0.1:" + itoa(localAIPort) + "/v1",
-				"apiKey":  "local",
+				"baseURL": "http://127.0.0.1:" + itoa(localPort) + "/v1",
+				"apiKey":  localKey,
 			},
 			"models": buildModelsMap(localModels),
 		}
-	} else {
-		delete(providers, ProviderLocalID)
 	}
 	out["provider"] = providers
 	return out
@@ -397,7 +406,27 @@ func buildModelsMap(models []ModelEntry) map[string]any {
 		if name == "" {
 			name = entry.ID
 		}
-		m[entry.ID] = map[string]any{"name": name}
+		modelCfg := map[string]any{"name": name, "includeUsage": true}
+		if entry.ContextLimit > 0 || entry.OutputLimit > 0 {
+			lim := map[string]any{}
+			if entry.ContextLimit > 0 {
+				lim["context"] = entry.ContextLimit
+			}
+			if entry.OutputLimit > 0 {
+				lim["output"] = entry.OutputLimit
+			}
+			modelCfg["limit"] = lim
+		}
+		if entry.Reasoning || len(entry.SupportedEfforts) > 0 {
+			modelCfg["reasoning"] = entry.Reasoning
+		}
+		if entry.Vision {
+			modelCfg["modalities"] = map[string]any{
+				"input":  []string{"text", "image", "pdf"},
+				"output": []string{"text"},
+			}
+		}
+		m[entry.ID] = modelCfg
 	}
 	return m
 }

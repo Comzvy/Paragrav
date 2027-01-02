@@ -412,6 +412,10 @@ class LiteRtLmHttpServer(
         val createdSec = System.currentTimeMillis() / 1000L
         val cancelled = AtomicBoolean(false)
         val toolCallIndexCounter = AtomicInteger(0)
+        val estPromptTokens = maxOf(
+            1,
+            (translated.prefaceMessagesJson.length + translated.finalMessageJson.length + translated.toolsJson.length) / 4
+        )
 
         if (translated.stream) {
             val sseLock = Any()
@@ -430,6 +434,7 @@ class LiteRtLmHttpServer(
 
             val sawToolCalls = AtomicBoolean(false)
             val firstChunk = AtomicBoolean(true)
+            val streamedOutChars = AtomicInteger(0)
 
             backend.runTurn(
                 prefaceMessagesJson = translated.prefaceMessagesJson,
@@ -448,6 +453,9 @@ class LiteRtLmHttpServer(
                         ) {
                             return
                         }
+                        streamedOutChars.addAndGet(
+                            parsed.textDelta.length + parsed.thinkingDelta.length + (parsed.toolCalls?.toString()?.length ?: 0)
+                        )
                         if (parsed.toolCalls != null && parsed.toolCalls.length() > 0) {
                             sawToolCalls.set(true)
                         }
@@ -483,6 +491,12 @@ class LiteRtLmHttpServer(
                             if (streamClosed || cancelled.get()) return
                             streamClosed = true
                             val finish = if (sawToolCalls.get()) "tool_calls" else "stop"
+                            val estOutTokens = if (streamedOutChars.get() > 0) maxOf(1, streamedOutChars.get() / 4) else 0
+                            val usageObj = JSONObject().apply {
+                                put("prompt_tokens", estPromptTokens)
+                                put("completion_tokens", estOutTokens)
+                                put("total_tokens", estPromptTokens + estOutTokens)
+                            }
                             val finalChunk = formatOpenAiSseChunk(
                                 completionId = completionId,
                                 createdSec = createdSec,
@@ -491,7 +505,8 @@ class LiteRtLmHttpServer(
                                 textDelta = "",
                                 thinkingDelta = "",
                                 toolCalls = null,
-                                finishReason = finish
+                                finishReason = finish,
+                                usage = usageObj
                             )
                             try {
                                 output.write(("data: $finalChunk\n\ndata: [DONE]\n\n").toByteArray(StandardCharsets.UTF_8))
@@ -594,21 +609,39 @@ class LiteRtLmHttpServer(
             }
 
             if (finalErr != null) {
+                val lowErr = finalErr.lowercase(Locale.US)
+                val isOverflow = lowErr.contains("context") || lowErr.contains("exceed") ||
+                    lowErr.contains("token limit") || lowErr.contains("too long")
                 val errObj = JSONObject().put(
                     "error",
-                    JSONObject().put("message", finalErr).put("type", "litert_lm_error")
+                    JSONObject().apply {
+                        put("message", finalErr)
+                        put("type", if (isOverflow) "exceed_context_size_error" else "litert_lm_error")
+                    }
                 )
-                writeJsonResponse(output, 500, "Internal Server Error", errObj.toString())
+                if (isOverflow) {
+                    writeJsonResponse(output, 400, "Bad Request", errObj.toString())
+                } else {
+                    writeJsonResponse(output, 500, "Internal Server Error", errObj.toString())
+                }
                 return
             }
 
+            val estOutChars = finalContent.length + finalThinking.length + (finalToolCalls?.toString()?.length ?: 0)
+            val estOutTokens = if (estOutChars > 0) maxOf(1, estOutChars / 4) else 0
+            val usageObj = JSONObject().apply {
+                put("prompt_tokens", estPromptTokens)
+                put("completion_tokens", estOutTokens)
+                put("total_tokens", estPromptTokens + estOutTokens)
+            }
             val respJson = formatOpenAiCompletionJson(
                 completionId = completionId,
                 createdSec = createdSec,
                 modelId = modelId,
                 content = finalContent,
                 thinking = finalThinking,
-                toolCalls = finalToolCalls
+                toolCalls = finalToolCalls,
+                usage = usageObj
             )
             writeJsonResponse(output, 200, "OK", respJson.toString())
         }
@@ -811,13 +844,15 @@ class LiteRtLmHttpServer(
             val seed = reqJson.optInt("seed", 0)
             val maxTokens = reqJson.optInt("max_completion_tokens", reqJson.optInt("max_tokens", -1))
 
-            val thinkingCfg = if (defaultReasoningBudget != 0) {
+            val reqEffort = optNonNullString(reqJson, "reasoning_effort").trim().lowercase(Locale.US)
+                .ifEmpty { reqJson.optJSONObject("reasoning")?.optString("effort", "")?.trim()?.lowercase(Locale.US).orEmpty() }
+            val thinkingCfg = if (reqEffort == "none" || defaultReasoningBudget == 0) {
+                ThinkingConfig(enableThinking = false, thinkingTokenBudget = 0)
+            } else {
                 ThinkingConfig(
                     enableThinking = true,
-                    thinkingTokenBudget = if (defaultReasoningBudget > 0) defaultReasoningBudget else 0
+                    thinkingTokenBudget = if (defaultReasoningBudget > 0) defaultReasoningBudget else -1
                 )
-            } else {
-                ThinkingConfig(enableThinking = false, thinkingTokenBudget = 0)
             }
 
             return TranslatedChatRequest(
@@ -1016,6 +1051,7 @@ class LiteRtLmHttpServer(
         }
 
         @JvmStatic
+        @JvmOverloads
         fun formatOpenAiSseChunk(
             completionId: String,
             createdSec: Long,
@@ -1024,7 +1060,8 @@ class LiteRtLmHttpServer(
             textDelta: String,
             thinkingDelta: String,
             toolCalls: JSONArray?,
-            finishReason: String?
+            finishReason: String?,
+            usage: JSONObject? = null
         ): String {
             val delta = JSONObject()
             if (includeRole) {
@@ -1050,18 +1087,23 @@ class LiteRtLmHttpServer(
                 put("created", createdSec)
                 put("model", modelId)
                 put("choices", JSONArray().put(choice))
+                if (usage != null) {
+                    put("usage", usage)
+                }
             }
             return root.toString()
         }
 
         @JvmStatic
+        @JvmOverloads
         fun formatOpenAiCompletionJson(
             completionId: String,
             createdSec: Long,
             modelId: String,
             content: String,
             thinking: String,
-            toolCalls: JSONArray?
+            toolCalls: JSONArray?,
+            usage: JSONObject? = null
         ): JSONObject {
             val msg = JSONObject().apply {
                 put("role", "assistant")
@@ -1085,6 +1127,9 @@ class LiteRtLmHttpServer(
                 put("created", createdSec)
                 put("model", modelId)
                 put("choices", JSONArray().put(choice))
+                if (usage != null) {
+                    put("usage", usage)
+                }
             }
         }
     }

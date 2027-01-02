@@ -18,7 +18,7 @@ import (
 func sanitizeAnthropicToolID(rawID string) string {
 	trimmed := strings.TrimSpace(rawID)
 	if trimmed == "" {
-		return fmt.Sprintf("toolu_%d", time.Now().UnixMilli())
+		return "toolu_0"
 	}
 	var sb strings.Builder
 	sb.Grow(len(trimmed))
@@ -379,17 +379,17 @@ func convertOpenAIToAnthropicRequest(openAIReq map[string]any, actualModelID str
 		anthropicMsgs = shifted
 	}
 
-	if sysBuilder.Len() > 0 {
-		disableCache := false
-		if profileJSON != nil {
-			if v, ok := profileJSON["disablePromptCaching"].(bool); ok && v {
-				disableCache = true
-			}
-		}
-		lowModel := strings.ToLower(strings.TrimSpace(model))
-		if strings.Contains(lowModel, "claude-2") || strings.Contains(lowModel, "claude-instant") {
+	disableCache := false
+	if profileJSON != nil {
+		if v, ok := profileJSON["disablePromptCaching"].(bool); ok && v {
 			disableCache = true
 		}
+	}
+	lowModel := strings.ToLower(strings.TrimSpace(model))
+	if strings.Contains(lowModel, "claude-2") || strings.Contains(lowModel, "claude-instant") {
+		disableCache = true
+	}
+	if sysBuilder.Len() > 0 {
 		if disableCache {
 			out["system"] = sysBuilder.String()
 		} else {
@@ -400,18 +400,38 @@ func convertOpenAIToAnthropicRequest(openAIReq map[string]any, actualModelID str
 			}}
 		}
 	}
-	if len(anthropicMsgs) >= 2 {
-		if prevMsg, ok := anthropicMsgs[len(anthropicMsgs)-2].(map[string]any); ok {
-			if blocks, ok := prevMsg["content"].([]any); ok {
-				for i := len(blocks) - 1; i >= 0; i-- {
-					if b, ok := blocks[i].(map[string]any); ok && b != nil {
-						switch b["type"] {
-						case "text", "tool_use", "tool_result", "image", "document":
-							b["cache_control"] = map[string]any{"type": "ephemeral"}
-							i = -1
-						}
+	if !disableCache && len(anthropicMsgs) > 0 {
+		// Place breakpoint on the trailing message (len-1) plus rolling len-2 breakpoint
+		// to avoid 2.25x re-billing on every turn while staying <= 4 total breakpoints.
+		markBreak := func(msgIdx int) bool {
+			if msgIdx < 0 || msgIdx >= len(anthropicMsgs) {
+				return false
+			}
+			msgObj, ok := anthropicMsgs[msgIdx].(map[string]any)
+			if !ok || msgObj == nil {
+				return false
+			}
+			blocks, ok := msgObj["content"].([]any)
+			if !ok {
+				return false
+			}
+			for i := len(blocks) - 1; i >= 0; i-- {
+				if b, ok := blocks[i].(map[string]any); ok && b != nil {
+					switch b["type"] {
+					case "text", "tool_use", "tool_result", "image", "document":
+						b["cache_control"] = map[string]any{"type": "ephemeral"}
+						return true
 					}
 				}
+			}
+			return false
+		}
+		for i := len(anthropicMsgs) - 1; i >= 0; i-- {
+			if markBreak(i) {
+				if i >= 1 {
+					_ = markBreak(i - 1)
+				}
+				break
 			}
 		}
 	}
@@ -457,8 +477,10 @@ func convertOpenAIToAnthropicRequest(openAIReq map[string]any, actualModelID str
 			anthTools = append(anthTools, at)
 		}
 		if len(anthTools) > 0 {
-			if lastTool, ok := anthTools[len(anthTools)-1].(map[string]any); ok && lastTool != nil {
-				lastTool["cache_control"] = map[string]any{"type": "ephemeral"}
+			if !disableCache {
+				if lastTool, ok := anthTools[len(anthTools)-1].(map[string]any); ok && lastTool != nil {
+					lastTool["cache_control"] = map[string]any{"type": "ephemeral"}
+				}
 			}
 			out["tools"] = anthTools
 			switch tc := openAIReq["tool_choice"].(type) {
@@ -469,7 +491,7 @@ func convertOpenAIToAnthropicRequest(openAIReq map[string]any, actualModelID str
 				case "required":
 					out["tool_choice"] = map[string]any{"type": "any"}
 				case "none":
-					delete(out, "tools")
+					out["tool_choice"] = map[string]any{"type": "none"}
 				}
 			case map[string]any:
 				if fn, ok := tc["function"].(map[string]any); ok {
@@ -485,7 +507,10 @@ func convertOpenAIToAnthropicRequest(openAIReq map[string]any, actualModelID str
 		out["temperature"] = temp
 	}
 	if topP, ok := openAIReq["top_p"].(float64); ok {
-		out["top_p"] = topP
+		// Anthropic Claude 4.x rejects sending both temperature and top_p.
+		if _, hasTemp := out["temperature"]; !hasTemp {
+			out["top_p"] = topP
+		}
 	}
 	if stopVal, hasStop := openAIReq["stop"]; hasStop && stopVal != nil {
 		switch sv := stopVal.(type) {
@@ -513,7 +538,18 @@ func convertOpenAIToAnthropicRequest(openAIReq map[string]any, actualModelID str
 	}
 	normEffort := byok.NormalizeEffortValue(rawEffort)
 	if normEffort != "" && normEffort != "none" {
-		applyEffortToAnthropicRequest(out, normEffort, model, profileJSON)
+		// Only enable thinking on models that support it.
+		if byok.IsReasoningModelID(model) || strings.Contains(strings.ToLower(model), "claude") {
+			applyEffortToAnthropicRequest(out, normEffort, model, profileJSON)
+		}
+	}
+	if _, hasThinking := out["thinking"]; hasThinking {
+		if tcObj, ok := out["tool_choice"].(map[string]any); ok {
+			tcType, _ := tcObj["type"].(string)
+			if tcType == "any" || tcType == "tool" {
+				out["tool_choice"] = map[string]any{"type": "auto"}
+			}
+		}
 	}
 	return out
 }
@@ -595,10 +631,22 @@ func convertAnthropicToOpenAIResponse(anthResp map[string]any, fallbackModel str
 		finishReason = "tool_calls"
 	}
 
-	var inTok, outTok int
+	var inTok, outTok, cachedTok int
 	if usage, ok := anthResp["usage"].(map[string]any); ok {
-		inTok = jsonInt(usage["input_tokens"])
+		baseIn := jsonInt(usage["input_tokens"])
+		cacheCreate := jsonInt(usage["cache_creation_input_tokens"])
+		cacheRead := jsonInt(usage["cache_read_input_tokens"])
+		inTok = baseIn + cacheCreate + cacheRead
+		cachedTok = cacheRead
 		outTok = jsonInt(usage["output_tokens"])
+	}
+	usageObj := map[string]any{
+		"prompt_tokens":     inTok,
+		"completion_tokens": outTok,
+		"total_tokens":      inTok + outTok,
+	}
+	if cachedTok > 0 {
+		usageObj["prompt_tokens_details"] = map[string]any{"cached_tokens": cachedTok}
 	}
 
 	return map[string]any{
@@ -613,11 +661,7 @@ func convertAnthropicToOpenAIResponse(anthResp map[string]any, fallbackModel str
 				"finish_reason": finishReason,
 			},
 		},
-		"usage": map[string]any{
-			"prompt_tokens":     inTok,
-			"completion_tokens": outTok,
-			"total_tokens":      inTok + outTok,
-		},
+		"usage": usageObj,
 	}
 }
 
@@ -636,9 +680,14 @@ func streamAnthropicSSEToOpenAI(ctx context.Context, w http.ResponseWriter, upst
 	created := time.Now().Unix()
 	currentToolIdx := -1
 	inputTokens := 0
+	cachedTokens := 0
 	outputTokens := 0
 	sentRole := false
+	sawMessageStop := false
+	sawFinish := false
 	var streamErr error
+	_ = sawMessageStop
+	_ = sawFinish
 
 	emitChunk := func(delta map[string]any, finishReason any, usage map[string]any) {
 		chunk := map[string]any{
@@ -697,7 +746,11 @@ func streamAnthropicSSEToOpenAI(ctx context.Context, w http.ResponseWriter, upst
 								modelName = m
 							}
 							if u, ok := msg["usage"].(map[string]any); ok {
-								inputTokens = jsonInt(u["input_tokens"])
+								baseIn := jsonInt(u["input_tokens"])
+								cc := jsonInt(u["cache_creation_input_tokens"])
+								cr := jsonInt(u["cache_read_input_tokens"])
+								inputTokens = baseIn + cc + cr
+								cachedTokens = cr
 							}
 						}
 						if !sentRole {
@@ -714,6 +767,12 @@ func streamAnthropicSSEToOpenAI(ctx context.Context, w http.ResponseWriter, upst
 									tcID = fmt.Sprintf("call_%d", currentToolIdx)
 								}
 								fnName, _ := blk["name"].(string)
+								initArgs := ""
+								if initInput, ok := blk["input"].(map[string]any); ok && len(initInput) > 0 {
+									if b, mErr := json.Marshal(initInput); mErr == nil {
+										initArgs = string(b)
+									}
+								}
 								delta := map[string]any{
 									"tool_calls": []any{
 										map[string]any{
@@ -722,7 +781,7 @@ func streamAnthropicSSEToOpenAI(ctx context.Context, w http.ResponseWriter, upst
 											"type":  "function",
 											"function": map[string]any{
 												"name":      fnName,
-												"arguments": "",
+												"arguments": initArgs,
 											},
 										},
 									},
@@ -765,7 +824,9 @@ func streamAnthropicSSEToOpenAI(ctx context.Context, w http.ResponseWriter, upst
 									emitChunk(delta, nil, nil)
 								}
 							case "signature_delta":
-								// Signature is part of Anthropic thinking metadata; ignore cleanly.
+								if sig, _ := d["signature"].(string); sig != "" {
+									emitChunk(map[string]any{"reasoning_signature": sig}, nil, nil)
+								}
 							case "input_json_delta":
 								if partial, _ := d["partial_json"].(string); partial != "" {
 									idx := currentToolIdx
@@ -785,6 +846,8 @@ func streamAnthropicSSEToOpenAI(ctx context.Context, w http.ResponseWriter, upst
 							}
 						}
 					case "message_delta":
+						sawMessageStop = true
+						sawFinish = true
 						if u, ok := ev["usage"].(map[string]any); ok {
 							if ot := jsonInt(u["output_tokens"]); ot > 0 {
 								outputTokens = ot
@@ -802,11 +865,15 @@ func streamAnthropicSSEToOpenAI(ctx context.Context, w http.ResponseWriter, upst
 						} else if stopReason == "tool_use" || currentToolIdx >= 0 {
 							finishReason = "tool_calls"
 						}
-						emitChunk(map[string]any{}, finishReason, map[string]any{
+						usageObj := map[string]any{
 							"prompt_tokens":     inputTokens,
 							"completion_tokens": outputTokens,
 							"total_tokens":      inputTokens + outputTokens,
-						})
+						}
+						if cachedTokens > 0 {
+							usageObj["prompt_tokens_details"] = map[string]any{"cached_tokens": cachedTokens}
+						}
+						emitChunk(map[string]any{}, finishReason, usageObj)
 					case "error":
 						errMsg := "Anthropic stream error"
 						if errObj, ok := ev["error"].(map[string]any); ok {
@@ -831,9 +898,14 @@ func streamAnthropicSSEToOpenAI(ctx context.Context, w http.ResponseWriter, upst
 	if ctx != nil && ctx.Err() != nil {
 		return ctx.Err()
 	}
-	_, _ = w.Write([]byte("data: [DONE]\n\n"))
-	if hasFlusher {
-		flusher.Flush()
+	if streamErr == nil && !sawFinish {
+		streamErr = errors.New("Anthropic SSE stream ended before message_delta/finish")
+	}
+	if streamErr == nil {
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+		if hasFlusher {
+			flusher.Flush()
+		}
 	}
 	return streamErr
 }

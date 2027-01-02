@@ -55,18 +55,18 @@ const (
 
 // Schema, prefix, effort, and placeholder slot constants.
 const (
-	CurrentSchemaVersion    = ib.CurrentSchemaVersion
-	DefaultCooldownSeconds  = ib.DefaultCooldownSeconds
-	ByokModelPrefix         = ib.ByokModelPrefix
-	AutoProfileID           = ib.AutoProfileID
-	ByokEffortMarker        = ib.ByokEffortMarker
-	ByokPlaceholderStart    = ib.ByokPlaceholderStart
-	ByokPlaceholderMax      = ib.ByokPlaceholderMax
-	ByokOrchestratorSlot    = ib.ByokOrchestratorSlot
-	ByokOrchestratorModelID = ib.ByokOrchestratorModelID
-	ByokSetupError          = ib.ByokSetupError
-	ByokRemoteSetupError    = ib.ByokRemoteSetupError
-	MaxJSONNestingDepth     = ib.MaxJSONNestingDepth
+	CurrentSchemaVersion      = ib.CurrentSchemaVersion
+	DefaultCooldownSeconds    = ib.DefaultCooldownSeconds
+	ByokModelPrefix           = ib.ByokModelPrefix
+	AutoProfileID             = ib.AutoProfileID
+	ByokEffortMarker          = ib.ByokEffortMarker
+	ByokPlaceholderStart      = ib.ByokPlaceholderStart
+	ByokPlaceholderMax        = ib.ByokPlaceholderMax
+	ByokOrchestratorSlot      = ib.ByokOrchestratorSlot
+	ByokOrchestratorModelID   = ib.ByokOrchestratorModelID
+	ByokSetupError            = ib.ByokSetupError
+	ByokRemoteSetupError      = ib.ByokRemoteSetupError
+	MaxJSONNestingDepth       = ib.MaxJSONNestingDepth
 	CapabilitiesSchemaVersion = ib.CapabilitiesSchemaVersion
 )
 
@@ -334,6 +334,9 @@ func StreamAnthropicSSEToCloudCode(upstream io.Reader, emit EventEmitter, opts S
 func ApplyGenAIThinkingEffort(innerGeminiReq map[string]any, effectiveEffort string) map[string]any {
 	return ib.ApplyGenAIThinkingEffort(innerGeminiReq, effectiveEffort)
 }
+func ApplyGenAIThinkingEffortForModel(innerGeminiReq map[string]any, effectiveEffort string, actualModelID string) map[string]any {
+	return ib.ApplyGenAIThinkingEffortForModel(innerGeminiReq, effectiveEffort, actualModelID)
+}
 func WrapGenAISSEToCloudCode(upstream io.Reader, emit EventEmitter, opts StreamOptions) error {
 	return ib.WrapGenAISSEToCloudCode(upstream, emit, opts)
 }
@@ -436,12 +439,12 @@ type XaiTokenRefreshResult = ib.XaiTokenRefreshResult
 type XaiQuota = ib.XaiQuota
 
 const (
-	XaiAPIBaseURL         = ib.XaiAPIBaseURL
-	XaiModelsURL          = ib.XaiModelsURL
-	XaiConsoleURL         = ib.XaiConsoleURL
+	XaiAPIBaseURL           = ib.XaiAPIBaseURL
+	XaiModelsURL            = ib.XaiModelsURL
+	XaiConsoleURL           = ib.XaiConsoleURL
 	XaiManagementAPIBaseURL = ib.XaiManagementAPIBaseURL
-	XaiOAuthIssuer        = ib.XaiOAuthIssuer
-	XaiDefaultOAuthScopes = ib.XaiDefaultOAuthScopes
+	XaiOAuthIssuer          = ib.XaiOAuthIssuer
+	XaiDefaultOAuthScopes   = ib.XaiDefaultOAuthScopes
 )
 
 func XaiDefaultModels() []any {
@@ -681,6 +684,19 @@ func IsConversationTitleRequest(req map[string]any) bool {
 	return ib.IsConversationTitleRequest(req)
 }
 
+func PickCheaperTitleModel(spec *ib.ProfileSpec, currentModel string) string {
+	return ib.PickCheaperTitleModel(spec, currentModel)
+}
+func GeminiToOpenAIRequestWithProfile(
+	geminiReq map[string]any,
+	actualModelID string,
+	profileJSON map[string]any,
+	stream bool,
+	reasoningEffort string,
+	providerID string,
+) (map[string]any, error) {
+	return ib.GeminiToOpenAIRequestWithProfile(geminiReq, actualModelID, profileJSON, stream, reasoningEffort, providerID)
+}
 func RewriteConversationTitleRequest(req map[string]any) (map[string]any, bool) {
 	return ib.RewriteConversationTitleRequest(req)
 }

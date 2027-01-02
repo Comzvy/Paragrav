@@ -2267,8 +2267,12 @@ object CloudCodeHybridProxy {
                     effectiveEffort = fbEffort
                 }
             }
-            // Single-profile / final-candidate bounded transient retry when no bytes were committed yet.
-            if (!attemptOut.isCommitted() && i == chain.lastIndex && isTransientRetryableAttempt(res) && clientCancelled?.get() != true) {
+            // Retry transient upstream 5xx/529 once on current candidate before failing over (and retry 429 only on final candidate).
+            val canRetryTransient = !attemptOut.isCommitted() &&
+                isTransientRetryableAttempt(res) &&
+                clientCancelled?.get() != true &&
+                (res.httpStatus != 429 || i == chain.lastIndex)
+            if (canRetryTransient) {
                 val backoffMs = computeTransientRetryBackoffMs(res)
                 if (sleepCancelAware(backoffMs, clientCancelled)) {
                     res = executeByokAttempt(
@@ -2425,11 +2429,11 @@ object CloudCodeHybridProxy {
         val slash = m.lastIndexOf('/')
         if (slash >= 0) m = m.substring(slash + 1)
         if (m.isEmpty()) return 2
-        for (heavy in listOf("reasoner", "thinking", "-r1", "pro", "opus", "o1", "o3", "o4", "gpt-5", "gpt-6", "max")) {
-            if (m.contains(heavy)) return 2
-        }
         for (cheap in listOf("flash-lite", "nano", "haiku", "mini", "lite")) {
             if (m.contains(cheap)) return 0
+        }
+        for (heavy in listOf("reasoner", "thinking", "-r1", "pro", "opus", "max")) {
+            if (m.contains(heavy)) return 2
         }
         for (fast in listOf("flash", "small", "fast")) {
             if (m.contains(fast)) return 1
@@ -2470,10 +2474,10 @@ object CloudCodeHybridProxy {
     internal fun isTransientRetryableAttempt(res: ByokAttemptResult): Boolean {
         if (res.outcome != AttemptOutcome.FAILOVER_RETRYABLE) return false
         return when (res.httpStatus) {
-            500, 502, 503, 504 -> true
+            500, 502, 503, 504, 529 -> true
             429 -> {
                 val dec = res.decision ?: return false
-                !dec.permanent && dec.category != AiProfileHealth.STATUS_EXHAUSTED && dec.cooldownMs <= 5000L
+                !dec.permanent && dec.category != AiProfileHealth.STATUS_EXHAUSTED && dec.cooldownMs <= 30000L
             }
             else -> false
         }
@@ -2619,7 +2623,13 @@ object CloudCodeHybridProxy {
                             sb.append(t)
                         }
                     }
-                    md.update(sb.toString().toByteArray(StandardCharsets.UTF_8))
+                    val rawSys = sb.toString()
+                    val cleanSys = rawSys
+                        .replace(Regex("<ADDITIONAL_METADATA>[\\s\\S]*?</ADDITIONAL_METADATA>"), "")
+                        .replace(Regex("<EPHEMERAL_MESSAGE>[\\s\\S]*?</EPHEMERAL_MESSAGE>"), "")
+                        .replace(Regex("The current local time is:[^\\n]*"), "")
+                        .trim()
+                    md.update(cleanSys.toByteArray(StandardCharsets.UTF_8))
                 }
             }
             val contents = geminiReq.optJSONArray("contents")
@@ -2961,6 +2971,7 @@ object CloudCodeHybridProxy {
                 c.setRequestProperty("Content-Type", "application/json; charset=utf-8")
                 c.setRequestProperty("User-Agent", "Paragrav-Android/2.0")
                 c.setRequestProperty("Accept", if (isStream) "text/event-stream" else "application/json")
+                c.setRequestProperty("Accept-Encoding", "identity")
 
                 if (AiModelManager.isOpenCodeHostUrl(targetUrl)) {
                     val sessionKey = deriveConversationCacheSessionKey(innerGeminiReq)

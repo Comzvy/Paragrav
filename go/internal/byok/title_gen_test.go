@@ -150,22 +150,22 @@ func TestSanitizeGeneratedTitle(t *testing.T) {
 			want: "Fix Login Timeout",
 		},
 		{
-			name: "workspace echo removed",
-			raw:  "Redesign Paragrav UI Concepts",
+			name:  "workspace echo removed",
+			raw:   "Redesign Paragrav UI Concepts",
 			hints: []string{"Paragrav"},
-			want: "Redesign UI Concepts",
+			want:  "Redesign UI Concepts",
 		},
 		{
-			name: "workspace only preserved",
-			raw:  "Paragrav",
+			name:  "workspace only preserved",
+			raw:   "Paragrav",
 			hints: []string{"Paragrav"},
-			want: "Paragrav",
+			want:  "Paragrav",
 		},
 		{
-			name: "workspace removal leaving short article rejected",
-			raw:  "Paragrav UI",
+			name:  "workspace removal leaving short article rejected",
+			raw:   "Paragrav UI",
 			hints: []string{"Paragrav"},
-			want: "Paragrav UI", // remaining 1 word "UI" < 3 runes -> not stripped
+			want:  "Paragrav UI", // remaining 1 word "UI" < 3 runes -> not stripped
 		},
 		{
 			name: "leading polite filler removed",
@@ -203,10 +203,10 @@ func TestSanitizeGeneratedTitle(t *testing.T) {
 			want: "Enable BYOK API OAuth",
 		},
 		{
-			name: "custom maxRunes clamp",
-			raw:  "Build Remote Desktop Switcher",
+			name:     "custom maxRunes clamp",
+			raw:      "Build Remote Desktop Switcher",
 			maxRunes: 20,
-			want: "Build Remote Desktop",
+			want:     "Build Remote Desktop",
 		},
 		{
 			name: "empty",

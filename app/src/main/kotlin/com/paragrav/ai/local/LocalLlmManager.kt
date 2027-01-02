@@ -725,7 +725,7 @@ object LocalLlmManager {
                         while (true) {
                             val n = input.read(buf)
                             if (n == -1) break
-                            val keep = minOf(n, 32_768 - total)
+                            val keep = minOf(n, 262_144 - total)
                             if (keep > 0) {
                                 cap.write(buf, 0, keep)
                                 total += keep
@@ -849,9 +849,13 @@ object LocalLlmManager {
             cmd.add("--cache-reuse")
             cmd.add(cacheReuse.toString())
         }
-        if (!probed || (caps!!.hasCacheTypeK && caps.hasCacheTypeV)) {
+        val flashAttnActive = faMode != "off" && (!probed || caps!!.hasFlashAttn)
+        if (!probed || caps!!.hasCacheTypeK) {
             cmd.add("-ctk")
             cmd.add(kvQuant)
+        }
+        // Quantized V cache requires Flash Attention; skip -ctv when FA is off or unsupported.
+        if ((kvQuant == "f16" || flashAttnActive) && (!probed || caps!!.hasCacheTypeV)) {
             cmd.add("-ctv")
             cmd.add(kvQuant)
         }

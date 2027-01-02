@@ -138,12 +138,12 @@ object CoreLauncher {
     }
 
     /**
-     * Returns `true` if `port` falls inside Paragrav's (`45257..45272`) or the legacy
+     * Returns `true` if `port` falls inside Paragrav's (`45257..45274`) or the legacy
      * (`45157..45172`) reserved loopback service port blocks.
      */
     @JvmStatic
     fun isReservedLoopbackPort(port: Int): Boolean =
-        (port in 45257..45272) || (port in 45157..45172)
+        (port in 45257..45274) || (port in 45157..45172)
 
     @JvmStatic
     internal fun canBindLoopbackPort(port: Int): Boolean {
@@ -162,7 +162,7 @@ object CoreLauncher {
     /**
      * Probes `preferredPort` on `127.0.0.1` (`SO_REUSEADDR = false`); returns `preferredPort`
      * when available, or selects a free OS-assigned loopback port outside reserved blocks
-     * (`45257..45272` and `45157..45172`, up to 16 attempts) when another UID/app holds it.
+     * (`45257..45274` and `45157..45172`, up to 16 attempts) when another UID/app holds it.
      */
     @JvmStatic
     @Throws(IOException::class)

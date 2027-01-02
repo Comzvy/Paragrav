@@ -471,7 +471,7 @@ func (s *Server) SyncLocalAIProfile(localBaseURL string, models []contracts.Loca
 			"modelId":          mid,
 			"displayName":      disp,
 			"supportsThinking": m.SupportsThinking,
-			"supportsImages":   false,
+			"supportsImages":   m.SupportsImages,
 			"enabled":          m.Enabled,
 			"maxTokens":        maxTok,
 			"maxOutputTokens":  maxOut,

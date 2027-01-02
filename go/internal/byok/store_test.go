@@ -27,7 +27,6 @@ func TestDefaultProvidersCatalog(t *testing.T) {
 	}
 }
 
-
 func TestDefaultReasoningModelsCarryEffortsAndSchemaVersionPreserved(t *testing.T) {
 	cfg := BuildDefaultConfig()
 	providers, _ := cfg["providers"].(map[string]any)
@@ -62,10 +61,10 @@ func TestDefaultReasoningModelsCarryEffortsAndSchemaVersionPreserved(t *testing.
 	wantCC := map[string]string{
 		"deepseek/deepseek-v4.1-flash": "none,low,high,max",
 		"deepseek/deepseek-v4-pro":     "none,high,max",
-		"moonshotai/Kimi-K3.1-Pro":      "low,high,max",
-		"z-ai/glm-5.3-flash":            "low,high,max",
-		"claude-sonnet-5-5":             "low,medium,high,xhigh,max",
-		"gpt-6.2-sol":                   "low,medium,high,xhigh,max",
+		"moonshotai/Kimi-K3.1-Pro":     "low,high,max",
+		"z-ai/glm-5.3-flash":           "low,high,max",
+		"claude-sonnet-5-5":            "low,medium,high,xhigh,max",
+		"gpt-6.2-sol":                  "low,medium,high,xhigh,max",
 	}
 	if len(ccModels) != len(wantCC) {
 		t.Fatalf("commandcode default models = %d, want %d", len(ccModels), len(wantCC))

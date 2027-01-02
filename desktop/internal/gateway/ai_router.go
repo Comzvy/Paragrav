@@ -412,10 +412,33 @@ func (s *Server) handlePostChatCompletions(w http.ResponseWriter, r *http.Reques
 			}
 		}
 
+		// Pure BYOK title-gen optimization on /v1/chat/completions.
+		_, chatIsTitle := byok.RewriteConversationTitleRequest(attemptReq)
+
 		var res aiAttemptResult
 		if cand.WireProtocol == "anthropic" {
 			res = s.attemptAnthropicViaOpenAI(r.Context(), cand, actualModelID, attemptReq, cooldownMs, w)
+		} else if cand.WireProtocol == "commandcode" {
+			res = s.attemptCommandCodeViaOpenAI(r.Context(), cand, actualModelID, attemptReq, cooldownMs, w)
 		} else {
+			if chatIsTitle && attemptReq != nil {
+				if cheaper := byok.PickCheaperTitleModel(cand, actualModelID); cheaper != "" {
+					actualModelID = cheaper
+					attemptReq["model"] = actualModelID
+				}
+				if sup, has := byok.FindModelSupportedEfforts(cand, actualModelID); has && len(sup) > 0 {
+					if eff := byok.ClampEffortForSupported("none", sup, has); eff == "none" {
+						applyEffortToOpenAIRequest(attemptReq, "none", cand.ProviderID, cand.WireProtocol)
+					}
+				}
+				if mt := jsonInt(attemptReq["max_completion_tokens"]); mt <= 0 || mt > 512 {
+					attemptReq["max_completion_tokens"] = 512
+				}
+				if mt := jsonInt(attemptReq["max_tokens"]); mt <= 0 || mt > 512 {
+					attemptReq["max_tokens"] = 512
+				}
+			}
+			injectOpenRouterClaudeCaching(attemptReq, actualModelID, cand.ProviderID, cand.RawJSON)
 			res = s.attemptOpenAIChat(r.Context(), cand, attemptReq, cooldownMs, w)
 		}
 
@@ -1105,6 +1128,12 @@ func (s *Server) handlePostGenAI(w http.ResponseWriter, r *http.Request) {
 		if preferredProfileID != "" {
 			probeSpec = findSpecByID(allSpecs, preferredProfileID)
 		}
+		if probeSpec == nil {
+			activeID, _ := cfg["activeProfileId"].(string)
+			if strings.TrimSpace(activeID) != "" {
+				probeSpec = findSpecByID(allSpecs, strings.TrimSpace(activeID))
+			}
+		}
 		if probeSpec == nil && len(usable) > 0 {
 			probeSpec = &usable[0]
 		}
@@ -1195,7 +1224,7 @@ func (s *Server) handlePostGenAI(w http.ResponseWriter, r *http.Request) {
 			if isTitleReq || effectiveEffort != "" {
 				reqForAttempt := innerGeminiReq
 				if effectiveEffort != "" {
-					reqForAttempt = byok.ApplyGenAIThinkingEffort(innerGeminiReq, effectiveEffort)
+					reqForAttempt = byok.ApplyGenAIThinkingEffortForModel(innerGeminiReq, effectiveEffort, targetModel)
 				}
 				if b, mErr := json.Marshal(reqForAttempt); mErr == nil {
 					attemptBody = b
@@ -1309,7 +1338,7 @@ func (s *Server) attemptTranslatedGenAI(
 	default:
 		targetURL, buildErr = byok.ResolveOpenAIChatURL(cand.BaseURL, cand.ProviderID, cand.WireProtocol)
 		if buildErr == nil {
-			outPayload, buildErr = byok.GeminiToOpenAIRequest(innerGeminiReq, actualModelID, isStream, effectiveEffort, cand.ProviderID)
+			outPayload, buildErr = byok.GeminiToOpenAIRequestWithProfile(innerGeminiReq, actualModelID, cand.RawJSON, isStream, effectiveEffort, cand.ProviderID)
 		}
 		if buildErr == nil {
 			byok.SanitizeOpenAIMessages(outPayload)
@@ -1536,20 +1565,28 @@ func (s *Server) attemptTranslatedGenAI(
 			return nil
 		}
 
+		streamBody := io.Reader(resp.Body)
+		if ce := resp.Header.Get("Content-Encoding"); ce != "" {
+			if dec, decErr := byok.NewDecodedReadCloser(resp.Body, ce, int64(byok.MaxRequestBodyBytes)); decErr == nil {
+				defer dec.Close()
+				streamBody = dec
+			}
+		}
 		var streamErr error
 		switch cand.WireProtocol {
 		case "anthropic":
-			streamErr = byok.StreamAnthropicSSEToCloudCode(resp.Body, emit, streamOpts)
+			streamErr = byok.StreamAnthropicSSEToCloudCode(streamBody, emit, streamOpts)
 		case "commandcode":
-			streamErr = byok.StreamCommandCodeNDJSONToCloudCode(resp.Body, emit, streamOpts)
+			streamErr = byok.StreamCommandCodeNDJSONToCloudCode(streamBody, emit, streamOpts)
 		default:
-			streamErr = byok.StreamOpenAISSEToCloudCode(resp.Body, emit, streamOpts)
+			streamErr = byok.StreamOpenAISSEToCloudCode(streamBody, emit, streamOpts)
 		}
 		if streamErr != nil {
 			if ctx.Err() != nil {
 				return aiAttemptResult{outcome: aiAttemptCommittedError}
 			}
-			s.logs.Append("byok", "WARN", "GenAI stream translation interrupted: "+byok.RedactSensitiveTokens(streamErr.Error(), secrets))
+			dec := byok.ClassifyNetworkFailure(streamErr, cooldownMs, secrets)
+			return aiAttemptResult{outcome: aiAttemptCommittedError, decision: &dec, httpStatus: http.StatusBadGateway}
 		}
 		return aiAttemptResult{outcome: aiAttemptSucceeded, httpStatus: http.StatusOK}
 	}
@@ -2006,6 +2043,23 @@ func applyEffortToOpenAIRequest(req map[string]any, effectiveEffort, providerID,
 	if eff == "" || req == nil {
 		return
 	}
+	modelID, _ := req["model"].(string)
+	lowModel := strings.ToLower(strings.TrimSpace(modelID))
+	if eff == "none" && (strings.HasPrefix(lowModel, "o1") || strings.HasPrefix(lowModel, "o3") || strings.HasPrefix(lowModel, "o4") || (strings.HasPrefix(lowModel, "gpt-5") && !strings.Contains(lowModel, "gpt-5.1") && !strings.Contains(lowModel, "gpt-5.2")) || strings.Contains(lowModel, "deepseek-reasoner")) {
+		delete(req, "reasoning_effort")
+		delete(req, "reasoning")
+		return
+	}
+	if strings.HasPrefix(lowModel, "o1") || strings.HasPrefix(lowModel, "o3") || strings.HasPrefix(lowModel, "o4") {
+		if eff == "minimal" {
+			eff = "low"
+		} else if eff == "xhigh" || eff == "max" {
+			eff = "high"
+		}
+	}
+	if strings.Contains(lowModel, "deepseek") && !strings.EqualFold(strings.TrimSpace(providerID), "openrouter") {
+		return
+	}
 	if strings.EqualFold(strings.TrimSpace(providerID), "openrouter") &&
 		wireProtocol != "anthropic" && wireProtocol != "commandcode" {
 		delete(req, "reasoning_effort")
@@ -2014,6 +2068,154 @@ func applyEffortToOpenAIRequest(req map[string]any, effectiveEffort, providerID,
 		delete(req, "reasoning")
 		req["reasoning_effort"] = eff
 	}
+}
+
+func injectOpenRouterClaudeCaching(req map[string]any, modelID, providerID string, profileJSON map[string]any) {
+	if req == nil || !strings.EqualFold(strings.TrimSpace(providerID), "openrouter") {
+		return
+	}
+	if profileJSON != nil {
+		if v, ok := profileJSON["disablePromptCaching"].(bool); ok && v {
+			return
+		}
+	}
+	low := strings.ToLower(strings.TrimSpace(modelID))
+	if !strings.Contains(low, "anthropic/") && !strings.HasPrefix(low, "claude-") {
+		return
+	}
+	cc := map[string]any{"type": "ephemeral"}
+	markContent := func(content any) (any, bool) {
+		switch c := content.(type) {
+		case string:
+			if c == "" {
+				return content, false
+			}
+			return []any{map[string]any{"type": "text", "text": c, "cache_control": cc}}, true
+		case []any:
+			for i := len(c) - 1; i >= 0; i-- {
+				if blk, ok := c[i].(map[string]any); ok {
+					if typ, _ := blk["type"].(string); typ == "text" {
+						blk["cache_control"] = cc
+						return c, true
+					}
+				}
+			}
+		}
+		return content, false
+	}
+	if msgs, ok := req["messages"].([]any); ok {
+		for i := range msgs {
+			if m, ok := msgs[i].(map[string]any); ok {
+				if role, _ := m["role"].(string); role == "system" {
+					if updated, okMark := markContent(m["content"]); okMark {
+						m["content"] = updated
+					}
+					break
+				}
+			}
+		}
+		for i := len(msgs) - 1; i >= 0; i-- {
+			if m, ok := msgs[i].(map[string]any); ok {
+				if role, _ := m["role"].(string); role == "system" {
+					continue
+				}
+				if updated, okMark := markContent(m["content"]); okMark {
+					m["content"] = updated
+					break
+				}
+			}
+		}
+	}
+	if tools, ok := req["tools"].([]any); ok && len(tools) > 0 {
+		if lastTool, ok := tools[len(tools)-1].(map[string]any); ok {
+			lastTool["cache_control"] = cc
+		}
+	}
+}
+
+func (s *Server) attemptCommandCodeViaOpenAI(
+	ctx context.Context,
+	cand *byok.ProfileSpec,
+	actualModelID string,
+	oaiReq map[string]any,
+	cooldownMs int64,
+	w http.ResponseWriter,
+) aiAttemptResult {
+	geminiReq := openAIToGeminiApprox(oaiReq)
+	effort := byok.NormalizeEffortValue(safeStr(oaiReq["reasoning_effort"]))
+	if effort == "" {
+		if rObj, ok := oaiReq["reasoning"].(map[string]any); ok {
+			effort = byok.NormalizeEffortValue(safeStr(rObj["effort"]))
+		}
+	}
+	isStream, _ := oaiReq["stream"].(bool)
+	return s.attemptTranslatedGenAI(ctx, cand, actualModelID, effort, geminiReq, isStream, cooldownMs, w)
+}
+
+func openAIToGeminiApprox(oaiReq map[string]any) map[string]any {
+	out := map[string]any{}
+	var sysParts []any
+	var contents []any
+	if msgs, ok := oaiReq["messages"].([]any); ok {
+		for _, raw := range msgs {
+			m, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			role, _ := m["role"].(string)
+			text, _ := m["content"].(string)
+			if role == "system" || role == "developer" {
+				if text != "" {
+					sysParts = append(sysParts, map[string]any{"text": text})
+				}
+				continue
+			}
+			gemRole := "user"
+			if role == "assistant" {
+				gemRole = "model"
+			}
+			var parts []any
+			if text != "" {
+				parts = append(parts, map[string]any{"text": text})
+			}
+			if role == "assistant" {
+				if tcs, ok := m["tool_calls"].([]any); ok {
+					for _, rtc := range tcs {
+						if tc, ok := rtc.(map[string]any); ok {
+							if fn, ok := tc["function"].(map[string]any); ok {
+								args, _ := fn["arguments"].(string)
+								var argsMap map[string]any
+								_ = json.Unmarshal([]byte(args), &argsMap)
+								if argsMap == nil {
+									argsMap = map[string]any{}
+								}
+								parts = append(parts, map[string]any{"functionCall": map[string]any{
+									"id":   safeStr(tc["id"]),
+									"name": safeStr(fn["name"]),
+									"args": argsMap,
+								}})
+							}
+						}
+					}
+				}
+			}
+			if len(parts) > 0 {
+				contents = append(contents, map[string]any{"role": gemRole, "parts": parts})
+			}
+		}
+	}
+	if len(sysParts) > 0 {
+		out["systemInstruction"] = map[string]any{"parts": sysParts}
+	}
+	out["contents"] = contents
+	return out
+}
+
+func safeStr(v any) string {
+	if s, ok := v.(string); ok {
+		return s
+	}
+	return ""
 }
 
 func anthropicModelMaxOutput(profileJSON map[string]any, modelID string) int {

@@ -173,6 +173,12 @@ object GeminiWireTranslator {
             val keys = node.keys()
             while (keys.hasNext()) {
                 val k = keys.next()
+                if ("thoughtSignature" == k || "thought_signature" == k || "signature" == k) {
+                    continue
+                }
+                if (node.optBoolean("thought", false) && "text" == k) {
+                    continue
+                }
                 stats[0] += k.length + 4L
                 accumulatePromptEstimate(node.opt(k), k, depth + 1, stats)
             }
@@ -269,7 +275,12 @@ object GeminiWireTranslator {
                         continue
                     }
                     if ("type" == k && v is String) {
-                        dst.put(k, normalizeJsonSchemaType(v))
+                        val normType = normalizeJsonSchemaType(v)
+                        if (node.optBoolean("nullable", false) && normType != "null") {
+                            dst.put(k, JSONArray().put(normType).put("null"))
+                        } else {
+                            dst.put(k, normType)
+                        }
                     } else if ("nullable" == k || "propertyOrdering" == k) {
                         // Omit Gemini-specific schema flags when forwarding to strict OpenAI/Anthropic/llama.cpp schemas
                         continue
@@ -305,6 +316,9 @@ object GeminiWireTranslator {
                     }
                 }
                 if (!isPropertiesMap) {
+                    if (dst.opt("type") == "array" && !dst.has("items")) {
+                        dst.put("items", JSONObject())
+                    }
                     dropConflictingMaxBound(dst, "minItems", "maxItems")
                     dropConflictingMaxBound(dst, "minLength", "maxLength")
                     dropConflictingMaxBound(dst, "minProperties", "maxProperties")
@@ -670,7 +684,11 @@ object GeminiWireTranslator {
         val out = JSONObject()
         out.put("model", actualModelId)
         out.put("stream", stream)
-        if (stream) {
+        if (stream && !"mistral".equals(providerId, ignoreCase = true) &&
+            !actualModelId.lowercase(Locale.US).contains("mistral") &&
+            !actualModelId.lowercase(Locale.US).contains("codestral") &&
+            !actualModelId.lowercase(Locale.US).contains("pixtral")
+        ) {
             val streamOpts = JSONObject()
             streamOpts.put("include_usage", true)
             out.put("stream_options", streamOpts)
@@ -701,6 +719,27 @@ object GeminiWireTranslator {
         val canReplayReasoning = !"openai".equals(providerId, ignoreCase = true) &&
             isOpenRouterReasoningReplayModel(actualModelId, providerId)
         val contents = geminiReq.optJSONArray("contents")
+        var lastUserTurnIdx = -1
+        if (contents != null) {
+            for (i in 0 until contents.length()) {
+                val t = contents.optJSONObject(i) ?: continue
+                val r = t.optString("role", "user").trim().lowercase(Locale.US)
+                if ("model" != r && "assistant" != r) {
+                    val ps = t.optJSONArray("parts")
+                    var hasUserNonTool = false
+                    if (ps != null) {
+                        for (j in 0 until ps.length()) {
+                            val pp = ps.optJSONObject(j) ?: continue
+                            if (pp.optJSONObject("functionResponse") == null && pp.optJSONObject("function_response") == null) {
+                                hasUserNonTool = true
+                                break
+                            }
+                        }
+                    }
+                    if (hasUserNonTool) lastUserTurnIdx = i
+                }
+            }
+        }
         val pendingCallIdsByName = HashMap<String, ArrayDeque<String>>()
         val lastSeenCallIdByName = HashMap<String, String>()
         var toolSeq = 0
@@ -710,6 +749,7 @@ object GeminiWireTranslator {
                 val turn = contents.optJSONObject(i) ?: continue
                 val role = turn.optString("role", "user").trim().lowercase(Locale.US)
                 val parts = turn.optJSONArray("parts") ?: continue
+                val inActiveToolLoop = i > lastUserTurnIdx
 
                 if ("model" == role || "assistant" == role) {
                     val textBuf = StringBuilder()
@@ -780,7 +820,7 @@ object GeminiWireTranslator {
                         if (toolCalls.length() > 0) {
                             asst.put("tool_calls", toolCalls)
                         }
-                        if (reasoningBuf.isNotEmpty() && canReplayReasoning) {
+                        if (reasoningBuf.isNotEmpty() && canReplayReasoning && inActiveToolLoop) {
                             asst.put("reasoning_content", reasoningBuf.toString())
                         }
                         messages.put(asst)
@@ -893,21 +933,36 @@ object GeminiWireTranslator {
             }
         }
         if (shouldCacheOpenRouterAnthropic(providerId, actualModelId, profileJson)) {
+            var markedSys = false
             for (i in 0 until messages.length()) {
                 val m = messages.optJSONObject(i) ?: continue
                 if (optNonNullString(m, "role") == "system") {
                     val sysStr = optNonNullString(m, "content")
-                    if (sysStr.isNotEmpty()) {
+                    if (sysStr.isNotEmpty() && m.opt("content") is String) {
                         m.put("content", JSONArray().put(JSONObject()
                             .put("type", "text")
                             .put("text", sysStr)
                             .put("cache_control", epochCacheControl())))
+                        markedSys = true
                     }
                     break
                 }
             }
-            if (messages.length() >= 2) {
-                attachCacheControlToLastOpenRouterTextBlock(messages, messages.length() - 2)
+            var cachedCount = 0
+            for (i in messages.length() - 1 downTo 0) {
+                val m = messages.optJSONObject(i) ?: continue
+                if (optNonNullString(m, "role") == "system") continue
+                val rawC = m.opt("content")
+                if (rawC is String && rawC.isNotEmpty()) {
+                    m.put("content", JSONArray().put(JSONObject()
+                        .put("type", "text")
+                        .put("text", rawC)
+                        .put("cache_control", epochCacheControl())))
+                    cachedCount++
+                } else if (attachCacheControlToLastOpenRouterTextBlock(messages, i)) {
+                    cachedCount++
+                }
+                if (cachedCount >= 2 || (markedSys && cachedCount >= 1)) break
             }
         }
         out.put("messages", messages)
@@ -943,6 +998,10 @@ object GeminiWireTranslator {
                 }
             }
             if (openAiTools.length() > 0) {
+                if (shouldCacheOpenRouterAnthropic(providerId, actualModelId, profileJson)) {
+                    openAiTools.optJSONObject(openAiTools.length() - 1)
+                        ?.put("cache_control", epochCacheControl())
+                }
                 out.put("tools", openAiTools)
             }
         }
@@ -2719,7 +2778,7 @@ object GeminiWireTranslator {
                         val data = optNonNullString(inline, "data")
                         if (data.isNotEmpty()) {
                             val img = JSONObject()
-                            img.put("type", "image")
+                            img.put("type", if (mime.lowercase(Locale.US).contains("pdf")) "document" else "image")
                             val src = JSONObject()
                             src.put("type", "base64")
                             src.put("media_type", mime)
@@ -2799,8 +2858,11 @@ object GeminiWireTranslator {
         } else {
             finalMessages = anthMessages
         }
-        if (cacheEnabled && finalMessages.length() >= 2) {
-            attachCacheControlToLastBlock(finalMessages, finalMessages.length() - 2)
+        if (cacheEnabled && finalMessages.length() > 0) {
+            val lastIdx = finalMessages.length() - 1
+            if (attachCacheControlToLastBlock(finalMessages, lastIdx) && lastIdx >= 1) {
+                attachCacheControlToLastBlock(finalMessages, lastIdx - 1)
+            }
         }
         out.put("messages", finalMessages)
 
@@ -2841,7 +2903,7 @@ object GeminiWireTranslator {
                     ?: toolCfg?.optJSONObject("function_calling_config")
                 if (fcc != null) {
                     when (optNonNullString(fcc, "mode").trim().uppercase(Locale.US)) {
-                        "NONE" -> out.remove("tools")
+                        "NONE" -> out.put("tool_choice", JSONObject().put("type", "none"))
                         "AUTO" -> out.put("tool_choice", JSONObject().put("type", "auto"))
                         "ANY" -> {
                             val allowed = fcc.optJSONArray("allowedFunctionNames")
@@ -2860,6 +2922,13 @@ object GeminiWireTranslator {
                                 out.put("tool_choice", JSONObject().put("type", "any"))
                             }
                         }
+                    }
+                }
+                if (out.has("thinking")) {
+                    val tc = out.optJSONObject("tool_choice")
+                    val tcType = tc?.optString("type", "") ?: ""
+                    if (tcType == "any" || tcType == "tool") {
+                        out.put("tool_choice", JSONObject().put("type", "auto"))
                     }
                 }
             }

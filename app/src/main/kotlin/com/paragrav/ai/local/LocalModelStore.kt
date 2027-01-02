@@ -236,8 +236,16 @@ object LocalModelStore {
 
     @JvmStatic
     fun defaultThreads(): Int {
-        val procs = Runtime.getRuntime().availableProcessors()
-        return maxOf(2, minOf(6, procs - 2))
+        return try {
+            val rec = LocalAcceleratorDetector.detectCpuHardware().recommendedThreads
+            if (rec > 0) rec else {
+                val procs = Runtime.getRuntime().availableProcessors()
+                maxOf(2, minOf(4, procs))
+            }
+        } catch (_: Throwable) {
+            val procs = Runtime.getRuntime().availableProcessors()
+            maxOf(2, minOf(4, procs))
+        }
     }
 
     /**

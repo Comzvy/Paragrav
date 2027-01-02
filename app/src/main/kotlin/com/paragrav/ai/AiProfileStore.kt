@@ -357,21 +357,30 @@ object AiProfileStore {
     @JvmStatic
     fun isReasoningModelId(id: String?): Boolean {
         if (id == null) return false
-        val lower = id.lowercase(Locale.US)
+        val lower = id.trim().lowercase(Locale.US)
+        if (lower.contains("-non-reasoning") || lower.contains("non-reasoning") ||
+            lower.contains("qwen3-coder") || lower.contains("instruct") ||
+            lower.contains("chat-latest") || lower.contains("-image") ||
+            lower.contains("-audio") || lower.contains("-tts")
+        ) return false
         return hasShortOpenAIReasoningToken(lower) ||
             lower.contains("reasoner") || lower.contains("-r1") || lower.contains("/r1") ||
             lower.contains("qwq") || lower.contains("thinking") ||
             lower.contains("claude-3-7") || lower.contains("claude-sonnet-4") ||
-            lower.contains("claude-opus-4") || lower.contains("claude-4") ||
+            lower.contains("claude-opus-4") || lower.contains("claude-haiku-4-5") ||
+            lower.contains("claude-haiku-4.5") || lower.contains("claude-4") ||
             lower.contains("gemini-2.5") || lower.contains("gemini-3") ||
             lower.contains("grok-3-mini") ||
             lower.contains("gpt-5") || lower.contains("gpt-6") ||
             lower.contains("claude-sonnet-5") || lower.contains("claude-opus-5") ||
             lower.contains("claude-5") || lower.contains("claude-fable") ||
             lower.contains("grok-4") || lower.contains("qwen3") ||
-            lower.contains("deepseek-v4") || lower.contains("kimi-k3") ||
-            lower.contains("glm-4.5") || lower.contains("glm-5") ||
-            lower.contains("magistral")
+            lower.contains("deepseek-v3.1") || lower.contains("deepseek-v3.2") ||
+            lower.contains("deepseek-v4") || lower.contains("kimi-k2.5") ||
+            lower.contains("kimi-k3") || lower.contains("glm-4.5") ||
+            lower.contains("glm-4.6") || lower.contains("glm-4.7") ||
+            lower.contains("glm-5") || lower.contains("minimax-m1") ||
+            lower.contains("minimax-m2") || lower.contains("magistral")
     }
 
     @JvmStatic
@@ -1040,6 +1049,9 @@ object AiProfileStore {
         if (src.has("capabilitiesSchemaVersion")) {
             val v = src.optInt("capabilitiesSchemaVersion", 0)
             if (v > 0) out.put("capabilitiesSchemaVersion", v)
+        }
+        if (src.has("disablePromptCaching")) {
+            out.put("disablePromptCaching", src.optBoolean("disablePromptCaching", false))
         }
         // Preserve CommandCode & OpenCode multi-account identity metadata across config normalization.
         for (metaKey in ACCOUNT_PROFILE_META_KEYS) {

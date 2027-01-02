@@ -20,13 +20,13 @@ const (
 
 // CoreStatus describes the live state of the language_server supervisor.
 type CoreStatus struct {
-	Mode           CoreMode `json:"mode"`
-	Running        bool     `json:"running"`
-	Ready          bool     `json:"ready"`
-	BinaryPath     string   `json:"binaryPath,omitempty"`
-	BinaryVersion  string   `json:"binaryVersion,omitempty"`
-	HTTPSPort      int      `json:"httpsPort"`
-	HTTPPort       int      `json:"httpPort,omitempty"`
+	Mode                CoreMode `json:"mode"`
+	Running             bool     `json:"running"`
+	Ready               bool     `json:"ready"`
+	BinaryPath          string   `json:"binaryPath,omitempty"`
+	BinaryVersion       string   `json:"binaryVersion,omitempty"`
+	HTTPSPort           int      `json:"httpsPort"`
+	HTTPPort            int      `json:"httpPort,omitempty"`
 	BackendBaseURL      string   `json:"backendBaseUrl,omitempty"`
 	PID                 int      `json:"pid,omitempty"`
 	LastError           string   `json:"lastError,omitempty"`
@@ -89,6 +89,7 @@ type LocalModelSummary struct {
 	ModelID          string `json:"modelId"`
 	DisplayName      string `json:"displayName"`
 	SupportsThinking bool   `json:"supportsThinking"`
+	SupportsImages   bool   `json:"supportsImages,omitempty"`
 	MaxTokens        int    `json:"maxTokens"`
 	MaxOutputTokens  int    `json:"maxOutputTokens"`
 	Enabled          bool   `json:"enabled"`

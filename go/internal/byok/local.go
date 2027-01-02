@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 )
@@ -31,18 +32,21 @@ const (
 	// EVERGREEN catalog entry risks negative/zero MaxTokenLimit (maxTokens - 40000).
 	MinEvergreenCatalogMaxTokens = 65536
 
-	defaultLocalContextTokens      = 8192
-	defaultMaxLocalTools           = 24
-	minLocalTools                  = 4
-	maxLocalToolsCap               = 64
-	localBaseTemplateTokens        = 48
-	localPerMessageOverheadTokens  = 12
-	localPerToolOverheadTokens     = 28
-	omittedMediaNote               = "[Image omitted: active model does not support image input]"
-	localTruncationMarker          = "\n[... truncated for local context ...]"
-	localTailTruncationMarker      = "\n[... earlier context truncated for local context ...]\n"
-	propsProbeTimeout              = 2 * time.Second
-	maxPropsResponseBytes          = 256 * 1024
+	propsCacheTTL        = 10 * time.Second
+	localOverflowReserve = 128
+
+	defaultLocalContextTokens     = 8192
+	defaultMaxLocalTools          = 24
+	minLocalTools                 = 4
+	maxLocalToolsCap              = 64
+	localBaseTemplateTokens       = 48
+	localPerMessageOverheadTokens = 12
+	localPerToolOverheadTokens    = 28
+	omittedMediaNote              = "[Image omitted: active model does not support image input]"
+	localTruncationMarker         = "\n[... truncated for local context ...]"
+	localTailTruncationMarker     = "\n[... earlier context truncated for local context ...]\n"
+	propsProbeTimeout             = 2 * time.Second
+	maxPropsResponseBytes         = 256 * 1024
 )
 
 var localPriorityToolKeys = []string{
@@ -248,13 +252,38 @@ var defaultLocalPropsClient = &http.Client{
 	},
 }
 
+type localPropsCacheEntry struct {
+	ctx      int
+	expires  time.Time
+	fallback int
+}
+
+var (
+	localPropsCacheMu sync.Mutex
+	localPropsCache   = make(map[string]localPropsCacheEntry)
+)
+
+func shouldSkipPropsProbe(baseURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(baseURL))
+	if err != nil || u == nil {
+		return false
+	}
+	port := u.Port()
+	switch port {
+	case "11434", "1234":
+		return true
+	}
+	return false
+}
+
 // QueryLiveLocalContextTokens probes llama-server's GET /props endpoint on loopback
 // to discover the active server's real n_ctx, falling back to fallbackCtx.
+// Results are cached per loopback origin for propsCacheTTL to avoid per-turn probes.
 func QueryLiveLocalContextTokens(ctx context.Context, client *http.Client, baseURL string, fallbackCtx int) int {
 	if fallbackCtx <= 0 {
 		fallbackCtx = defaultLocalContextTokens
 	}
-	if !IsLoopbackBaseURL(baseURL) {
+	if !IsLoopbackBaseURL(baseURL) || shouldSkipPropsProbe(baseURL) {
 		return fallbackCtx
 	}
 	u, err := url.Parse(strings.TrimSpace(baseURL))
@@ -265,10 +294,22 @@ func QueryLiveLocalContextTokens(ctx context.Context, client *http.Client, baseU
 	if scheme != "http" && scheme != "https" {
 		return fallbackCtx
 	}
+	originKey := scheme + "://" + u.Host
+	now := time.Now()
+	localPropsCacheMu.Lock()
+	if ent, ok := localPropsCache[originKey]; ok && now.Before(ent.expires) {
+		cached := ent.ctx
+		localPropsCacheMu.Unlock()
+		if cached > 0 {
+			return cached
+		}
+		return fallbackCtx
+	}
+	localPropsCacheMu.Unlock()
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	propsURL := fmt.Sprintf("%s://%s/props", scheme, u.Host)
+	propsURL := originKey + "/props"
 	probeCtx, cancel := context.WithTimeout(ctx, propsProbeTimeout)
 	defer cancel()
 
@@ -284,6 +325,9 @@ func QueryLiveLocalContextTokens(ctx context.Context, client *http.Client, baseU
 	}
 	resp, err := httpClient.Do(req)
 	if err != nil {
+		localPropsCacheMu.Lock()
+		localPropsCache[originKey] = localPropsCacheEntry{ctx: 0, expires: now.Add(3 * time.Second)}
+		localPropsCacheMu.Unlock()
 		return fallbackCtx
 	}
 	defer func() {
@@ -291,6 +335,9 @@ func QueryLiveLocalContextTokens(ctx context.Context, client *http.Client, baseU
 		_ = resp.Body.Close()
 	}()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		localPropsCacheMu.Lock()
+		localPropsCache[originKey] = localPropsCacheEntry{ctx: 0, expires: now.Add(propsCacheTTL)}
+		localPropsCacheMu.Unlock()
 		return fallbackCtx
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxPropsResponseBytes))
@@ -301,13 +348,22 @@ func QueryLiveLocalContextTokens(ctx context.Context, client *http.Client, baseU
 	if err := json.Unmarshal(raw, &parsed); err != nil || parsed == nil {
 		return fallbackCtx
 	}
+	foundCtx := 0
 	if dgs, ok := parsed["default_generation_settings"].(map[string]any); ok && dgs != nil {
 		if nCtx, ok := asInt(dgs["n_ctx"]); ok && nCtx >= 512 {
-			return nCtx
+			foundCtx = nCtx
 		}
 	}
-	if nCtx, ok := asInt(parsed["n_ctx"]); ok && nCtx >= 512 {
-		return nCtx
+	if foundCtx == 0 {
+		if nCtx, ok := asInt(parsed["n_ctx"]); ok && nCtx >= 512 {
+			foundCtx = nCtx
+		}
+	}
+	localPropsCacheMu.Lock()
+	localPropsCache[originKey] = localPropsCacheEntry{ctx: foundCtx, expires: now.Add(propsCacheTTL)}
+	localPropsCacheMu.Unlock()
+	if foundCtx > 0 {
+		return foundCtx
 	}
 	return fallbackCtx
 }
@@ -351,7 +407,14 @@ func ParseContextOverflowError(httpStatus int, errBody string) *ContextOverflowI
 	}
 	lower := strings.ToLower(errBody)
 	if !strings.Contains(lower, "exceed_context_size_error") &&
-		!strings.Contains(lower, "exceeds the available context size") {
+		!strings.Contains(lower, "exceeds the available context size") &&
+		!strings.Contains(lower, "context_length_exceeded") &&
+		!strings.Contains(lower, "maximum context length") &&
+		!strings.Contains(lower, "prompt is too long") &&
+		!strings.Contains(lower, "context window") &&
+		!strings.Contains(lower, "too many tokens") &&
+		!strings.Contains(lower, "exceeds context") &&
+		!strings.Contains(lower, "n_prompt_tokens") {
 		return nil
 	}
 	var info ContextOverflowInfo
@@ -375,8 +438,14 @@ func ParseContextOverflowError(httpStatus int, errBody string) *ContextOverflowI
 	if info.NCtx <= 0 {
 		info.NCtx = parseIntAfterMarker(lower, "available context size (")
 	}
+	if info.NCtx <= 0 {
+		info.NCtx = parseIntAfterMarker(lower, "n_ctx")
+	}
 	if info.NPromptTokens <= 0 {
 		info.NPromptTokens = parseIntAfterMarker(lower, "request (")
+	}
+	if info.NPromptTokens <= 0 {
+		info.NPromptTokens = parseIntAfterMarker(lower, "maximum context length is ")
 	}
 	return &info
 }
@@ -638,6 +707,16 @@ func CompactOpenAIRequestForLocal(oaiReq map[string]any, maxTools, contextWindow
 	}
 
 	messages, _ := oaiReq["messages"].([]any)
+	// Stage 0: strip historical reasoning_content for local models to save KV/tokens.
+	for _, rawMsg := range messages {
+		if msg, ok := rawMsg.(map[string]any); ok && msg != nil {
+			if strings.TrimSpace(asString(msg["role"])) == "assistant" {
+				delete(msg, "reasoning_content")
+				delete(msg, "reasoning_details")
+			}
+		}
+	}
+
 	// Stage A: strip heavy non-essential XML catalog blocks from system/developer messages.
 	if len(messages) > 0 {
 		stripXMLTagsFromSystemMessages(messages, localCompactStripTags)
@@ -729,18 +808,16 @@ func CompactOpenAIRequestForLocal(oaiReq map[string]any, maxTools, contextWindow
 			}
 		}
 
-		totalValid := len(forced) + len(prioritized) + len(others)
-		if totalValid > limit || hadNil {
-			trimmed := make([]any, 0, minInt(totalValid, limit))
-			for _, list := range [][]any{forced, prioritized, others} {
-				for _, t := range list {
-					if len(trimmed) >= limit {
-						break
-					}
-					trimmed = append(trimmed, t)
-				}
-			}
-			tools = trimmed
+		sortedTools := make([]any, 0, len(forced)+len(prioritized)+len(others))
+		sortedTools = append(sortedTools, forced...)
+		sortedTools = append(sortedTools, prioritized...)
+		sortedTools = append(sortedTools, others...)
+		totalValid := len(sortedTools)
+		if totalValid > limit {
+			tools = sortedTools[:limit]
+			oaiReq["tools"] = tools
+		} else if hadNil || len(sortedTools) != len(tools) {
+			tools = sortedTools
 			oaiReq["tools"] = tools
 		}
 
@@ -784,6 +861,13 @@ func CompactOpenAIRequestForLocal(oaiReq map[string]any, maxTools, contextWindow
 					totalToolTokens = 0
 				} else {
 					oaiReq["tools"] = tools
+					if forcedToolName != "" && !isSingleForcedTool(tools, forcedToolName) {
+						if tcObj, ok := oaiReq["tool_choice"].(map[string]any); ok {
+							if tcFn, ok := tcObj["function"].(map[string]any); ok && strings.TrimSpace(asString(tcFn["name"])) == forcedToolName {
+								oaiReq["tool_choice"] = "auto"
+							}
+						}
+					}
 				}
 			}
 		}
@@ -960,6 +1044,13 @@ func CompactOpenAIRequestForLocal(oaiReq map[string]any, maxTools, contextWindow
 				tools = nil
 			} else {
 				oaiReq["tools"] = tools
+				if forcedToolName != "" && !isSingleForcedTool(tools, forcedToolName) {
+					if tcObj, ok := oaiReq["tool_choice"].(map[string]any); ok {
+						if tcFn, ok := tcObj["function"].(map[string]any); ok && strings.TrimSpace(asString(tcFn["name"])) == forcedToolName {
+							oaiReq["tool_choice"] = "auto"
+						}
+					}
+				}
 			}
 		}
 	}
@@ -1022,9 +1113,13 @@ func CompactOpenAIRequestForLocal(oaiReq map[string]any, maxTools, contextWindow
 	// Stage C4: always clamp max_tokens so llama-server never overflows n_ctx.
 	requestedOut, _ := asInt(oaiReq["max_tokens"])
 	finalEst := estimateOpenAIPromptTokens(oaiReq)
-	remainingCtx := contextWindowTokens - finalEst - 128
-	if remainingCtx < 128 {
-		remainingCtx = 128
+	remainingCtx := contextWindowTokens - finalEst - localOverflowReserve
+	minOutFloor := 256
+	if contextWindowTokens >= 4096 {
+		minOutFloor = 512
+	}
+	if remainingCtx < minOutFloor {
+		remainingCtx = minOutFloor
 	}
 	defaultOutCap := contextWindowTokens / 4
 	if defaultOutCap < 256 {
@@ -1483,8 +1578,8 @@ func charsToLocalTokens(chars int) int {
 	if chars <= 0 {
 		return 0
 	}
-	// Conservative ~2.5 chars/token for dense code/JSON + --jinja chat formatting.
-	return (chars*2 + 4) / 5
+	// Calibrated ~3.5 chars/token for mixed prose/code/JSON so prompts aren't crushed.
+	return (chars*2 + 6) / 7
 }
 
 func estimateSingleMessageTokens(msg any) int {

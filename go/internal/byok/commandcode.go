@@ -106,20 +106,20 @@ type CommandCodeWindowLimit struct {
 
 // CommandCodeQuota holds cached quota and credit snapshot fetched from CommandCode billing endpoints.
 type CommandCodeQuota struct {
-	OK                   bool                     `json:"ok"`
-	FetchedAtMs          int64                    `json:"fetchedAtMs"`
-	PlanID               string                   `json:"planId,omitempty"`
-	SubscriptionStatus   string                   `json:"subscriptionStatus,omitempty"`
-	PeriodEnd            string                   `json:"periodEnd,omitempty"`
-	MonthlyCredits       float64                  `json:"monthlyCredits"`
-	PurchasedCredits     float64                  `json:"purchasedCredits"`
-	FreeCredits          float64                  `json:"freeCredits"`
-	TotalMonthlyCredits  float64                  `json:"totalMonthlyCredits"`
-	BelowThreshold       bool                     `json:"belowThreshold"`
-	Limited              bool                     `json:"limited"`
-	FiveHour             *CommandCodeWindowLimit  `json:"fiveHour"`
-	Weekly               *CommandCodeWindowLimit  `json:"weekly"`
-	Error                string                   `json:"error,omitempty"`
+	OK                  bool                    `json:"ok"`
+	FetchedAtMs         int64                   `json:"fetchedAtMs"`
+	PlanID              string                  `json:"planId,omitempty"`
+	SubscriptionStatus  string                  `json:"subscriptionStatus,omitempty"`
+	PeriodEnd           string                  `json:"periodEnd,omitempty"`
+	MonthlyCredits      float64                 `json:"monthlyCredits"`
+	PurchasedCredits    float64                 `json:"purchasedCredits"`
+	FreeCredits         float64                 `json:"freeCredits"`
+	TotalMonthlyCredits float64                 `json:"totalMonthlyCredits"`
+	BelowThreshold      bool                    `json:"belowThreshold"`
+	Limited             bool                    `json:"limited"`
+	FiveHour            *CommandCodeWindowLimit `json:"fiveHour"`
+	Weekly              *CommandCodeWindowLimit `json:"weekly"`
+	Error               string                  `json:"error,omitempty"`
 }
 
 // ResolveCommandCodeAuthFilePath returns `<homeDir>/.commandcode/auth.json`.
@@ -944,11 +944,10 @@ func runBoundedGit(dir string, args ...string) (string, bool) {
 
 func collectCommandCodeWorkspaceMeta(workingDir, env string) commandCodeWorkspaceMeta {
 	meta := commandCodeWorkspaceMeta{
-		workingDir:    workingDir,
-		environment:   env,
-		structure:     []string{},
-		recentCommits: []string{},
-		fetchedAt:     time.Now(),
+		workingDir:  workingDir,
+		environment: env,
+		structure:   []string{},
+		fetchedAt:   time.Now(),
 	}
 	if workingDir == "" {
 		return meta
@@ -993,23 +992,6 @@ func collectCommandCodeWorkspaceMeta(workingDir, env string) commandCodeWorkspac
 		} else if _, err := os.Stat(filepath.Join(gitDir, "refs", "heads", "master")); err == nil {
 			meta.mainBranch = "master"
 		}
-		if st, ok := runBoundedGit(workingDir, "status", "--porcelain"); ok && st != "" {
-			if len(st) > 2000 {
-				st = st[:2000]
-			}
-			meta.gitStatus = st
-		}
-		if logStr, ok := runBoundedGit(workingDir, "log", "-n", "5", "--oneline"); ok && logStr != "" {
-			for _, line := range strings.Split(logStr, "\n") {
-				trimmed := strings.TrimSpace(line)
-				if trimmed != "" {
-					meta.recentCommits = append(meta.recentCommits, trimmed)
-				}
-				if len(meta.recentCommits) >= 5 {
-					break
-				}
-			}
-		}
 	}
 	return meta
 }
@@ -1017,18 +999,21 @@ func collectCommandCodeWorkspaceMeta(workingDir, env string) commandCodeWorkspac
 func buildCommandCodeWorkspaceConfig(workingDir, env, date string) map[string]any {
 	var meta commandCodeWorkspaceMeta
 	if workingDir == "" {
-		meta = commandCodeWorkspaceMeta{environment: env, structure: []string{}, recentCommits: []string{}}
+		meta = commandCodeWorkspaceMeta{environment: env, structure: []string{}}
 	} else {
-		now := time.Now()
 		commandCodeWorkspaceMu.Lock()
 		cached, ok := commandCodeWorkspaceCache[workingDir]
-		if ok && now.Sub(cached.fetchedAt) < 15*time.Second {
+		commandCodeWorkspaceMu.Unlock()
+		// Cache static workspace metadata for 10 minutes so CommandCode prompt cache
+		// stays warm across multi-turn tool loops.
+		if ok && time.Since(cached.fetchedAt) < 10*time.Minute {
 			meta = cached
 		} else {
 			meta = collectCommandCodeWorkspaceMeta(workingDir, env)
+			commandCodeWorkspaceMu.Lock()
 			commandCodeWorkspaceCache[workingDir] = meta
+			commandCodeWorkspaceMu.Unlock()
 		}
-		commandCodeWorkspaceMu.Unlock()
 	}
 	if meta.structure == nil {
 		meta.structure = []string{}

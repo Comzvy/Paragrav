@@ -1211,22 +1211,22 @@ func (s *Server) handleOpenCodeEngine(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	case "diagnostics":
 		diag := map[string]any{
-			"ok":             true,
-			"activeEngine":   "antigravity",
-			"isRunning":      false,
-			"proxyPort":      0,
-			"openCodePort":   0,
-			"installed":      false,
-			"incompatible":   false,
-			"version":        "",
-			"elfKind":        "",
-			"sha256":         "",
+			"ok":              true,
+			"activeEngine":    "antigravity",
+			"isRunning":       false,
+			"proxyPort":       0,
+			"openCodePort":    0,
+			"installed":       false,
+			"incompatible":    false,
+			"version":         "",
+			"elfKind":         "",
+			"sha256":          "",
 			"binarySizeBytes": int64(0),
-			"binaryPath":     "",
+			"binaryPath":      "",
 			"activeWorkspace": "",
-			"lastSyncAt":     int64(0),
-			"logPath":        "",
-			"logTail":        "",
+			"lastSyncAt":      int64(0),
+			"logPath":         "",
+			"logTail":         "",
 		}
 		if s.opts.OpenCodeSwitcher != nil {
 			diag["activeEngine"] = s.opts.OpenCodeSwitcher.ActiveEngine()
@@ -1611,6 +1611,9 @@ func (s *Server) buildDesktopAiSummary() map[string]any {
 	if s.opts.Paths != nil && strings.TrimSpace(s.opts.Paths.BYOKConfigFile) != "" {
 		if raw, err := os.ReadFile(s.opts.Paths.BYOKConfigFile); err == nil && len(raw) > 0 {
 			_ = json.Unmarshal(raw, &cfg)
+			if state, ok := cfg["state"].(map[string]any); ok && state != nil {
+				cfg = state
+			}
 		}
 	}
 	enabled, _ := cfg["enabled"].(bool)

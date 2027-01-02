@@ -45,6 +45,10 @@ object AiTelemetryStore {
     private val activeStreams = AtomicInteger(0)
     @Volatile private var liveTokPerSec: Double = 0.0
     @Volatile private var loaded = false
+    private val SAVE_IO_LOCK = Any()
+    private val saveExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "AiTelemetryWriter").apply { isDaemon = true }
+    }
     @Volatile private var lastSaveMs = 0L
     @Volatile private var storeFile: File? = null
 
@@ -388,7 +392,12 @@ object AiTelemetryStore {
             }
             val nowWallMs = System.currentTimeMillis()
             if (storeFile != null && (nowWallMs - lastSaveMs >= SAVE_DEBOUNCE_MS || rec.statusCategory != "ok")) {
-                saveToDiskLocked(ts)
+                lastSaveMs = nowWallMs
+                val payload = buildDiskPayloadLocked(nowWallMs)
+                val f = storeFile
+                if (f != null && payload != null) {
+                    saveExecutor.execute { writePayloadToDisk(f, payload) }
+                }
             }
         }
     }
@@ -2094,9 +2103,8 @@ object AiTelemetryStore {
         }
     }
 
-    private fun saveToDiskLocked(nowMs: Long) {
-        val f = storeFile ?: return
-        try {
+    private fun buildDiskPayloadLocked(nowMs: Long): String? {
+        return try {
             val hArr = JSONArray()
             hourly.values.forEach { hArr.put(encodeBucket(it)) }
             val dArr = JSONArray()
@@ -2125,19 +2133,35 @@ object AiTelemetryStore {
                         .put("errorSnippet", r.errorSnippet),
                 )
             }
-            val payload = JSONObject()
+            JSONObject()
                 .put("version", SCHEMA_VERSION)
                 .put("savedAtMs", nowMs)
                 .put("hourly", hArr)
                 .put("daily", dArr)
                 .put("recent", rArr)
                 .toString()
-            AtomicFileWriter.writeTextIfChanged(f, payload)
-            enforcePrivateFileMode(f)
-            lastSaveMs = nowMs
         } catch (e: Exception) {
-            logWarn("Failed to save telemetry store: ${e.message}")
+            logWarn("Failed to encode telemetry store: ${e.message}")
+            null
         }
+    }
+
+    private fun writePayloadToDisk(f: File, payload: String) {
+        synchronized(SAVE_IO_LOCK) {
+            try {
+                AtomicFileWriter.writeTextIfChanged(f, payload)
+                enforcePrivateFileMode(f)
+            } catch (e: Exception) {
+                logWarn("Failed to save telemetry store: ${e.message}")
+            }
+        }
+    }
+
+    private fun saveToDiskLocked(nowMs: Long) {
+        val f = storeFile ?: return
+        val payload = buildDiskPayloadLocked(nowMs) ?: return
+        lastSaveMs = nowMs
+        writePayloadToDisk(f, payload)
     }
 
     private fun enforcePrivateFileMode(f: File) {

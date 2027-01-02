@@ -278,6 +278,13 @@ func BuildEnvironment(baseEnv []string, opts EnvOptions) []string {
 		setEnv("ANTIGRAVITY_SERVER_CSRF_TOKEN", opts.Tokens.CSRFToken)
 	}
 	setEnv("ANTIGRAVITY_VSCODE_HOST", "1")
+	// Mirror uppercase proxy env vars in the child env map to lowercase so child tools honor both.
+	for _, pk := range []string{"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"} {
+		lower := strings.ToLower(pk)
+		if canon, ok := keyCanon[lower]; ok && strings.TrimSpace(envMap[canon]) != "" {
+			setEnv(lower, envMap[canon])
+		}
+	}
 	setEnv("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1")
 
 	gwToken := strings.TrimSpace(opts.GatewayToken)

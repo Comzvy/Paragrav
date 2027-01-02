@@ -63,7 +63,6 @@ func TestValidateXaiCallbackPort(t *testing.T) {
 		"1024":  1024,
 		"8080":  8080,
 		"45256": 45256,
-		"45273": 45273,
 		"65535": 65535,
 	}
 	for in, want := range valid {
@@ -72,7 +71,7 @@ func TestValidateXaiCallbackPort(t *testing.T) {
 			t.Fatalf("ValidateXaiCallbackPort(%q) = (%d, %v), want (%d, nil)", in, got, err, want)
 		}
 	}
-	invalid := []string{"-1", "80", "1023", "45257", "45258", "45260", "45269", "45272", "65536", "abc", "8080x"}
+	invalid := []string{"-1", "80", "1023", "45257", "45258", "45260", "45269", "45272", "45273", "45274", "65536", "abc", "8080x"}
 	for _, in := range invalid {
 		if _, err := ValidateXaiCallbackPort(in); err == nil {
 			t.Fatalf("ValidateXaiCallbackPort(%q) expected error, got nil", in)
@@ -404,11 +403,11 @@ func TestRefreshXaiOAuthTokenAndSingleflight(t *testing.T) {
 
 	now := time.Now().UTC()
 	expiredRaw := map[string]any{
-		"xaiAuthMode":        "oauth",
-		"xaiRefreshToken":    secretRefresh,
-		"xaiTokenExpiresAt":  now.Add(-time.Minute).Format(time.RFC3339),
-		"xaiOAuthClientId":   "oauth_client_refresh_test",
-		"xaiOAuthTokenUrl":   srv.URL + "/oauth2/token",
+		"xaiAuthMode":       "oauth",
+		"xaiRefreshToken":   secretRefresh,
+		"xaiTokenExpiresAt": now.Add(-time.Minute).Format(time.RFC3339),
+		"xaiOAuthClientId":  "oauth_client_refresh_test",
+		"xaiOAuthTokenUrl":  srv.URL + "/oauth2/token",
 	}
 	if !NeedsXaiTokenRefresh(expiredRaw, now) {
 		t.Fatal("expected NeedsXaiTokenRefresh=true for expired token")
@@ -430,10 +429,10 @@ func TestRefreshXaiOAuthTokenAndSingleflight(t *testing.T) {
 
 	// Singleflight test: 5 concurrent callers trigger only 1 refresh.
 	cand := &ProfileSpec{
-		ID:           "prof_xai_sf",
-		ProviderID:   "xai",
-		APIKey:       "xai-old-access",
-		RawJSON:      expiredRaw,
+		ID:         "prof_xai_sf",
+		ProviderID: "xai",
+		APIKey:     "xai-old-access",
+		RawJSON:    expiredRaw,
 	}
 	var persistCount atomic.Int32
 	var wg sync.WaitGroup
@@ -486,30 +485,30 @@ func TestXaiMetadataPreservedAcrossConfigNormalization(t *testing.T) {
 	in := map[string]any{
 		"profiles": []any{
 			map[string]any{
-				"id":                    "prof_xai_1",
-				"name":                  "xAI (alice@x.ai)",
-				"providerId":            "xai",
-				"apiKey":                "xai-tok",
-				"baseUrl":               XaiAPIBaseURL,
-				"wireProtocol":          "openai",
-				"enabled":               true,
-				"xaiAuthMode":           "oauth",
-				"xaiEmail":              "alice@x.ai",
-				"xaiUserId":             "u-1",
-				"xaiUserName":           "Alice",
-				"xaiKeyName":            "work",
-				"xaiAuthenticatedAt":    "2026-01-01T00:00:00Z",
-				"xaiRefreshToken":       "rt-1",
-				"xaiTokenExpiresAt":     "2026-01-01T01:00:00Z",
-				"xaiOAuthClientId":      "oauth_client_1",
-				"xaiOAuthClientSecret":  "cs-1",
-				"xaiOAuthIssuer":        XaiOAuthIssuer,
-				"xaiOAuthAuthorizeUrl":  "https://auth.x.ai/oauth2/authorize",
-				"xaiOAuthTokenUrl":      "https://auth.x.ai/oauth2/token",
-				"xaiOAuthUserinfoUrl":   "https://auth.x.ai/oauth2/userinfo",
-				"xaiOAuthScopes":        XaiDefaultOAuthScopes,
-				"xaiTeamId":             "team_abc",
-				"xaiManagementKey":      "mgmt_secret",
+				"id":                   "prof_xai_1",
+				"name":                 "xAI (alice@x.ai)",
+				"providerId":           "xai",
+				"apiKey":               "xai-tok",
+				"baseUrl":              XaiAPIBaseURL,
+				"wireProtocol":         "openai",
+				"enabled":              true,
+				"xaiAuthMode":          "oauth",
+				"xaiEmail":             "alice@x.ai",
+				"xaiUserId":            "u-1",
+				"xaiUserName":          "Alice",
+				"xaiKeyName":           "work",
+				"xaiAuthenticatedAt":   "2026-01-01T00:00:00Z",
+				"xaiRefreshToken":      "rt-1",
+				"xaiTokenExpiresAt":    "2026-01-01T01:00:00Z",
+				"xaiOAuthClientId":     "oauth_client_1",
+				"xaiOAuthClientSecret": "cs-1",
+				"xaiOAuthIssuer":       XaiOAuthIssuer,
+				"xaiOAuthAuthorizeUrl": "https://auth.x.ai/oauth2/authorize",
+				"xaiOAuthTokenUrl":     "https://auth.x.ai/oauth2/token",
+				"xaiOAuthUserinfoUrl":  "https://auth.x.ai/oauth2/userinfo",
+				"xaiOAuthScopes":       XaiDefaultOAuthScopes,
+				"xaiTeamId":            "team_abc",
+				"xaiManagementKey":     "mgmt_secret",
 			},
 		},
 	}

@@ -153,10 +153,10 @@ func TestGeminiToCommandCodeRequest(t *testing.T) {
 
 	// Verify stopSequences, topP, toolConfig, and responseMimeType forwarding.
 	req["generationConfig"] = map[string]any{
-		"maxOutputTokens": 4096,
-		"temperature":     0.2,
-		"topP":            0.9,
-		"stopSequences":   []any{"STOP_HERE"},
+		"maxOutputTokens":  4096,
+		"temperature":      0.2,
+		"topP":             0.9,
+		"stopSequences":    []any{"STOP_HERE"},
 		"responseMimeType": "application/json",
 	}
 	req["toolConfig"] = map[string]any{

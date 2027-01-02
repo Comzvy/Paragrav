@@ -306,10 +306,8 @@ func (s *Service) StartStrataServerAsync(ctx context.Context, modelPath, shape s
 		args = append(args, "--api-key-env", DefaultStrataAPIKeyEnv)
 	}
 
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	cmd := exec.CommandContext(ctx, bin, args...)
+	// Use background lifetime (not short RPC/request ctx); termination is managed by StopStrataServer + Job Object.
+	cmd := exec.Command(bin, args...)
 	applyHiddenWindowAttr(cmd)
 	if apiKey != "" {
 		cmd.Env = append(os.Environ(), DefaultStrataAPIKeyEnv+"="+apiKey)
@@ -349,6 +347,29 @@ func (s *Service) StartStrataServerAsync(ctx context.Context, modelPath, shape s
 	s.strataServerState = "starting"
 	s.strataLastError = ""
 	s.strataSrvMu.Unlock()
+
+	go func(probePort int, proc *managedLlamaServer) {
+		deadline := time.Now().Add(45 * time.Second)
+		target := fmt.Sprintf("http://127.0.0.1:%d", probePort)
+		for time.Now().Before(deadline) {
+			if !proc.isAlive() {
+				return
+			}
+			probeCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			running, _, _ := ProbeRunningStrata(probeCtx, s.httpClient, target, apiKey)
+			cancel()
+			if running {
+				s.strataSrvMu.Lock()
+				if s.strataProc == proc && s.strataServerState == "starting" {
+					s.strataServerState = "running"
+					s.strataLastError = ""
+				}
+				s.strataSrvMu.Unlock()
+				return
+			}
+			time.Sleep(500 * time.Millisecond)
+		}
+	}(port, mp)
 
 	go func() {
 		err := cmd.Wait()

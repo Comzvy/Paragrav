@@ -488,11 +488,15 @@ object AiModelManager {
                 // maxTokens with meta.n_ctx_train from /v1/models; only trust live /props n_ctx.
                 val canUpdateCtx = !isManagedLocal || fm.optBoolean("liveServerCtx", false)
                 if (canUpdateCtx) {
-                    if (fm.optLong("maxTokens", 0L) > 0L) {
-                        pm.put("maxTokens", fm.optLong("maxTokens"))
+                    val curMaxTokens = pm.optLong("maxTokens", 0L)
+                    val discMaxTokens = fm.optLong("maxTokens", 0L)
+                    // Do not clobber a known larger configured context window with a generic 128K discovery fallback.
+                    if (discMaxTokens > 0L && (curMaxTokens <= 0L || discMaxTokens > 131072L || curMaxTokens <= 131072L)) {
+                        pm.put("maxTokens", discMaxTokens)
                     }
-                    if (fm.optLong("maxOutputTokens", 0L) > 0L) {
-                        pm.put("maxOutputTokens", fm.optLong("maxOutputTokens"))
+                    val discMaxOut = fm.optLong("maxOutputTokens", 0L)
+                    if (discMaxOut > 0L) {
+                        pm.put("maxOutputTokens", discMaxOut)
                     }
                 }
             } else if (!pm.has("supportedEfforts")) {
@@ -2513,6 +2517,17 @@ object AiModelManager {
             val targetEndpoint = resolveOpenAiChatUrl(cand.baseUrl, cand.providerId, cand.wireProtocol)
             val isStream = reqJson.optBoolean("stream", false)
 
+            val effectiveApiKey = if (app != null && "xai".equals(cand.providerId, ignoreCase = true)) {
+                val (freshKey, refreshErr) = com.paragrav.oauth.XaiAuthManager.ensureFreshAccessToken(app, cand)
+                if (refreshErr != null) {
+                    val errBody = JSONObject().put("error", JSONObject().put("message", refreshErr).put("code", 401)).toString()
+                    return AttemptResult.terminal(401, "application/json; charset=utf-8", errBody)
+                }
+                freshKey
+            } else {
+                cand.apiKey
+            }
+
             val maxAttempts = if (isLocalProfile) 2 else 1
             var currentCtxBudget = if (liveLocalCtx > 0) liveLocalCtx else 8192
             var finalStatus = 200
@@ -2535,24 +2550,25 @@ object AiModelManager {
                 c.setRequestProperty("Content-Type", "application/json; charset=utf-8")
                 c.setRequestProperty("User-Agent", "Paragrav-Android/2.0")
                 c.setRequestProperty("Accept", if (isStream) "text/event-stream" else "application/json")
+                c.setRequestProperty("Accept-Encoding", "identity")
 
                 if (isOpenCodeHostUrl(targetEndpoint)) {
-                    applyOpenCodeCompatHeaders(c, cand.apiKey)
+                    applyOpenCodeCompatHeaders(c, effectiveApiKey)
                 }
 
-                if (cand.apiKey.isNotEmpty()) {
+                if (effectiveApiKey.isNotEmpty()) {
                     if (isOpenCodeHostUrl(targetEndpoint)) {
                         // Already applied by applyOpenCodeCompatHeaders.
                     } else if ("anthropic" == cand.providerId || "custom_anthropic" == cand.providerId) {
-                        c.setRequestProperty("x-api-key", cand.apiKey)
+                        c.setRequestProperty("x-api-key", effectiveApiKey)
                         c.setRequestProperty("anthropic-version", "2023-06-01")
-                        c.setRequestProperty("Authorization", "Bearer ${cand.apiKey}")
+                        c.setRequestProperty("Authorization", "Bearer $effectiveApiKey")
                     } else if ("openrouter" == cand.providerId) {
-                        c.setRequestProperty("Authorization", "Bearer ${cand.apiKey}")
+                        c.setRequestProperty("Authorization", "Bearer $effectiveApiKey")
                         c.setRequestProperty("HTTP-Referer", "https://paragrav.app")
                         c.setRequestProperty("X-Title", "Paragrav Android")
                     } else {
-                        c.setRequestProperty("Authorization", "Bearer ${cand.apiKey}")
+                        c.setRequestProperty("Authorization", "Bearer $effectiveApiKey")
                     }
                 }
 
@@ -3027,7 +3043,7 @@ object AiModelManager {
                 val poolName = if (CloudCodeHybridProxy.isLocalProfile(cand)) "local" else "byok"
                 val acctLabel = cand.name.ifBlank { cand.providerId.ifBlank { "Custom API Key" } }
                 if ("genai" == cand.wireProtocol) {
-                    val attemptBody = applyEffortToGenAiRequestBody(effectiveRequestBody, effectiveEffort)
+                    val attemptBody = applyEffortToGenAiRequestBody(effectiveRequestBody, effectiveEffort, targetModel)
                     val natTelCap = AiTelemetryStore.CaptureOutputStream(trackedOut, isStream)
                     val natOut = CloudCodeHybridProxy.CommitTrackingOutputStream(natTelCap)
                     val res = attemptNativeGenAi(cand, candPath, attemptBody, cooldownMs, natOut, isTitleReq)
@@ -3370,9 +3386,22 @@ object AiModelManager {
         val wireMessages = JSONArray()
         var systemText = ""
         val messages = openAiReq.optJSONArray("messages")
+        val callIdToName = HashMap<String, String>()
         var callSeq = 0
 
         if (messages != null) {
+            for (i in 0 until messages.length()) {
+                val m = messages.optJSONObject(i) ?: continue
+                if ("assistant" == m.optString("role", "").trim().lowercase(Locale.US)) {
+                    val tcs = m.optJSONArray("tool_calls") ?: continue
+                    for (j in 0 until tcs.length()) {
+                        val tc = tcs.optJSONObject(j) ?: continue
+                        val id = tc.optString("id", "").trim()
+                        val fnName = tc.optJSONObject("function")?.optString("name", "")?.trim().orEmpty()
+                        if (id.isNotEmpty() && fnName.isNotEmpty()) callIdToName[id] = fnName
+                    }
+                }
+            }
             for (i in 0 until messages.length()) {
                 val m = messages.optJSONObject(i) ?: continue
                 val role = m.optString("role", "user").trim().lowercase(Locale.US)
@@ -3386,7 +3415,9 @@ object AiModelManager {
                 }
                 if (role == "tool") {
                     val callId = m.optString("tool_call_id", "").trim()
-                    val toolName = m.optString("name", "").trim().ifEmpty { "tool" }
+                    val toolName = m.optString("name", "").trim()
+                        .ifEmpty { callIdToName[callId].orEmpty() }
+                        .ifEmpty { "tool" }
                     val outText = extractOpenAiContentText(m.opt("content"))
                     val toolPart = JSONObject()
                         .put("type", "tool-result")
@@ -4030,7 +4061,7 @@ object AiModelManager {
     private fun sanitizeAnthropicToolId(rawId: String?): String {
         val trimmed = rawId?.trim() ?: ""
         if (trimmed.isEmpty()) {
-            return "toolu_${System.currentTimeMillis()}"
+            return "toolu_0"
         }
         val sb = StringBuilder(trimmed.length)
         for (i in 0 until trimmed.length) {
@@ -4114,6 +4145,40 @@ object AiModelManager {
 
                 if ("assistant" == role) {
                     val blocks = JSONArray()
+                    val thinkingBlocks = msg.optJSONArray("thinking_blocks")
+                    if (thinkingBlocks != null && thinkingBlocks.length() > 0) {
+                        for (tbIdx in 0 until thinkingBlocks.length()) {
+                            val tb = thinkingBlocks.optJSONObject(tbIdx) ?: continue
+                            val tbType = tb.optString("type", "")
+                            if ("redacted_thinking" == tbType) {
+                                val data = tb.optString("data", "").trim()
+                                if (data.isNotEmpty()) {
+                                    blocks.put(JSONObject().put("type", "redacted_thinking").put("data", data))
+                                }
+                            } else if ("thinking" == tbType) {
+                                val sig = tb.optString("signature", "").trim()
+                                if (sig.isNotEmpty()) {
+                                    blocks.put(
+                                        JSONObject()
+                                            .put("type", "thinking")
+                                            .put("thinking", tb.optString("thinking", ""))
+                                            .put("signature", sig)
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        val reasoningSig = msg.optString("reasoning_signature", "").trim()
+                        val reasoningTxt = msg.optString("reasoning_content", "")
+                        if (reasoningSig.isNotEmpty()) {
+                            blocks.put(
+                                JSONObject()
+                                    .put("type", "thinking")
+                                    .put("thinking", reasoningTxt)
+                                    .put("signature", reasoningSig)
+                            )
+                        }
+                    }
                     val text = extractOpenAiTextContent(msg.opt("content"))
                     if (text.isNotEmpty()) {
                         blocks.put(JSONObject().put("type", "text").put("text", text))
@@ -4169,8 +4234,45 @@ object AiModelManager {
             anthropicMessages = shifted
         }
 
+        val lowModelId = model.lowercase(Locale.US)
+        val cacheEnabled = !(prov?.optBoolean("disablePromptCaching", false) ?: false) &&
+            !lowModelId.contains("claude-2") && !lowModelId.contains("claude-instant")
+
         if (systemBuilder.isNotEmpty()) {
-            out.put("system", systemBuilder.toString())
+            if (cacheEnabled) {
+                out.put(
+                    "system",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("type", "text")
+                            .put("text", systemBuilder.toString())
+                            .put("cache_control", JSONObject().put("type", "ephemeral"))
+                    )
+                )
+            } else {
+                out.put("system", systemBuilder.toString())
+            }
+        }
+        if (cacheEnabled && anthropicMessages.length() > 0) {
+            var marked = 0
+            for (mi in anthropicMessages.length() - 1 downTo 0) {
+                val mObj = anthropicMessages.optJSONObject(mi) ?: continue
+                val cArr = mObj.optJSONArray("content") ?: continue
+                var applied = false
+                for (bi in cArr.length() - 1 downTo 0) {
+                    val bObj = cArr.optJSONObject(bi) ?: continue
+                    val bt = bObj.optString("type", "")
+                    if (bt == "text" || bt == "tool_use" || bt == "tool_result" || bt == "image" || bt == "document") {
+                        bObj.put("cache_control", JSONObject().put("type", "ephemeral"))
+                        applied = true
+                        break
+                    }
+                }
+                if (applied) {
+                    marked++
+                    if (marked >= 2) break
+                }
+            }
         }
         out.put("messages", anthropicMessages)
 
@@ -4205,6 +4307,10 @@ object AiModelManager {
                 anthropicTools.put(at)
             }
             if (anthropicTools.length() > 0) {
+                if (cacheEnabled) {
+                    anthropicTools.optJSONObject(anthropicTools.length() - 1)
+                        ?.put("cache_control", JSONObject().put("type", "ephemeral"))
+                }
                 out.put("tools", anthropicTools)
 
                 val tcObj = openAiReq.opt("tool_choice")
@@ -4215,7 +4321,7 @@ object AiModelManager {
                         "required".equals(tcObj, ignoreCase = true) ->
                             out.put("tool_choice", JSONObject().put("type", "any"))
                         "none".equals(tcObj, ignoreCase = true) ->
-                            out.remove("tools")
+                            out.put("tool_choice", JSONObject().put("type", "none"))
                     }
                 } else if (tcObj is JSONObject) {
                     val fn = tcObj.optJSONObject("function")
@@ -4250,6 +4356,14 @@ object AiModelManager {
         )
         if (normEffort.isNotEmpty() && "none" != normEffort) {
             applyEffortToAnthropicRequest(out, normEffort, model, prov)
+        }
+        // Anthropic rejects thinking combined with forced tool_choice (any/tool).
+        if (out.has("thinking")) {
+            val tc = out.optJSONObject("tool_choice")
+            val tcType = tc?.optString("type", "") ?: ""
+            if (tcType == "any" || tcType == "tool") {
+                out.put("tool_choice", JSONObject().put("type", "auto"))
+            }
         }
 
         return out
@@ -4341,7 +4455,12 @@ object AiModelManager {
     }
 
     @JvmStatic
-    internal fun applyEffortToGenAiRequestBody(requestBody: String?, effectiveEffort: String): String? {
+    @JvmOverloads
+    internal fun applyEffortToGenAiRequestBody(
+        requestBody: String?,
+        effectiveEffort: String,
+        actualModelId: String = ""
+    ): String? {
         val eff = AiProfileStore.normalizeEffortValue(effectiveEffort)
         if (eff.isEmpty() || requestBody.isNullOrBlank()) return requestBody
         return try {
@@ -4361,7 +4480,21 @@ object AiModelManager {
                 thinkCfg = JSONObject()
                 genCfg.put("thinkingConfig", thinkCfg)
             }
-            if ("none" == eff) {
+            val lowModel = actualModelId.lowercase(Locale.US).substringAfterLast('/')
+            if (lowModel.startsWith("gemini-3")) {
+                val level = when (eff) {
+                    "minimal", "low" -> "LOW"
+                    "medium" -> "MEDIUM"
+                    "high", "xhigh", "max" -> "HIGH"
+                    else -> "LOW"
+                }
+                thinkCfg.put("thinkingLevel", level)
+                thinkCfg.remove("thinkingBudget")
+            } else if (lowModel.contains("gemini-2.5-pro") && "none" == eff) {
+                // Gemini 2.5 Pro rejects thinkingBudget=0 (HTTP 400); use minimum valid budget.
+                thinkCfg.put("thinkingBudget", 128)
+                thinkCfg.remove("thinkingLevel")
+            } else if ("none" == eff) {
                 thinkCfg.put("thinkingBudget", 0)
             } else {
                 val budget = GeminiWireTranslator.mapEffortToAnthropicBudget(eff, 65536)
@@ -4493,6 +4626,7 @@ object AiModelManager {
 
         val textContent = StringBuilder()
         val reasoningContent = StringBuilder()
+        val thinkingBlocks = JSONArray()
         val toolCalls = JSONArray()
 
         val contentArr = anthResp.optJSONArray("content")
@@ -4501,7 +4635,27 @@ object AiModelManager {
                 val block = contentArr.optJSONObject(i) ?: continue
                 when (block.optString("type", "")) {
                     "text" -> textContent.append(block.optString("text", ""))
-                    "thinking" -> reasoningContent.append(block.optString("thinking", ""))
+                    "thinking" -> {
+                        val th = block.optString("thinking", "")
+                        reasoningContent.append(th)
+                        val sig = block.optString("signature", "").trim()
+                        if (sig.isNotEmpty()) {
+                            thinkingBlocks.put(
+                                JSONObject()
+                                    .put("type", "thinking")
+                                    .put("thinking", th)
+                                    .put("signature", sig)
+                            )
+                        }
+                    }
+                    "redacted_thinking" -> {
+                        val data = block.optString("data", "").trim()
+                        if (data.isNotEmpty()) {
+                            thinkingBlocks.put(
+                                JSONObject().put("type", "redacted_thinking").put("data", data)
+                            )
+                        }
+                    }
                     "tool_use" -> {
                         val input = block.optJSONObject("input")
                         val fn = JSONObject().apply {
@@ -4530,6 +4684,9 @@ object AiModelManager {
             if (reasoningContent.isNotEmpty()) {
                 put("reasoning_content", reasoningContent.toString())
             }
+            if (thinkingBlocks.length() > 0) {
+                put("thinking_blocks", thinkingBlocks)
+            }
             if (toolCalls.length() > 0) {
                 put("tool_calls", toolCalls)
             }
@@ -4550,16 +4707,20 @@ object AiModelManager {
         out.put("choices", JSONArray().put(choice))
 
         val usage = anthResp.optJSONObject("usage")
-        val inTok = usage?.optInt("input_tokens", 0) ?: 0
+        val baseInTok = usage?.optInt("input_tokens", 0) ?: 0
+        val cacheCreateTok = usage?.optInt("cache_creation_input_tokens", 0) ?: 0
+        val cacheReadTok = usage?.optInt("cache_read_input_tokens", 0) ?: 0
+        val inTok = baseInTok + cacheCreateTok + cacheReadTok
         val outTok = usage?.optInt("output_tokens", 0) ?: 0
-        out.put(
-            "usage",
-            JSONObject().apply {
-                put("prompt_tokens", inTok)
-                put("completion_tokens", outTok)
-                put("total_tokens", inTok + outTok)
+        val usageJson = JSONObject().apply {
+            put("prompt_tokens", inTok)
+            put("completion_tokens", outTok)
+            put("total_tokens", inTok + outTok)
+            if (cacheReadTok > 0) {
+                put("prompt_tokens_details", JSONObject().put("cached_tokens", cacheReadTok))
             }
-        )
+        }
+        out.put("usage", usageJson)
 
         return out
     }
@@ -4584,9 +4745,15 @@ object AiModelManager {
         var modelName = fallbackModel ?: ""
         val created = System.currentTimeMillis() / 1000L
         var currentToolCallIndex = -1
+        val blockToToolIndex = HashMap<Int, Int>()
+        val toolIndexSawDelta = HashSet<Int>()
+        val toolIndexInitialInput = HashMap<Int, String>()
         var inputTokens = 0
+        var cachedTokens = 0
         var outputTokens = 0
         var sentRoleChunk = false
+        var sawMessageStop = false
+        var sawTerminalError = false
 
         BufferedReader(
             InputStreamReader(anthropicStream, StandardCharsets.UTF_8),
@@ -4611,7 +4778,11 @@ object AiModelManager {
                             modelName = msg.optString("model", modelName)
                             val usage = msg.optJSONObject("usage")
                             if (usage != null) {
-                                inputTokens = usage.optInt("input_tokens", 0)
+                                val baseIn = usage.optInt("input_tokens", 0)
+                                val cacheCreate = usage.optInt("cache_creation_input_tokens", 0)
+                                val cacheRead = usage.optInt("cache_read_input_tokens", 0)
+                                inputTokens = baseIn + cacheCreate + cacheRead
+                                cachedTokens = cacheRead
                             }
                         }
                         if (!sentRoleChunk) {
@@ -4623,14 +4794,21 @@ object AiModelManager {
 
                     "content_block_start" -> {
                         val block = ev.optJSONObject("content_block")
+                        val evIdx = ev.optInt("index", -1)
                         if (block != null && "tool_use" == block.optString("type")) {
                             currentToolCallIndex++
+                            val tcIdx = currentToolCallIndex
+                            if (evIdx >= 0) blockToToolIndex[evIdx] = tcIdx
+                            val initInput = block.optJSONObject("input")
+                            if (initInput != null && initInput.length() > 0) {
+                                toolIndexInitialInput[tcIdx] = initInput.toString()
+                            }
                             val fn = JSONObject()
                                 .put("name", block.optString("name", ""))
                                 .put("arguments", "")
                             val tc = JSONObject().apply {
-                                put("index", currentToolCallIndex)
-                                put("id", block.optString("id", "call_$currentToolCallIndex"))
+                                put("index", tcIdx)
+                                put("id", block.optString("id", "call_$tcIdx"))
                                 put("type", "function")
                                 put("function", fn)
                             }
@@ -4641,11 +4819,21 @@ object AiModelManager {
                             }
                             delta.put("tool_calls", JSONArray().put(tc))
                             writeOpenAiSseChunk(clientOut, msgId, created, modelName, delta, null, null)
+                        } else if (block != null && "redacted_thinking" == block.optString("type")) {
+                            val data = block.optString("data", "").trim()
+                            if (data.isNotEmpty()) {
+                                val delta = JSONObject().put(
+                                    "thinking_blocks",
+                                    JSONArray().put(JSONObject().put("type", "redacted_thinking").put("data", data))
+                                )
+                                writeOpenAiSseChunk(clientOut, msgId, created, modelName, delta, null, null)
+                            }
                         }
                     }
 
                     "content_block_delta" -> {
                         val d = ev.optJSONObject("delta") ?: continue
+                        val evIdx = ev.optInt("index", -1)
                         when (if (d.isNull("type")) "" else d.optString("type", "")) {
                             "text_delta" -> {
                                 val text = if (d.isNull("text")) "" else d.optString("text", "")
@@ -4673,16 +4861,39 @@ object AiModelManager {
                                 }
                             }
 
+                            "signature_delta" -> {
+                                val sig = if (d.isNull("signature")) "" else d.optString("signature", "")
+                                if (sig.isNotEmpty()) {
+                                    val delta = JSONObject().put("reasoning_signature", sig)
+                                    writeOpenAiSseChunk(clientOut, msgId, created, modelName, delta, null, null)
+                                }
+                            }
+
                             "input_json_delta" -> {
                                 val partialJson = if (d.isNull("partial_json")) "" else d.optString("partial_json", "")
                                 if (partialJson.isNotEmpty()) {
+                                    val tcIdx = blockToToolIndex[evIdx] ?: maxOf(0, currentToolCallIndex)
+                                    toolIndexSawDelta.add(tcIdx)
                                     val fn = JSONObject().put("arguments", partialJson)
                                     val tc = JSONObject()
-                                        .put("index", maxOf(0, currentToolCallIndex))
+                                        .put("index", tcIdx)
                                         .put("function", fn)
                                     val delta = JSONObject().put("tool_calls", JSONArray().put(tc))
                                     writeOpenAiSseChunk(clientOut, msgId, created, modelName, delta, null, null)
                                 }
+                            }
+                        }
+                    }
+
+                    "content_block_stop" -> {
+                        val evIdx = ev.optInt("index", -1)
+                        val tcIdx = blockToToolIndex[evIdx]
+                        if (tcIdx != null && !toolIndexSawDelta.contains(tcIdx)) {
+                            val initJson = toolIndexInitialInput.remove(tcIdx)
+                            if (!initJson.isNullOrEmpty()) {
+                                val fn = JSONObject().put("arguments", initJson)
+                                val tc = JSONObject().put("index", tcIdx).put("function", fn)
+                                writeOpenAiSseChunk(clientOut, msgId, created, modelName, JSONObject().put("tool_calls", JSONArray().put(tc)), null, null)
                             }
                         }
                     }
@@ -4708,20 +4919,38 @@ object AiModelManager {
                                 put("prompt_tokens", inputTokens)
                                 put("completion_tokens", outputTokens)
                                 put("total_tokens", inputTokens + outputTokens)
+                                if (cachedTokens > 0) {
+                                    put("prompt_tokens_details", JSONObject().put("cached_tokens", cachedTokens))
+                                }
                             }
                             writeOpenAiSseChunk(clientOut, msgId, created, modelName, JSONObject(), finishReason, usageObj)
                         }
                     }
 
+                    "message_stop" -> {
+                        sawMessageStop = true
+                    }
+
                     "error" -> {
+                        sawTerminalError = true
                         val errObj = ev.optJSONObject("error")
                         val errMsg = errObj?.optString("message", "Anthropic stream error")
                             ?: "Anthropic stream error"
-                        val delta = JSONObject().put("content", "\n\n[Anthropic Error: $errMsg]")
-                        writeOpenAiSseChunk(clientOut, msgId, created, modelName, delta, "stop", null)
+                        val errPayload = JSONObject().put(
+                            "error",
+                            JSONObject().put("message", errMsg).put("type", "api_error")
+                        )
+                        CloudCodeHybridProxy.writeHttpChunk(
+                            clientOut,
+                            "data: $errPayload\n\n".toByteArray(StandardCharsets.UTF_8)
+                        )
                     }
                 }
             }
+        }
+
+        if (!sawMessageStop && !sawTerminalError) {
+            throw java.io.EOFException("Truncated Anthropic SSE stream (missing message_stop)")
         }
 
         CloudCodeHybridProxy.writeHttpChunk(clientOut, SSE_DONE_BYTES)
@@ -5014,8 +5243,8 @@ object AiModelManager {
             val rawCatalogCtx = CloudCodeHybridProxy.resolveCatalogMaxTokens(
                 realMaxTokens, isLocal, compactLocal
             )
-            // Defensive GenAI EVERGREEN floor (language_server computes MaxTokenLimit = maxTokens - 40000).
-            val pInputLimit = if (rawCatalogCtx < 65536L) 131072L else rawCatalogCtx
+            // Only keep the 131072 floor for managed local / compact mode so real smaller cloud windows stay accurate.
+            val pInputLimit = if ((isLocal || compactLocal) && rawCatalogCtx < 65536L) 131072L else rawCatalogCtx
             val defaultMaxOut = if (isLocal) {
                 minOf(4096L, maxOf(512L, realMaxTokens / 2L))
             } else {
@@ -5448,8 +5677,8 @@ object AiModelManager {
                     "https://api.deepseek.com/v1",
                     "openai",
                     arrayOf(
-                        makeModel("deepseek-chat", "DeepSeek V3 (Chat)", false, true, 64000L, 8192L),
-                        makeModel("deepseek-reasoner", "DeepSeek R1 (Reasoner)", true, true, 64000L, 8192L, listOf("low", "medium", "high"), "medium")
+                        makeModel("deepseek-chat", "DeepSeek V3 (Chat)", false, true, 128000L, 32768L),
+                        makeModel("deepseek-reasoner", "DeepSeek R1 (Reasoner)", true, true, 128000L, 65536L, listOf("low", "medium", "high"), "medium")
                     )
                 )
             )

@@ -667,6 +667,19 @@ func ClassifyHTTPFailure(
 		}
 	}
 	if statusCode == 400 || statusCode == 404 {
+		if statusCode == 400 && strings.Contains(bodyLower, "budget") &&
+			(strings.Contains(bodyLower, "thinking") || strings.Contains(bodyLower, "reasoning") || strings.Contains(bodyLower, "budget_tokens")) &&
+			!structuredCodesMatch(codes, quotaCodes) {
+			// Thinking/reasoning budget validation errors are request-level 400s, not credential exhaustion.
+			return FailoverDecision{
+				ShouldFailover: false,
+				Category:       StatusClientError,
+				CooldownMs:     0,
+				ShortReason:    formatReason(statusCode, "Bad request", preview),
+				StatusCode:     statusCode,
+				Permanent:      false,
+			}
+		}
 		if structuredCodesMatch(codes, quotaCodes) {
 			return FailoverDecision{
 				ShouldFailover: true,

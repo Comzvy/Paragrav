@@ -85,7 +85,7 @@ object CoreEnvironment {
                 " projectsDir=${rm.getProjectsDir().absolutePath}" +
                 " TMPDIR=${appCtx.cacheDir.absolutePath}" +
                 " GOMEMLIMIT=${env[ENV_GOMEMLIMIT]}" +
-                " GOMAXPROCS=${env[ENV_GOMAXPROCS]}" +
+                " GOMAXPROCS=${env[ENV_GOMAXPROCS] ?: "auto"}" +
                 " totalRamMiB=${if (totalRamBytes > 0L) totalRamBytes / (1024L * 1024L) else -1L}"
         )
 
@@ -142,7 +142,6 @@ object CoreEnvironment {
     @JvmStatic
     internal fun applyBuildParallelismDefaults(env: MutableMap<String, String>?) {
         if (env == null) return
-        setIfBlank(env, ENV_GOMAXPROCS, DEFAULT_BUILD_PARALLELISM)
         setIfBlank(env, ENV_CARGO_BUILD_JOBS, DEFAULT_BUILD_PARALLELISM)
         setIfBlank(env, ENV_MAKEFLAGS, DEFAULT_MAKEFLAGS)
         setIfBlank(env, ENV_CMAKE_BUILD_PARALLEL_LEVEL, DEFAULT_BUILD_PARALLELISM)

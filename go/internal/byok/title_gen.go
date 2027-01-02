@@ -80,8 +80,22 @@ func extractSystemInstructionText(req map[string]any) string {
 }
 
 // IsConversationTitleRequest reports whether a Gemini/CloudCode generateContent
-// request came from the upstream conversation title generator.
+// request came from the upstream conversation title generator. Supports both bare
+// Gemini requests and CloudCode `{"model":..., "request":{...}}` envelopes.
 func IsConversationTitleRequest(req map[string]any) bool {
+	if req == nil {
+		return false
+	}
+	inner := req
+	if sub, ok := req["request"].(map[string]any); ok && sub != nil {
+		if extractSystemInstructionText(sub) != "" || sub["contents"] != nil {
+			inner = sub
+		}
+	}
+	return isConversationTitleInner(inner)
+}
+
+func isConversationTitleInner(req map[string]any) bool {
 	if req == nil {
 		return false
 	}
@@ -200,28 +214,40 @@ func rewriteSystemInstructionMap(sysInst map[string]any) map[string]any {
 
 // RewriteConversationTitleRequest rewrites the upstream title-generation prompt
 // in-place on a cloned request map without mutating req. It returns (out, true)
-// when req is a conversation title generation request.
+// when req is a conversation title generation request. Unwraps CloudCode
+// `{"request": ...}` envelopes, strips unused tools/toolConfig, and truncates
+// oversized first-turn user text to save tokens.
 func RewriteConversationTitleRequest(req map[string]any) (map[string]any, bool) {
 	if !IsConversationTitleRequest(req) {
 		return req, false
 	}
 	out := cloneJSONMap(req)
+	target := out
+	if sub, ok := out["request"].(map[string]any); ok && sub != nil {
+		if extractSystemInstructionText(sub) != "" || sub["contents"] != nil {
+			target = sub
+		}
+	}
+	delete(target, "tools")
+	delete(target, "toolConfig")
+	delete(target, "tool_config")
+	truncateTitleContents(target)
 
-	if sysKey := "systemInstruction"; out[sysKey] != nil {
-		if sysInst, ok := out[sysKey].(map[string]any); ok {
-			out[sysKey] = rewriteSystemInstructionMap(sysInst)
+	if sysKey := "systemInstruction"; target[sysKey] != nil {
+		if sysInst, ok := target[sysKey].(map[string]any); ok {
+			target[sysKey] = rewriteSystemInstructionMap(sysInst)
 			return out, true
 		}
 	}
-	if sysKey := "system_instruction"; out[sysKey] != nil {
-		if sysInst, ok := out[sysKey].(map[string]any); ok {
-			out[sysKey] = rewriteSystemInstructionMap(sysInst)
+	if sysKey := "system_instruction"; target[sysKey] != nil {
+		if sysInst, ok := target[sysKey].(map[string]any); ok {
+			target[sysKey] = rewriteSystemInstructionMap(sysInst)
 			return out, true
 		}
 	}
 
 	// Fallback: rewrite the first text part inside single-turn contents.
-	if contents, ok := out["contents"].([]any); ok && len(contents) > 0 {
+	if contents, ok := target["contents"].([]any); ok && len(contents) > 0 {
 		if turn, ok := contents[0].(map[string]any); ok {
 			if parts, ok := turn["parts"].([]any); ok {
 				for i, raw := range parts {
@@ -240,6 +266,51 @@ func RewriteConversationTitleRequest(req map[string]any) (map[string]any, bool) 
 		}
 	}
 	return out, true
+}
+
+func truncateTitleContents(target map[string]any) {
+	if target == nil {
+		return
+	}
+	contents, ok := target["contents"].([]any)
+	if !ok || len(contents) == 0 {
+		return
+	}
+	turn, ok := contents[0].(map[string]any)
+	if !ok || turn == nil {
+		return
+	}
+	parts, ok := turn["parts"].([]any)
+	if !ok {
+		return
+	}
+	const maxTitleContentRunes = 6000
+	budget := maxTitleContentRunes
+	kept := make([]any, 0, len(parts))
+	for _, rawPart := range parts {
+		p, ok := rawPart.(map[string]any)
+		if !ok || p == nil {
+			continue
+		}
+		txt, hasText := p["text"].(string)
+		if !hasText {
+			kept = append(kept, p)
+			continue
+		}
+		runes := []rune(txt)
+		if len(runes) > budget {
+			pCopy := cloneJSONMap(p)
+			pCopy["text"] = string(runes[:budget]) + "\n[... transcript truncated ...]"
+			kept = append(kept, pCopy)
+			budget = 0
+			break
+		}
+		budget -= len(runes)
+		kept = append(kept, p)
+	}
+	if len(kept) > 0 {
+		turn["parts"] = kept
+	}
 }
 
 func collapseWhitespace(s string) string {

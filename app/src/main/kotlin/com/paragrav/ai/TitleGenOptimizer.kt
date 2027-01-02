@@ -102,12 +102,13 @@ object TitleGenOptimizer {
 
     fun isConversationTitleRequest(req: JSONObject?): Boolean {
         if (req == null) return false
-        val sysText = extractSystemInstructionText(req)
+        val target = req.optJSONObject("request") ?: req
+        val sysText = extractSystemInstructionText(target)
         if (sysText.contains(TITLE_POLICY_MARKER)) return true
         if (sysText.contains(TITLE_GEN_SYSTEM_MARKER_1) && sysText.contains(TITLE_GEN_SYSTEM_MARKER_2)) {
             return true
         }
-        val contents = req.optJSONArray("contents")
+        val contents = target.optJSONArray("contents")
         if (contents != null && contents.length() == 1) {
             val turn = contents.optJSONObject(0) ?: return false
             val role = turn.optString("role", "").trim().lowercase(Locale.US)
@@ -182,17 +183,18 @@ object TitleGenOptimizer {
      */
     fun rewriteInPlaceIfTitleRequest(req: JSONObject?): Boolean {
         if (!isConversationTitleRequest(req) || req == null) return false
-        val sysInst = req.optJSONObject("systemInstruction")
+        val target = req.optJSONObject("request") ?: req
+        val sysInst = target.optJSONObject("systemInstruction")
         if (sysInst != null) {
-            req.put("systemInstruction", rewriteSystemInstruction(sysInst))
+            target.put("systemInstruction", rewriteSystemInstruction(sysInst))
             return true
         }
-        val sysInstSnake = req.optJSONObject("system_instruction")
+        val sysInstSnake = target.optJSONObject("system_instruction")
         if (sysInstSnake != null) {
-            req.put("system_instruction", rewriteSystemInstruction(sysInstSnake))
+            target.put("system_instruction", rewriteSystemInstruction(sysInstSnake))
             return true
         }
-        val contents = req.optJSONArray("contents")
+        val contents = target.optJSONArray("contents")
         if (contents != null && contents.length() > 0) {
             val turn = contents.optJSONObject(0)
             val parts = turn?.optJSONArray("parts")
@@ -499,7 +501,6 @@ object TitleGenOptimizer {
 
         val accumulatedText = StringBuilder()
         val preservedThoughtEvents = ArrayList<String>()
-        var lastThoughtParts: JSONArray? = null
         var finishReason = ""
         var usageMetadata: Any? = null
         var modelVersion = ""
@@ -523,7 +524,9 @@ object TitleGenOptimizer {
                 val t = ln.trim()
                 if (t.startsWith("data:")) {
                     dataLines.add(t.substringAfter("data:").trim())
-                } else if (t.isNotEmpty() && !t.startsWith(":")) {
+                } else if (t.isNotEmpty() && !t.startsWith(":") &&
+                    !t.startsWith("event:") && !t.startsWith("id:") && !t.startsWith("retry:")
+                ) {
                     otherLines.add(t)
                 }
             }
@@ -575,7 +578,6 @@ object TitleGenOptimizer {
                 }
             }
             if (hasThoughtPart) {
-                lastThoughtParts = parts
                 preservedThoughtEvents.add("data: $payload\n\n")
             }
             if (otherLines.isNotEmpty()) {
@@ -591,15 +593,6 @@ object TitleGenOptimizer {
         if (sanitized.isEmpty()) return null
 
         val finalParts = JSONArray()
-        if (lastThoughtParts != null) {
-            val thoughtParts = lastThoughtParts
-            for (i in 0 until thoughtParts.length()) {
-                val part = thoughtParts.optJSONObject(i) ?: continue
-                if (part.optBoolean("thought", false)) {
-                    finalParts.put(part)
-                }
-            }
-        }
         finalParts.put(JSONObject().put("text", sanitized))
 
         val finalFinishReason = finishReason.ifEmpty { "STOP" }

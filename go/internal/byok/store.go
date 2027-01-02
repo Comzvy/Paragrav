@@ -133,7 +133,7 @@ func BuildDefaultConfig() map[string]any {
 				"https://generativelanguage.googleapis.com",
 				"genai",
 				[]any{
-					makeDefaultModelWithEfforts("gemini-2.5-pro", "Gemini 2.5 Pro", true, true, 1048576, 65536, []string{"none", "low", "medium", "high"}, "medium"),
+					makeDefaultModelWithEfforts("gemini-2.5-pro", "Gemini 2.5 Pro", true, true, 1048576, 65536, []string{"low", "medium", "high"}, "medium"),
 					makeDefaultModelWithEfforts("gemini-2.5-flash", "Gemini 2.5 Flash", true, true, 1048576, 65536, []string{"none", "low", "medium", "high"}, "medium"),
 					makeDefaultModelWithEfforts("gemini-2.5-flash-lite-preview-06-17", "Gemini 2.5 Flash-Lite", true, true, 1048576, 65536, []string{"none", "low", "medium", "high"}, "medium"),
 					makeDefaultModel("gemini-2.0-flash", "Gemini 2.0 Flash", false, true, 1048576, 8192),
@@ -199,8 +199,8 @@ func BuildDefaultConfig() map[string]any {
 				"https://api.deepseek.com/v1",
 				"openai",
 				[]any{
-					makeDefaultModel("deepseek-chat", "DeepSeek V3 (Chat)", false, true, 64000, 8192),
-					makeDefaultModelWithEfforts("deepseek-reasoner", "DeepSeek R1 (Reasoner)", true, true, 64000, 8192, []string{"low", "medium", "high"}, "medium"),
+					makeDefaultModel("deepseek-chat", "DeepSeek V3 (Chat)", false, true, 128000, 32768),
+					makeDefaultModelWithEfforts("deepseek-reasoner", "DeepSeek R1 (Reasoner)", true, true, 128000, 65536, []string{"low", "medium", "high"}, "medium"),
 				},
 			),
 			"groq": makeDefaultProvider(
@@ -358,7 +358,17 @@ func IsReasoningModelID(id string) bool {
 	if id == "" {
 		return false
 	}
-	lower := strings.ToLower(id)
+	lower := strings.ToLower(strings.TrimSpace(id))
+	if strings.Contains(lower, "-non-reasoning") ||
+		strings.Contains(lower, "non-reasoning") ||
+		strings.Contains(lower, "qwen3-coder") ||
+		strings.Contains(lower, "instruct") ||
+		strings.Contains(lower, "chat-latest") ||
+		strings.Contains(lower, "-image") ||
+		strings.Contains(lower, "-audio") ||
+		strings.Contains(lower, "-tts") {
+		return false
+	}
 	return hasShortOpenAIReasoningToken(lower) ||
 		strings.Contains(lower, "reasoner") ||
 		strings.Contains(lower, "-r1") ||
@@ -368,6 +378,8 @@ func IsReasoningModelID(id string) bool {
 		strings.Contains(lower, "claude-3-7") ||
 		strings.Contains(lower, "claude-sonnet-4") ||
 		strings.Contains(lower, "claude-opus-4") ||
+		strings.Contains(lower, "claude-haiku-4-5") ||
+		strings.Contains(lower, "claude-haiku-4.5") ||
 		strings.Contains(lower, "claude-4") ||
 		strings.Contains(lower, "gemini-2.5") ||
 		strings.Contains(lower, "gemini-3") ||
@@ -380,10 +392,17 @@ func IsReasoningModelID(id string) bool {
 		strings.Contains(lower, "claude-fable") ||
 		strings.Contains(lower, "grok-4") ||
 		strings.Contains(lower, "qwen3") ||
+		strings.Contains(lower, "deepseek-v3.1") ||
+		strings.Contains(lower, "deepseek-v3.2") ||
 		strings.Contains(lower, "deepseek-v4") ||
+		strings.Contains(lower, "kimi-k2.5") ||
 		strings.Contains(lower, "kimi-k3") ||
 		strings.Contains(lower, "glm-4.5") ||
+		strings.Contains(lower, "glm-4.6") ||
+		strings.Contains(lower, "glm-4.7") ||
 		strings.Contains(lower, "glm-5") ||
+		strings.Contains(lower, "minimax-m1") ||
+		strings.Contains(lower, "minimax-m2") ||
 		strings.Contains(lower, "magistral")
 }
 
@@ -557,14 +576,14 @@ func byokModelCostTier(modelID string) int {
 	if m == "" {
 		return 2
 	}
-	for _, heavy := range []string{"reasoner", "thinking", "-r1", "pro", "opus", "o1", "o3", "o4", "gpt-5", "gpt-6", "max"} {
-		if strings.Contains(m, heavy) {
-			return 2
-		}
-	}
 	for _, cheap := range []string{"flash-lite", "nano", "haiku", "mini", "lite"} {
 		if strings.Contains(m, cheap) {
 			return 0
+		}
+	}
+	for _, heavyAlways := range []string{"reasoner", "thinking", "-r1", "pro", "opus", "max"} {
+		if strings.Contains(m, heavyAlways) {
+			return 2
 		}
 	}
 	for _, fast := range []string{"flash", "small", "fast"} {
@@ -1230,6 +1249,9 @@ func normalizeProfileJSON(src map[string]any, defProviders map[string]any, index
 		"models":        models,
 		"enabled":       enabled,
 		"priority":      priority,
+	}
+	if b, ok := src["disablePromptCaching"].(bool); ok {
+		out["disablePromptCaching"] = b
 	}
 	if b, ok := src["managedLocalLlm"].(bool); ok {
 		out["managedLocalLlm"] = b

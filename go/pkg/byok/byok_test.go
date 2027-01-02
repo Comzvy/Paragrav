@@ -169,7 +169,6 @@ func TestFetchModelsRedirectSecurityUTF8PreviewDedupAndQueryURL(t *testing.T) {
 	}
 }
 
-
 func TestParseCommandCodeReasoningEffortsSchema(t *testing.T) {
 	body := `{"data":[
 		{"id":"claude-sonnet-5-6","name":"Claude Sonnet 5.6","type":"chat","reasoningEfforts":["low","medium","high","xhigh","max"]},

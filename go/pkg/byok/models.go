@@ -339,10 +339,22 @@ func capPublishedMaxOutputTokens(outTok, inTok int) int {
 	if inTok > 0 && outTok > inTok {
 		outTok = inTok
 	}
-	if outTok > 32768 {
-		outTok = 32768
-	}
 	return outTok
+}
+
+func defaultDiscoveredAnthropicMaxOutputTokens(modelID string) int {
+	m := strings.ToLower(strings.TrimSpace(modelID))
+	if strings.Contains(m, "claude-3-5-haiku") || strings.Contains(m, "claude-3.5-haiku") {
+		return 8192
+	}
+	if strings.Contains(m, "claude") {
+		if strings.Contains(m, "sonnet-4") || strings.Contains(m, "opus-4") || strings.Contains(m, "claude-4") ||
+			strings.Contains(m, "sonnet-5") || strings.Contains(m, "opus-5") || strings.Contains(m, "claude-5") ||
+			strings.Contains(m, "fable") {
+			return 64000
+		}
+	}
+	return 16384
 }
 
 func parseDiscoveredModels(bodyText string, isAnthropic bool) []DiscoveredModel {
@@ -459,8 +471,12 @@ func appendOpenAIOrAnthropicModels(out []DiscoveredModel, rawArr []any, isAnthro
 		if isAnthropic {
 			defaultCtx = 200000
 		}
+		defaultOut := 16384
+		if isAnthropic {
+			defaultOut = defaultDiscoveredAnthropicMaxOutputTokens(id)
+		}
 		inLimit := intField(m, defaultCtx, "context_length", "context_window", "max_context_length", "maxTokens", "input_token_limit")
-		outLimit := intField(m, 16384, "max_output_tokens", "maxOutputTokens", "max_completion_tokens")
+		outLimit := intField(m, defaultOut, "max_output_tokens", "maxOutputTokens", "max_completion_tokens", "output_token_limit")
 		if topProv, ok := m["top_provider"].(map[string]any); ok {
 			if tpCtx := intField(topProv, 0, "context_length"); tpCtx > 0 {
 				inLimit = tpCtx
@@ -607,7 +623,6 @@ func extractOpenCodeModelEfforts(m map[string]any) []string {
 	}
 	return CanonicalizeEfforts(efforts)
 }
-
 
 // extractEffortListFromAny canonicalizes an effort list supplied either as
 // plain strings ("high", "off", "extra_high") or as objects

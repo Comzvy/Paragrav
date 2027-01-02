@@ -59,22 +59,22 @@ var xaiHTTPClientNoRedirects = &http.Client{
 // XaiCredentials stores credentials returned by official xAI API key validation
 // or OAuth 2.0 + PKCE login (and imported into "xai" BYOK profiles).
 type XaiCredentials struct {
-	AuthMode        string `json:"authMode"` // "api_key" or "oauth"
-	APIKey          string `json:"apiKey"`   // API key or OAuth access token
-	RefreshToken    string `json:"refreshToken,omitempty"`
-	TokenExpiresAt  string `json:"tokenExpiresAt,omitempty"`
-	OAuthClientID   string `json:"oauthClientId,omitempty"`
+	AuthMode          string `json:"authMode"` // "api_key" or "oauth"
+	APIKey            string `json:"apiKey"`   // API key or OAuth access token
+	RefreshToken      string `json:"refreshToken,omitempty"`
+	TokenExpiresAt    string `json:"tokenExpiresAt,omitempty"`
+	OAuthClientID     string `json:"oauthClientId,omitempty"`
 	OAuthClientSecret string `json:"oauthClientSecret,omitempty"`
-	OAuthIssuer     string `json:"oauthIssuer,omitempty"`
+	OAuthIssuer       string `json:"oauthIssuer,omitempty"`
 	OAuthAuthorizeURL string `json:"oauthAuthorizeUrl,omitempty"`
-	OAuthTokenURL   string `json:"oauthTokenUrl,omitempty"`
-	OAuthUserinfoURL string `json:"oauthUserinfoUrl,omitempty"`
-	OAuthScopes     string `json:"oauthScopes,omitempty"`
-	Email           string `json:"email,omitempty"`
-	UserID          string `json:"userId,omitempty"`
-	UserName        string `json:"userName,omitempty"`
-	KeyName         string `json:"keyName,omitempty"`
-	AuthenticatedAt string `json:"authenticatedAt,omitempty"`
+	OAuthTokenURL     string `json:"oauthTokenUrl,omitempty"`
+	OAuthUserinfoURL  string `json:"oauthUserinfoUrl,omitempty"`
+	OAuthScopes       string `json:"oauthScopes,omitempty"`
+	Email             string `json:"email,omitempty"`
+	UserID            string `json:"userId,omitempty"`
+	UserName          string `json:"userName,omitempty"`
+	KeyName           string `json:"keyName,omitempty"`
+	AuthenticatedAt   string `json:"authenticatedAt,omitempty"`
 }
 
 // XaiOAuthEndpoints holds the discovered official OAuth/OIDC endpoints.
@@ -88,14 +88,14 @@ type XaiOAuthEndpoints struct {
 
 // XaiOAuthLoginOptions configures the official loopback OAuth 2.0 + PKCE flow.
 type XaiOAuthLoginOptions struct {
-	Issuer        string
-	ClientID      string
-	ClientSecret  string
-	Scopes        string
-	ModelsURL     string
-	Port          int
-	Timeout       time.Duration
-	OnLoginURL    func(loginURL string)
+	Issuer       string
+	ClientID     string
+	ClientSecret string
+	Scopes       string
+	ModelsURL    string
+	Port         int
+	Timeout      time.Duration
+	OnLoginURL   func(loginURL string)
 }
 
 // XaiTokenRefreshResult holds rotated OAuth tokens returned by RefreshXaiOAuthToken.
@@ -355,13 +355,13 @@ func XaiDefaultModels() []any {
 		makeDefaultModelWithEfforts("grok-4.20-0309-reasoning", "Grok 4.20 Reasoning", true, true, 256000, 65536, []string{"low", "medium", "high", "xhigh"}, "high"),
 		makeDefaultModel("grok-4.20-0309-non-reasoning", "Grok 4.20 Non-Reasoning", false, true, 256000, 65536),
 		makeDefaultModel("grok-3-beta", "Grok 3", false, true, 131072, 16384),
-		makeDefaultModelWithEfforts("grok-3-mini-beta", "Grok 3 Mini (Reasoning)", true, true, 131072, 16384, []string{"low", "medium", "high"}, "medium"),
+		makeDefaultModelWithEfforts("grok-3-mini-beta", "Grok 3 Mini (Reasoning)", true, true, 131072, 16384, []string{"low", "high"}, "low"),
 	}
 }
 
 // ValidateXaiCallbackPort parses and validates an OAuth loopback callback port.
 // Empty or "0" selects an ephemeral port. Explicit ports must be in 1024..65535
-// and must not collide with Paragrav's reserved loopback range 45257..45272.
+// and must not collide with Paragrav's reserved loopback range 45257..45274.
 func ValidateXaiCallbackPort(raw string) (int, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
@@ -382,8 +382,8 @@ func ValidateXaiCallbackPort(raw string) (int, error) {
 	if port < 1024 || port > 65535 {
 		return 0, fmt.Errorf("Invalid OAuth callback port %d: port must be 0 (ephemeral) or in 1024..65535", port)
 	}
-	if port >= 45257 && port <= 45272 {
-		return 0, fmt.Errorf("OAuth callback port %d is reserved by Paragrav (45257..45272); choose another port", port)
+	if port >= 45257 && port <= 45274 {
+		return 0, fmt.Errorf("OAuth callback port %d is reserved by Paragrav (45257..45274); choose another port", port)
 	}
 	return port, nil
 }

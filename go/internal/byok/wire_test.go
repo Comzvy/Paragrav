@@ -950,7 +950,7 @@ func TestPerformanceBottleneckFixes(t *testing.T) {
 
 	// 5. OpenAI gpt-5 uses max_completion_tokens, strips temperature/top_p, omits reasoning_effort:"none" on strict models
 	gpt5Req := map[string]any{
-		"contents": []any{map[string]any{"role": "user", "parts": []any{map[string]any{"text": "Hi"}}}},
+		"contents":         []any{map[string]any{"role": "user", "parts": []any{map[string]any{"text": "Hi"}}}},
 		"generationConfig": map[string]any{"maxOutputTokens": 4096, "temperature": 0.7, "topP": 0.9},
 	}
 	gpt5Out, err := GeminiToOpenAIRequest(gpt5Req, "gpt-5", false, "none", "openai")
@@ -990,7 +990,7 @@ func TestPerformanceBottleneckFixes(t *testing.T) {
 			map[string]any{"role": "model", "parts": []any{map[string]any{"functionCall": map[string]any{"id": "c1", "name": "read_file", "args": map[string]any{}}}}},
 			map[string]any{"role": "user", "parts": []any{map[string]any{"functionResponse": map[string]any{"id": "c1", "name": "read_file", "response": map[string]any{"ok": true}}}}},
 		},
-		"toolConfig": map[string]any{"functionCallingConfig": map[string]any{"mode": "ANY", "allowedFunctionNames": []any{"read_file"}}},
+		"toolConfig":       map[string]any{"functionCallingConfig": map[string]any{"mode": "ANY", "allowedFunctionNames": []any{"read_file"}}},
 		"generationConfig": map[string]any{"responseMimeType": "application/json"},
 	}
 	richOut, err := GeminiToOpenAIRequest(richReq, "gpt-4o", false, "", "openai")

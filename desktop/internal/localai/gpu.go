@@ -260,28 +260,47 @@ func RecommendedGPULayers(modelSizeBytes int64, gpu GPUInfo) int {
 		// GPU detected without VRAM size -> attempt full offload.
 		return 99
 	}
-	// Reserve 768 MB for Windows compositor + KV cache + CUDA workspace.
-	usableMB := availVRAM - 768
+	// Reserve VRAM for Windows compositor + dynamic KV cache + CUDA workspace (scale with VRAM/model size).
+	modelMB := bytesToMB(modelSizeBytes)
+	reserveMB := int64(768)
+	if modelMB > 8192 {
+		reserveMB = 1536
+	} else if modelMB > 4096 {
+		reserveMB = 1024
+	}
+	usableMB := availVRAM - reserveMB
 	if usableMB < 512 {
 		return 0
 	}
 	if modelSizeBytes <= 0 {
 		return 99
 	}
-	modelMB := bytesToMB(modelSizeBytes)
 	// Account for ~15% runtime weight overhead.
 	neededMB := int64(math.Round(float64(modelMB) * 1.15))
 	if neededMB <= usableMB {
 		return 99
 	}
-	// Partial offload proportional to available VRAM (typical 7B-14B models have 28-40 layers).
+	// Partial offload proportional to available VRAM (scale typical layer count by model size).
+	estLayers := 32.0
+	switch {
+	case modelMB >= 18000:
+		estLayers = 64.0
+	case modelMB >= 10000:
+		estLayers = 48.0
+	case modelMB >= 5000:
+		estLayers = 40.0
+	case modelMB >= 2500:
+		estLayers = 32.0
+	default:
+		estLayers = 28.0
+	}
 	ratio := float64(usableMB) / float64(neededMB)
-	layers := int(math.Floor(ratio * 36.0))
+	layers := int(math.Floor(ratio * estLayers))
 	if layers < 4 {
 		layers = 4
 	}
-	if layers > 48 {
-		layers = 48
+	if layers > int(estLayers) {
+		layers = int(estLayers)
 	}
 	return layers
 }

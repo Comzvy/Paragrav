@@ -457,6 +457,7 @@ func (s *ModelStore) defaultConfig(totalRAMMB int64) LocalConfig {
 	if recThreads <= 0 {
 		recThreads = DefaultThreads()
 	}
+	recBatch, recUBatch := RecommendedBatchSizes(gpu, totalRAMMB)
 	return LocalConfig{
 		Port:               s.defaultPort,
 		ContextSize:        RecommendedContextSize(gpu, totalRAMMB),
@@ -467,9 +468,9 @@ func (s *ModelStore) defaultConfig(totalRAMMB int64) LocalConfig {
 		GPULayers:          DefaultGPULayers,
 		FlashAttn:          DefaultFlashAttn,
 		PerfPreset:         DefaultPerfPreset,
-		ThreadsBatch:       DefaultThreadsBatch,
-		BatchSize:          DefaultBatchSize,
-		UBatchSize:         DefaultUBatchSize,
+		ThreadsBatch:       recThreads,
+		BatchSize:          recBatch,
+		UBatchSize:         recUBatch,
 		CacheReuse:         DefaultCacheReuse,
 		MmapMode:           DefaultMmapMode,
 		Mlock:              DefaultMlock,

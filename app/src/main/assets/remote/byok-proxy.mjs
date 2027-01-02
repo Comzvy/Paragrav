@@ -435,11 +435,11 @@ export function pickCheaperTitleModel(cand, currentModelId) {
     const slash = m.lastIndexOf('/');
     if (slash >= 0) m = m.slice(slash + 1);
     if (!m) return 2;
-    for (const heavy of ['reasoner', 'thinking', '-r1', 'pro', 'opus', 'o1', 'o3', 'o4', 'gpt-5', 'gpt-6', 'max']) {
-      if (m.includes(heavy)) return 2;
-    }
     for (const cheap of ['flash-lite', 'nano', 'haiku', 'mini', 'lite']) {
       if (m.includes(cheap)) return 0;
+    }
+    for (const heavy of ['reasoner', 'thinking', '-r1', 'pro', 'opus', 'max']) {
+      if (m.includes(heavy)) return 2;
     }
     for (const fast of ['flash', 'small', 'fast']) {
       if (m.includes(fast)) return 1;
@@ -870,7 +870,7 @@ function normalizeProfileJson(src, defProviders, index) {
     models = deepClone(defProv.models);
   }
 
-  return {
+  const out = {
     id,
     name,
     providerId,
@@ -882,6 +882,15 @@ function normalizeProfileJson(src, defProviders, index) {
     enabled: typeof src.enabled === 'boolean' ? src.enabled : true,
     priority: Number.isFinite(Number(src.priority)) ? Math.trunc(Number(src.priority)) : index,
   };
+  if (typeof src.disablePromptCaching === 'boolean') out.disablePromptCaching = src.disablePromptCaching;
+  if (typeof src.managedLocalLlm === 'boolean') out.managedLocalLlm = src.managedLocalLlm;
+  if (typeof src.compactLocalPrompt === 'boolean') out.compactLocalPrompt = src.compactLocalPrompt;
+  if (Number.isFinite(Number(src.maxLocalTools)) && Number(src.maxLocalTools) > 0) out.maxLocalTools = Math.trunc(Number(src.maxLocalTools));
+  if (Number.isFinite(Number(src.capabilitiesSchemaVersion)) && Number(src.capabilitiesSchemaVersion) > 0) out.capabilitiesSchemaVersion = Math.trunc(Number(src.capabilitiesSchemaVersion));
+  for (const k of ['commandCodeEmail','commandCodeUserId','commandCodeUserName','commandCodeKeyName','commandCodeAuthenticatedAt','commandCodePlanId','openCodeEmail','openCodeUserId','openCodeUserName','openCodeKeyName','openCodeAuthenticatedAt','xaiAuthMode','xaiEmail','xaiUserId','xaiUserName','xaiKeyName','xaiAuthenticatedAt','xaiRefreshToken','xaiTokenExpiresAt']) {
+    if (typeof src[k] === 'string' && src[k].trim()) out[k] = src[k].trim();
+  }
+  return out;
 }
 
 function findProfileJsonInArray(arr, profileId) {
@@ -2368,28 +2377,38 @@ export function normalizeJsonSchemaType(rawType) {
 
 export const MAX_SCHEMA_NESTING_DEPTH = 32;
 
-export function normalizeSchemaTypes(node, depth = 0) {
+export function normalizeSchemaTypes(node, depth = 0, isPropertiesMap = false) {
   if (depth > MAX_SCHEMA_NESTING_DEPTH) {
     // Bail out gracefully on adversarial/recursive tool schemas instead of blowing the stack
     // or recursing without bound on a self-referential object graph.
     throw new Error(`Tool schema nesting depth exceeded ${MAX_SCHEMA_NESTING_DEPTH}`);
   }
   if (Array.isArray(node)) {
-    return node.map((item) => normalizeSchemaTypes(item, depth + 1));
+    return node.map((item) => normalizeSchemaTypes(item, depth + 1, false));
   }
   if (isPlainObject(node)) {
     const dst = {};
     for (const [k, v] of Object.entries(node)) {
       // Never copy prototype-polluting keys out of an upstream/client schema.
       if (isDangerousPropKey(k)) continue;
-      if (k === 'type' && typeof v === 'string') {
-        dst[k] = normalizeJsonSchemaType(v);
-      } else if (k === 'nullable') {
-        // Omit Gemini-specific nullable flag when forwarding to strict OpenAI/Anthropic schemas
+      if (isPropertiesMap) {
+        dst[k] = normalizeSchemaTypes(v, depth + 1, false);
         continue;
-      } else {
-        dst[k] = normalizeSchemaTypes(v, depth + 1);
       }
+      if (k === 'type' && typeof v === 'string') {
+        const normType = normalizeJsonSchemaType(v);
+        dst[k] = node.nullable === true && normType !== 'null' ? [normType, 'null'] : normType;
+      } else if (k === 'nullable' || k === 'propertyOrdering') {
+        // Omit Gemini-specific flags on schema objects (never stripped inside properties maps).
+        continue;
+      } else if ((k === 'properties' || k === '$defs' || k === 'definitions') && isPlainObject(v)) {
+        dst[k] = normalizeSchemaTypes(v, depth + 1, true);
+      } else {
+        dst[k] = normalizeSchemaTypes(v, depth + 1, false);
+      }
+    }
+    if (!isPropertiesMap && dst.type === 'array' && !Object.prototype.hasOwnProperty.call(dst, 'items')) {
+      dst.items = {};
     }
     return dst;
   }
@@ -2642,10 +2661,20 @@ export function openAiUsageToGemini(usage) {
     cached = Number(usage.prompt_tokens_details.cached_tokens ?? 0) || 0;
   }
   if (cached <= 0) {
-    cached = Number(usage.cached_tokens ?? usage.cache_read_input_tokens ?? 0) || 0;
+    cached = Number(usage.prompt_cache_hit_tokens ?? usage.cached_tokens ?? usage.cache_read_input_tokens ?? 0) || 0;
   }
   if (cached > 0) {
     out.cachedContentTokenCount = cached;
+  }
+  let reasoning = Number(usage.reasoning_tokens ?? usage.reasoningTokens ?? usage.thoughtsTokenCount ?? 0) || 0;
+  if (reasoning <= 0 && isPlainObject(usage.completion_tokens_details)) {
+    reasoning = Number(usage.completion_tokens_details.reasoning_tokens ?? 0) || 0;
+  }
+  if (reasoning <= 0 && isPlainObject(usage.output_tokens_details)) {
+    reasoning = Number(usage.output_tokens_details.reasoning_tokens ?? 0) || 0;
+  }
+  if (reasoning > 0) {
+    out.thoughtsTokenCount = reasoning;
   }
   return out;
 }
@@ -2773,13 +2802,14 @@ function titleExtractSystemInstructionText(req) {
 
 export function isConversationTitleRequest(req) {
   if (!isPlainObject(req)) return false;
-  const sysText = titleExtractSystemInstructionText(req);
+  const target = isPlainObject(req.request) ? req.request : req;
+  const sysText = titleExtractSystemInstructionText(target);
   if (sysText.includes(TITLE_POLICY_MARKER)) return true;
   if (sysText.includes(TITLE_GEN_SYSTEM_MARKER_1) && sysText.includes(TITLE_GEN_SYSTEM_MARKER_2)) {
     return true;
   }
-  if (Array.isArray(req.contents) && req.contents.length === 1) {
-    const turn = req.contents[0];
+  if (Array.isArray(target.contents) && target.contents.length === 1) {
+    const turn = target.contents[0];
     if (!isPlainObject(turn)) return false;
     const role = String(turn.role || '').trim().toLowerCase();
     if (role && role !== 'user') return false;
@@ -2839,12 +2869,13 @@ export function rewriteConversationTitleRequest(req) {
     return { request: req, isTitleRequest: false, changed: false };
   }
   const out = JSON.parse(JSON.stringify(req));
-  if (isPlainObject(out.systemInstruction)) {
-    out.systemInstruction = rewriteSystemInstructionObj(out.systemInstruction);
-  } else if (isPlainObject(out.system_instruction)) {
-    out.system_instruction = rewriteSystemInstructionObj(out.system_instruction);
-  } else if (Array.isArray(out.contents) && out.contents.length > 0) {
-    const turn = out.contents[0];
+  const target = isPlainObject(out.request) ? out.request : out;
+  if (isPlainObject(target.systemInstruction)) {
+    target.systemInstruction = rewriteSystemInstructionObj(target.systemInstruction);
+  } else if (isPlainObject(target.system_instruction)) {
+    target.system_instruction = rewriteSystemInstructionObj(target.system_instruction);
+  } else if (Array.isArray(target.contents) && target.contents.length > 0) {
+    const turn = target.contents[0];
     if (isPlainObject(turn) && Array.isArray(turn.parts)) {
       for (const part of turn.parts) {
         if (isPlainObject(part) && typeof part.text === 'string') {
@@ -3298,7 +3329,7 @@ export function geminiToOpenAiRequest(
     stream: Boolean(stream),
   };
   if (stream) {
-    out.stream_options = { include_usage: true };
+    if (!String(actualModelId || '').toLowerCase().includes('mistral')) out.stream_options = { include_usage: true };
   }
 
   const normEffort = normalizeEffortValue(reasoningEffort);
@@ -3494,7 +3525,25 @@ export function geminiToOpenAiRequest(
     }
   }
 
-  if (shouldCacheOpenRouterAnthropic(providerId, actualModelId, profileJson)) {
+  const orCacheEnabled = shouldCacheOpenRouterAnthropic(providerId, actualModelId, profileJson);
+  if (orCacheEnabled) {
+    const markOrContent = (m) => {
+      if (!m || m.role === 'system') return false;
+      if (typeof m.content === 'string' && m.content) {
+        m.content = [{ type: 'text', text: m.content, cache_control: epochCacheControl() }];
+        return true;
+      }
+      if (Array.isArray(m.content)) {
+        for (let i = m.content.length - 1; i >= 0; i--) {
+          const b = m.content[i];
+          if (isPlainObject(b) && b.type === 'text') {
+            b.cache_control = epochCacheControl();
+            return true;
+          }
+        }
+      }
+      return false;
+    };
     for (let i = 0; i < messages.length; i++) {
       const m = messages[i];
       if (m && m.role === 'system' && typeof m.content === 'string' && m.content) {
@@ -3502,17 +3551,8 @@ export function geminiToOpenAiRequest(
         break;
       }
     }
-    if (messages.length >= 2) {
-      const pen = messages[messages.length - 2];
-      if (pen && Array.isArray(pen.content)) {
-        for (let i = pen.content.length - 1; i >= 0; i--) {
-          const b = pen.content[i];
-          if (isPlainObject(b) && b.type === 'text') {
-            b.cache_control = epochCacheControl();
-            break;
-          }
-        }
-      }
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (markOrContent(messages[i])) break;
     }
   }
   out.messages = messages;
@@ -3546,6 +3586,9 @@ export function geminiToOpenAiRequest(
       }
     }
     if (openAiTools.length > 0) {
+      if (orCacheEnabled) {
+        openAiTools[openAiTools.length - 1].cache_control = epochCacheControl();
+      }
       out.tools = openAiTools;
     }
   }
@@ -4098,7 +4141,7 @@ export function geminiToAnthropicRequest(
         const data = typeof inline.data === 'string' ? inline.data : '';
         if (data) {
           const imgBlock = {
-            type: 'image',
+            type: String(mime || '').toLowerCase().includes('pdf') ? 'document' : 'image',
             source: {
               type: 'base64',
               media_type: mime,
@@ -4156,8 +4199,13 @@ export function geminiToAnthropicRequest(
       }
     }
   }
-  if (cacheEnabled && anthMessages.length >= 2) {
-    attachCacheControlToLastBlock(anthMessages, anthMessages.length - 2);
+  if (cacheEnabled && anthMessages.length > 0) {
+    for (let i = anthMessages.length - 1; i >= 0; i--) {
+      if (attachCacheControlToLastBlock(anthMessages, i)) {
+        if (i >= 1) attachCacheControlToLastBlock(anthMessages, i - 1);
+        break;
+      }
+    }
   }
   out.messages = anthMessages;
 
@@ -4199,7 +4247,11 @@ export function geminiToAnthropicRequest(
 
   const anthToolChoice = mapGeminiToolChoice(req, true);
   if (anthToolChoice) {
-    out.tool_choice = anthToolChoice;
+    if (out.thinking && isPlainObject(anthToolChoice) && (anthToolChoice.type === 'any' || anthToolChoice.type === 'tool')) {
+      out.tool_choice = { type: 'auto' };
+    } else {
+      out.tool_choice = anthToolChoice;
+    }
   }
 
   return out;
@@ -4283,6 +4335,7 @@ export async function streamAnthropicSseToCloudCode(upstreamReadable, emitEvent,
   const toolIds = new Map();
   const toolNames = new Map();
   const toolInputJson = new Map();
+  const toolInputInitial = new Map();
   const thinkingSigs = new Map();
   let inputTokens = 0;
   let cacheReadTokens = 0;
@@ -4297,10 +4350,11 @@ export async function streamAnthropicSseToCloudCode(upstreamReadable, emitEvent,
     for (const idx of sortedIndices) {
       const name = toolNames.get(idx);
       const id = toolIds.get(idx);
-      const rawJson = toolInputJson.get(idx) || '{}';
+      const rawJson = toolInputJson.get(idx) || toolInputInitial.get(idx) || '{}';
       toolNames.delete(idx);
       toolIds.delete(idx);
       toolInputJson.delete(idx);
+      toolInputInitial.delete(idx);
       const parsed = parseStrictJsonObject(rawJson);
       if (!parsed.ok) {
         const warn = `[Skipped malformed tool call "${name}": invalid JSON arguments]`;
@@ -4384,6 +4438,11 @@ export async function streamAnthropicSseToCloudCode(upstreamReadable, emitEvent,
           toolIds.set(idx, typeof cb.id === 'string' && cb.id ? cb.id : `toolu_${idx}`);
           toolNames.set(idx, typeof cb.name === 'string' ? cb.name : '');
           toolInputJson.set(idx, '');
+          if (isPlainObject(cb.input) && Object.keys(cb.input).length > 0) {
+            toolInputInitial.set(idx, JSON.stringify(cb.input));
+          } else {
+            toolInputInitial.delete(idx);
+          }
         }
       } else if (type === 'content_block_delta') {
         const idx = Number.isInteger(ev.index) ? ev.index : 0;
@@ -4425,10 +4484,11 @@ export async function streamAnthropicSseToCloudCode(upstreamReadable, emitEvent,
         if (toolNames.has(idx)) {
           const name = toolNames.get(idx);
           const id = toolIds.get(idx);
-          const rawJson = toolInputJson.get(idx) || '{}';
+          const rawJson = toolInputJson.get(idx) || toolInputInitial.get(idx) || '{}';
           toolNames.delete(idx);
           toolIds.delete(idx);
           toolInputJson.delete(idx);
+          toolInputInitial.delete(idx);
           const parsed = parseStrictJsonObject(rawJson);
           if (!parsed.ok) {
             const warn = `[Skipped malformed tool call "${name}": invalid JSON arguments]`;
@@ -5247,6 +5307,7 @@ function buildCatalogModelEntry({
   displayName,
   modelEnumName,
   supportsThinking,
+  supportsImages,
   maxTokens,
   maxOutputTokens,
   tagTitle,
@@ -5254,7 +5315,7 @@ function buildCatalogModelEntry({
 }) {
   const rawMaxTokens = maxTokens > 0 ? maxTokens : 128000;
   // EVERGREEN uses GetDefaultCheckpointConfigForModel (maxTokens - 40000); ensure > 40000 floor.
-  const effectiveMaxTokens = rawMaxTokens <= 40000 ? 131072 : rawMaxTokens;
+  const effectiveMaxTokens = rawMaxTokens <= 40000 ? 65536 : rawMaxTokens;
   const info = {
     displayName,
     model: modelEnumName,
@@ -5264,7 +5325,7 @@ function buildCatalogModelEntry({
     apiProvider: 'API_PROVIDER_GOOGLE_EVERGREEN',
     modelProvider: 'MODEL_PROVIDER_GOOGLE',
     supportsThinking: Boolean(supportsThinking),
-    supportsImages: true,
+    supportsImages: supportsImages !== false,
     recommended: true,
     maxTokens: effectiveMaxTokens,
     // language_server requires maxOutputTokens <= 40000 (MaxTokenLimit = ctx - 40000).
@@ -6138,7 +6199,7 @@ export function createHybridProxyServer(options = {}) {
           }
         });
         upstreamRes.on('end', () => {
-          if (!overflowed) resolve();
+          resolve();
         });
         upstreamRes.on('aborted', () => {
           const err = new Error('Upstream SSE response aborted mid-stream');
@@ -6683,9 +6744,11 @@ export function createHybridProxyServer(options = {}) {
           titleFallbackModel = actualModelId;
           actualModelId = cheaperModel;
           candEfforts = findModelSupportedEfforts(cand, actualModelId);
+        }
+        if (Array.isArray(candEfforts) && candEfforts.length > 0) {
           effectiveEffort = clampEffortForSupported('none', candEfforts);
         } else {
-          effectiveEffort = clampEffortForSupported('none', candEfforts);
+          effectiveEffort = '';
         }
       }
 

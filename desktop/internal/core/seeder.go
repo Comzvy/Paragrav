@@ -136,14 +136,13 @@ func SeedOnboarding(paths *config.Paths, opts SeedOptions) error {
 		return fmt.Errorf("ensure unique installation_uuid: %w", err)
 	}
 
-	agentsCandidates := make([]string, 0, 8)
+	agentsCandidates := make([]string, 0, 4)
 	if trimmed := strings.TrimSpace(opts.ExplicitAgentsPath); trimmed != "" {
 		agentsCandidates = append(agentsCandidates, trimmed)
-	}
-	agentsCandidates = append(agentsCandidates, resolveRepoAgentsPaths()...)
-	if seedDir != "" {
+	} else if seedDir != "" {
 		agentsCandidates = append(agentsCandidates, filepath.Join(seedDir, "AGENTS.md"))
 	}
+	// fall back to lean Windows-specific defaultAgentsMD without injecting Android repo rules
 	if err := seedIfMissing(
 		filepath.Join(paths.GeminiConfigDir, "AGENTS.md"),
 		agentsCandidates,

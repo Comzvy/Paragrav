@@ -1049,9 +1049,9 @@ function getHmShortName(opt) {
 }
 
 function getHmEffortText(opt) {
-  if (!opt) return 'Medium';
+  if (!opt) return 'Default';
   var raw = opt.effortLabel || opt.effort || opt.defaultEffort || '';
-  if (!raw) return 'Medium';
+  if (!raw) return 'Default';
   var s = String(raw);
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
@@ -1274,7 +1274,7 @@ function resolveDefaultModeOption(modeId, families) {
   for (var k = 0; k < keywords.length && !chosen; k++) {
     var kw = keywords[k];
     var hits = families.filter(function (g) {
-      return (g.name + ' ' + (g.options[0] ? g.options[0].modelId : '')).toLowerCase().indexOf(kw) !== -1;
+      return (g.name + ' ' + (pickFamilyPreferredOpt(g) ? pickFamilyPreferredOpt(g).modelId : '')).toLowerCase().indexOf(kw) !== -1;
     });
     if (hits.length) {
       hits.sort(function (a, b) { return poolRank(a) - poolRank(b); });
@@ -1620,6 +1620,11 @@ function resolveHmPresetPair(presetId, oState) {
 }
 
 function callHmSetModels(pv, ev) {
+  try {
+    if (typeof localStorage !== 'undefined' && pv && ev) {
+      localStorage.setItem(AGY_HM_HYBRID_KEY, JSON.stringify({ plannerValue: pv, executorValue: ev, ts: Date.now() }));
+    }
+  } catch (_) {}
   var br = getHmBridge();
   if (!br || typeof br.setModels !== 'function') return;
   try {
@@ -2673,7 +2678,7 @@ function renderHmPickListContent(doc, container, role, oState, query) {
     items.forEach(function (g) {
       var selectedIdx = g.options.findIndex(function (o) { return isHmSameOpt(o, activeOpt); });
       var isSelected = selectedIdx !== -1;
-      var shownOpt = isSelected ? g.options[selectedIdx] : g.options[0];
+      var shownOpt = isSelected ? g.options[selectedIdx] : pickFamilyPreferredOpt(g);
 
       var row = doc.createElement('div');
       row.className = 'agy-hm-row' + (isSelected ? ' is-selected' : '');
@@ -2732,7 +2737,7 @@ function renderHmPickListContent(doc, container, role, oState, query) {
       row.appendChild(right);
       row.addEventListener('click', function (ev) {
         ev.stopPropagation();
-        var chosen = isSelected ? g.options[selectedIdx] : g.options[0];
+        var chosen = isSelected ? g.options[selectedIdx] : pickFamilyPreferredOpt(g);
         if (isModePick) {
           setHmModeOverride(modeId, chosen);
           agyHmState.view = 'modes';

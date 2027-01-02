@@ -86,8 +86,8 @@ type cachedLlamaFlagCaps struct {
 // llama.cpp binaries, supervising llama-server.exe, and synchronizing the
 // `local-huggingface` BYOK profile.
 type Service struct {
-	opts       Options
-	store      *ModelStore
+	opts            Options
+	store           *ModelStore
 	hf              *HFClient
 	installer       *RuntimeInstaller
 	strataInstaller *StrataInstaller
@@ -134,6 +134,7 @@ type Service struct {
 	lastError           string
 	lastActivityMs      int64
 	startedAtMs         int64
+	inFlightRequests    atomic.Int64
 	idleStopCh          chan struct{}
 
 	logMu       sync.Mutex
@@ -248,32 +249,32 @@ func (s *Service) readDeviceResources() (DeviceResources, GPUInfo) {
 	}
 	var totalRAMMB int64
 	dev := DeviceResources{
-		Platform:             runtime.GOOS,
-		Arch:                 arch,
-		GoArch:               runtime.GOARCH,
-		CPUArchLabel:         arch + " CPU",
-		CPUName:              cpuInfo.Name,
-		CPUCores:             cores,
-		LogicalCores:         logicalCores,
-		PhysicalCores:        physicalCores,
-		CPUFeatures:          append([]string(nil), cpuInfo.Features...),
-		GPUDetected:          gpu.Detected,
-		GPUName:              gpu.Name,
-		GPUVendor:            gpu.Vendor,
-		GPUVRAMMB:            vramTotal,
-		VRAMTotalMB:          vramTotal,
-		VRAMFreeMB:           gpu.VRAMFreeMB,
-		VRAMUsedMB:           gpu.VRAMUsedMB,
-		CUDADriverVersion:    gpu.CUDADriverVersion,
-		CUDAReady:            gpu.CUDA,
-		VulkanReady:          gpu.Vulkan,
-		OpenCLReady:          gpu.OpenCL,
-		ROCmReady:            gpu.ROCm,
-		SYCLReady:            gpu.SYCL,
-		NPUDetected:          false,
-		NPUName:              "",
-		NPUVendor:            "",
-		NPUKind:              "none",
+		Platform:          runtime.GOOS,
+		Arch:              arch,
+		GoArch:            runtime.GOARCH,
+		CPUArchLabel:      arch + " CPU",
+		CPUName:           cpuInfo.Name,
+		CPUCores:          cores,
+		LogicalCores:      logicalCores,
+		PhysicalCores:     physicalCores,
+		CPUFeatures:       append([]string(nil), cpuInfo.Features...),
+		GPUDetected:       gpu.Detected,
+		GPUName:           gpu.Name,
+		GPUVendor:         gpu.Vendor,
+		GPUVRAMMB:         vramTotal,
+		VRAMTotalMB:       vramTotal,
+		VRAMFreeMB:        gpu.VRAMFreeMB,
+		VRAMUsedMB:        gpu.VRAMUsedMB,
+		CUDADriverVersion: gpu.CUDADriverVersion,
+		CUDAReady:         gpu.CUDA,
+		VulkanReady:       gpu.Vulkan,
+		OpenCLReady:       gpu.OpenCL,
+		ROCmReady:         gpu.ROCm,
+		SYCLReady:         gpu.SYCL,
+		NPUDetected:       false,
+		NPUName:           "",
+		NPUVendor:         "",
+		NPUKind:           "none",
 	}
 	if s.opts.Win32 != nil {
 		storagePath := ""
@@ -369,53 +370,53 @@ func (s *Service) GetStateJSON(ctx context.Context) string {
 
 	strataSrvState, strataLoadedShape, strataLastErr := s.strataServerSnapshot()
 	runtimeObj := map[string]any{
-		"platform":             dev.Platform,
-		"arch":                 dev.Arch,
-		"cpuArchLabel":         dev.CPUArchLabel,
-		"acceleratorSummary":   accelSummary,
-		"installed":            rtDisc.LlamaServerInstalled,
-		"llamaInstalled":       rtDisc.LlamaServerInstalled,
-		"llamaBackend":         rtDisc.LlamaBackend,
-		"llamaVersion":         rtDisc.LlamaVersion,
-		"installing":           s.installing.Load(),
-		"installStatus":        s.installStatusSnapshot(),
-		"binaryPath":           rtDisc.LlamaServerPath,
-		"managedDir":           ManagedLlamaDir(s.opts.Paths),
-		"cudaReady":            gpu.CUDA,
-		"cudaDriverVersion":    gpu.CUDADriverVersion,
-		"vramTotalMb":          dev.VRAMTotalMB,
-		"vramFreeMb":           dev.VRAMFreeMB,
-		"vramUsedMb":           dev.VRAMUsedMB,
-		"recommendedBackend":   recBackend,
-		"recommendedGpuLayers": recGPULayers,
-		"recommendedCtxSize":   recCtxSize,
-		"recommendedThreads":   dev.RecommendedThreads,
-		"recommendedBatchSize": dev.RecommendedBatchSize,
+		"platform":              dev.Platform,
+		"arch":                  dev.Arch,
+		"cpuArchLabel":          dev.CPUArchLabel,
+		"acceleratorSummary":    accelSummary,
+		"installed":             rtDisc.LlamaServerInstalled,
+		"llamaInstalled":        rtDisc.LlamaServerInstalled,
+		"llamaBackend":          rtDisc.LlamaBackend,
+		"llamaVersion":          rtDisc.LlamaVersion,
+		"installing":            s.installing.Load(),
+		"installStatus":         s.installStatusSnapshot(),
+		"binaryPath":            rtDisc.LlamaServerPath,
+		"managedDir":            ManagedLlamaDir(s.opts.Paths),
+		"cudaReady":             gpu.CUDA,
+		"cudaDriverVersion":     gpu.CUDADriverVersion,
+		"vramTotalMb":           dev.VRAMTotalMB,
+		"vramFreeMb":            dev.VRAMFreeMB,
+		"vramUsedMb":            dev.VRAMUsedMB,
+		"recommendedBackend":    recBackend,
+		"recommendedGpuLayers":  recGPULayers,
+		"recommendedCtxSize":    recCtxSize,
+		"recommendedThreads":    dev.RecommendedThreads,
+		"recommendedBatchSize":  dev.RecommendedBatchSize,
 		"recommendedUbatchSize": dev.RecommendedUBatchSize,
-		"ollamaInstalled":      rtDisc.OllamaInstalled,
-		"ollamaBinaryPath":     rtDisc.OllamaBinaryPath,
-		"ollamaRunning":        rtDisc.OllamaRunning,
-		"ollamaBaseUrl":        rtDisc.OllamaBaseURL,
-		"ollamaModels":         rtDisc.OllamaModels,
-		"strataInstalled":      rtDisc.StrataInstalled,
-		"strataBinaryPath":     rtDisc.StrataBinaryPath,
-		"strataVersion":        rtDisc.StrataVersion,
-		"strataRunning":        rtDisc.StrataRunning,
-		"strataAuthRequired":   rtDisc.StrataAuthRequired,
-		"strataBaseUrl":        rtDisc.StrataBaseURL,
-		"strataModels":         rtDisc.StrataModels,
-		"strataShapes":         rtDisc.StrataShapes,
-		"strataInstalling":     s.strataInstalling.Load(),
-		"strataInstallStatus":  s.strataInstallStatusSnapshot(),
-		"strataServerState":    strataSrvState,
-		"strataLoadedShape":    strataLoadedShape,
-		"strataLastError":      strataLastErr,
-		"gpu":                  gpu,
-		"backends":             backends,
-		"scanDirs":             scanDirs,
-		"modelsDir":            modelsDir,
-		"linkerError":          "",
-		"needsRepair":          false,
+		"ollamaInstalled":       rtDisc.OllamaInstalled,
+		"ollamaBinaryPath":      rtDisc.OllamaBinaryPath,
+		"ollamaRunning":         rtDisc.OllamaRunning,
+		"ollamaBaseUrl":         rtDisc.OllamaBaseURL,
+		"ollamaModels":          rtDisc.OllamaModels,
+		"strataInstalled":       rtDisc.StrataInstalled,
+		"strataBinaryPath":      rtDisc.StrataBinaryPath,
+		"strataVersion":         rtDisc.StrataVersion,
+		"strataRunning":         rtDisc.StrataRunning,
+		"strataAuthRequired":    rtDisc.StrataAuthRequired,
+		"strataBaseUrl":         rtDisc.StrataBaseURL,
+		"strataModels":          rtDisc.StrataModels,
+		"strataShapes":          rtDisc.StrataShapes,
+		"strataInstalling":      s.strataInstalling.Load(),
+		"strataInstallStatus":   s.strataInstallStatusSnapshot(),
+		"strataServerState":     strataSrvState,
+		"strataLoadedShape":     strataLoadedShape,
+		"strataLastError":       strataLastErr,
+		"gpu":                   gpu,
+		"backends":              backends,
+		"scanDirs":              scanDirs,
+		"modelsDir":             modelsDir,
+		"linkerError":           "",
+		"needsRepair":           false,
 		"npu": map[string]any{
 			"hardwareDetected": false,
 			"name":             "",
@@ -532,10 +533,10 @@ func (s *Service) ScanLocalModels(ctx context.Context) string {
 		scannedRoot = s.opts.Paths.ModelsDir
 	}
 	return marshalJSONString(map[string]any{
-		"ok":            true,
-		"scannedRoot":   scannedRoot,
-		"scannedDirs":   scanDirs,
-		"files":         files,
+		"ok":                 true,
+		"scannedRoot":        scannedRoot,
+		"scannedDirs":        scanDirs,
+		"files":              files,
 		"ollamaRunning":      rtDisc.OllamaRunning,
 		"ollamaModels":       rtDisc.OllamaModels,
 		"strataInstalled":    rtDisc.StrataInstalled,
@@ -976,6 +977,8 @@ type LlamaFlagCaps struct {
 	HasFlashAttn       bool
 	FlashAttnTakesArg  bool
 	HasReasoningBudget bool
+	HasParallel        bool
+	HasReasoningFormat bool
 }
 
 // LlamaLaunchOptions captures the full set of desktop-optimized llama-server.exe parameters.
@@ -1017,6 +1020,8 @@ func ParseLlamaHelpFlags(helpText string) LlamaFlagCaps {
 		HasJinja:           strings.Contains(low, "--jinja"),
 		HasFlashAttn:       strings.Contains(low, "--flash-attn"),
 		HasReasoningBudget: strings.Contains(low, "--reasoning-budget"),
+		HasParallel:        strings.Contains(low, "--parallel") || strings.Contains(low, "-np"),
+		HasReasoningFormat: strings.Contains(low, "--reasoning-format"),
 	}
 	if caps.HasFlashAttn {
 		for _, line := range strings.Split(low, "\n") {
@@ -1112,20 +1117,34 @@ func BuildOptimizedLlamaServerArgs(opts LlamaLaunchOptions, caps LlamaFlagCaps) 
 	if opts.ThreadsBatch > 0 && (!caps.Probed || caps.HasThreadsBatch) {
 		args = append(args, "--threads-batch", strconv.Itoa(opts.ThreadsBatch))
 	}
-	if (!caps.Probed || caps.HasBatchSize) {
+	if !caps.Probed || caps.HasBatchSize {
 		args = append(args, "--batch-size", strconv.Itoa(batchSize))
 	}
-	if (!caps.Probed || caps.HasUBatchSize) {
+	if !caps.Probed || caps.HasUBatchSize {
 		args = append(args, "--ubatch-size", strconv.Itoa(ubatchSize))
 	}
 	if opts.CacheReuse > 0 && (!caps.Probed || caps.HasCacheReuse) {
 		args = append(args, "--cache-reuse", strconv.Itoa(ClampCacheReuse(opts.CacheReuse)))
 	}
+	// Always pin --parallel 1 so a single slot reuses its KV cache across turns and never starves RAM.
+	if !caps.Probed || caps.HasParallel {
+		args = append(args, "--parallel", "1")
+	}
+	// V-cache quantization (q8_0/q4_0) requires Flash Attention enabled on many llama.cpp builds.
+	allowVQuant := strings.EqualFold(strings.TrimSpace(opts.KVCacheQuant), "") || opts.KVCacheQuant == "f16" || opts.FlashAttn
 	if opts.KVCacheQuant != "" {
 		if !caps.Probed || caps.HasCacheTypeLong {
-			args = append(args, "--cache-type-k", opts.KVCacheQuant, "--cache-type-v", opts.KVCacheQuant)
+			if allowVQuant {
+				args = append(args, "--cache-type-k", opts.KVCacheQuant, "--cache-type-v", opts.KVCacheQuant)
+			} else {
+				args = append(args, "--cache-type-k", opts.KVCacheQuant)
+			}
 		} else {
-			args = append(args, "-ctk", opts.KVCacheQuant, "-ctv", opts.KVCacheQuant)
+			if allowVQuant {
+				args = append(args, "-ctk", opts.KVCacheQuant, "-ctv", opts.KVCacheQuant)
+			} else {
+				args = append(args, "-ctk", opts.KVCacheQuant)
+			}
 		}
 	}
 	if !caps.Probed || caps.HasNGPULayersLong {
@@ -1162,8 +1181,11 @@ func BuildOptimizedLlamaServerArgs(opts LlamaLaunchOptions, caps LlamaFlagCaps) 
 	if !caps.Probed || caps.HasJinja {
 		args = append(args, "--jinja")
 	}
-	if opts.ReasoningBudget != 0 && (!caps.Probed || caps.HasReasoningBudget) {
+	if (!caps.Probed || caps.HasReasoningBudget) && opts.ReasoningBudget >= -1 {
 		args = append(args, "--reasoning-budget", strconv.Itoa(ClampReasoningBudget(opts.ReasoningBudget)))
+	}
+	if !caps.Probed || caps.HasReasoningFormat {
+		args = append(args, "--reasoning-format", "none")
 	}
 	return args
 }
@@ -1894,6 +1916,24 @@ func (s *Service) recordServerError(modelID, errMsg string) {
 	})
 }
 
+// BeginRequest increments the active inference counter and returns a release closure
+// so the idle watcher never terminates llama-server during an active request.
+func (s *Service) BeginRequest() func() {
+	s.inFlightRequests.Add(1)
+	s.srvMu.Lock()
+	s.lastActivityMs = time.Now().UnixMilli()
+	s.srvMu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			s.inFlightRequests.Add(-1)
+			s.srvMu.Lock()
+			s.lastActivityMs = time.Now().UnixMilli()
+			s.srvMu.Unlock()
+		})
+	}
+}
+
 func (s *Service) startIdleWatcherLocked(idleTimeoutSec int) {
 	if s.idleStopCh != nil {
 		close(s.idleStopCh)
@@ -1916,6 +1956,11 @@ func (s *Service) startIdleWatcherLocked(idleTimeoutSec int) {
 				if s.proc == nil || !s.proc.isAlive() {
 					s.srvMu.Unlock()
 					return
+				}
+				if s.inFlightRequests.Load() > 0 {
+					s.lastActivityMs = time.Now().UnixMilli()
+					s.srvMu.Unlock()
+					continue
 				}
 				idleMs := time.Now().UnixMilli() - s.lastActivityMs
 				if s.lastActivityMs > 0 && idleMs >= int64(idleTimeoutSec)*1000 {
@@ -2067,22 +2112,21 @@ func (s *Service) SaveSettingsJSON(settingsJSON string) string {
 	if !runningNow {
 		s.activePort = updatedCfg.Port
 	}
-	liveMismatch := runningNow && (
-		(s.effectiveCtxSize > 0 && s.effectiveCtxSize != updatedCfg.ContextSize) ||
-			(s.loadedThreads > 0 && s.loadedThreads != updatedCfg.Threads) ||
-			s.loadedThreadsBatch != updatedCfg.ThreadsBatch ||
-			s.loadedBatchSize != updatedCfg.BatchSize ||
-			s.loadedUBatchSize != updatedCfg.UBatchSize ||
-			(s.activePort > 0 && s.activePort != updatedCfg.Port) ||
-			s.loadedReasoningBudg != updatedCfg.ReasoningBudget ||
-			s.requestedGPULayers != updatedCfg.GPULayers ||
-			s.loadedFlashAttn != updatedCfg.FlashAttn ||
-			!strings.EqualFold(s.loadedFlashAttnMode, updatedCfg.FlashAttnMode) ||
-			s.loadedCacheReuse != updatedCfg.CacheReuse ||
-			!strings.EqualFold(s.loadedMmapMode, updatedCfg.MmapMode) ||
-			s.loadedMlock != updatedCfg.Mlock ||
-			(s.loadedKVQuant != "" && !strings.EqualFold(s.loadedKVQuant, updatedCfg.KVCacheQuant)) ||
-			(s.loadedBackend != "" && !strings.EqualFold(s.loadedBackend, updatedCfg.Backend)))
+	liveMismatch := runningNow && ((s.effectiveCtxSize > 0 && s.effectiveCtxSize != updatedCfg.ContextSize) ||
+		(s.loadedThreads > 0 && s.loadedThreads != updatedCfg.Threads) ||
+		s.loadedThreadsBatch != updatedCfg.ThreadsBatch ||
+		s.loadedBatchSize != updatedCfg.BatchSize ||
+		s.loadedUBatchSize != updatedCfg.UBatchSize ||
+		(s.activePort > 0 && s.activePort != updatedCfg.Port) ||
+		s.loadedReasoningBudg != updatedCfg.ReasoningBudget ||
+		s.requestedGPULayers != updatedCfg.GPULayers ||
+		s.loadedFlashAttn != updatedCfg.FlashAttn ||
+		!strings.EqualFold(s.loadedFlashAttnMode, updatedCfg.FlashAttnMode) ||
+		s.loadedCacheReuse != updatedCfg.CacheReuse ||
+		!strings.EqualFold(s.loadedMmapMode, updatedCfg.MmapMode) ||
+		s.loadedMlock != updatedCfg.Mlock ||
+		(s.loadedKVQuant != "" && !strings.EqualFold(s.loadedKVQuant, updatedCfg.KVCacheQuant)) ||
+		(s.loadedBackend != "" && !strings.EqualFold(s.loadedBackend, updatedCfg.Backend)))
 	s.srvMu.Unlock()
 
 	_ = s.SyncBYOKProfile()
@@ -2404,7 +2448,7 @@ func (s *Service) serverStatusMapLocked() map[string]any {
 		"fallbackReason":       "",
 		"effectiveContextSize": s.effectiveCtxSize,
 		"reasoningBudget":      s.loadedReasoningBudg,
-		"inFlightRequests":     0,
+		"inFlightRequests":     s.inFlightRequests.Load(),
 		"lastActivityMs":       s.lastActivityMs,
 		"startedAtMs":          s.startedAtMs,
 		"lastError":            s.lastError,

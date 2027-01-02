@@ -223,30 +223,39 @@ func loadDesktopByokModelEntries(byokFile string) []opencode.ModelEntry {
 		return nil
 	}
 	type profile struct {
-		ID                string   `json:"id"`
-		Name              string   `json:"name"`
-		ProviderID        string   `json:"providerId"`
-		Enabled           *bool    `json:"enabled"`
-		BaseURL           string   `json:"baseUrl"`
-		APIKey            string   `json:"apiKey"`
-		HasCustomHeaders  bool     `json:"hasCustomHeaders"`
-		CustomHeaders     map[string]string `json:"customHeaders"`
-		WireProtocol      string   `json:"wireProtocol"`
-		EnabledModelIDs   []string `json:"enabledModelIds"`
-		AllModelIDs       []string `json:"allModelIds"`
-		Models            []struct {
+		ID               string            `json:"id"`
+		Name             string            `json:"name"`
+		ProviderID       string            `json:"providerId"`
+		Enabled          *bool             `json:"enabled"`
+		BaseURL          string            `json:"baseUrl"`
+		APIKey           string            `json:"apiKey"`
+		HasCustomHeaders bool              `json:"hasCustomHeaders"`
+		CustomHeaders    map[string]string `json:"customHeaders"`
+		WireProtocol     string            `json:"wireProtocol"`
+		EnabledModelIDs  []string          `json:"enabledModelIds"`
+		AllModelIDs      []string          `json:"allModelIds"`
+		Models           []struct {
 			ModelID string `json:"modelId"`
 			ID      string `json:"id"`
 			Enabled *bool  `json:"enabled"`
 		} `json:"models"`
 	}
+	// Unwrap LocalStateEnvelope {"state": {...}} when present.
+	var top map[string]any
+	if json.Unmarshal(raw, &top) == nil && top != nil {
+		if state, ok := top["state"].(map[string]any); ok && state != nil {
+			if stateBytes, mErr := json.Marshal(state); mErr == nil {
+				raw = stateBytes
+			}
+		}
+	}
 	var cfg struct {
-		Enabled           *bool     `json:"enabled"`
-		ActiveProfileID   string    `json:"activeProfileId"`
-		ActiveProvider    string    `json:"activeProvider"`
-		MultiProviderMode bool      `json:"multiProviderMode"`
-		Profiles          []profile `json:"profiles"`
-		Providers         []profile `json:"providers"`
+		Enabled           *bool              `json:"enabled"`
+		ActiveProfileID   string             `json:"activeProfileId"`
+		ActiveProvider    string             `json:"activeProvider"`
+		MultiProviderMode bool               `json:"multiProviderMode"`
+		Profiles          []profile          `json:"profiles"`
+		Providers         map[string]profile `json:"providers"`
 	}
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		return nil

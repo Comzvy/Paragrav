@@ -4,6 +4,21 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.6-rc.24
+
+Paragrav `v1.1.6-rc.24` (`versionCode 74`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.6-rc.23`, `v1.1.6-rc.22`, `v1.1.5`, and earlier `v1.x` releases.
+
+- **AI Telemetry & Observatory v2 (`b163ac9`, `dfba6a3`, `e44f3a1`, `cfa8ba0`):**
+  - Redesigned AI Telemetry & Observatory v2 (Hybrid Unified v2) across Go, Android Kotlin, and WebView UI with richer reasoning/cache/latency breakdowns and CommandCode prompt-cache token extraction.
+  - Made `telExtractReasoningTokens` self-contained in `telemetry.go` and updated SSE thinking test seeding.
+- **Cross-Platform AI Bottleneck, Token-Waste & Wire-Parity Fixes (`7c6c126`, `bdfdeae`, `ea3c295`):**
+  - **Shared Go BYOK & Catalog (`go/`):** Fixed `byokModelCostTier` ordering, preserved `disablePromptCaching`, expanded `IsReasoningModelID` accuracy, updated DeepSeek/Grok defaults, lifted the 32K output clamp, added deterministic 40-char tool-call ID caps, rolling Anthropic/OpenRouter Claude prompt caching, PDF `document` mapping, active-tool-loop-only reasoning replay, Mistral `stream_options` guard, CommandCode TTL static workspace cache, local `/props` TTL cache, HTTP `529` & thinking-budget `400` handling, and race-safe async telemetry persistence.
+  - **Android Kotlin Proxy, Local AI & LiteRT-LM (`app/`):** Added X.AI token refresh and `Accept-Encoding: identity` on `/v1/chat/completions`, real tool-name mapping in CommandCode requests, Anthropic prompt caching/thinking round-trip/cache-token usage/EOF guards, CloudCode envelope unwrapping & duplicate thought cleanup in `TitleGenOptimizer.kt`, async `AiTelemetryStore` disk writes, single-candidate transient retry (5xx/529) & dynamic metadata stripping in cache session keys, big.LITTLE-aware thread defaults, Flash Attention guard for quantized `-ctv`, and LiteRT-LM usage reporting + HTTP `400` overflow handling.
+  - **Windows Desktop (`desktop/`):** Unified `paragrav-local` routing through the gateway port (with `localAIPort` fallback), preserved `reasoning_effort` on non-official DeepSeek routes, added `inFlightRequests`/`BeginRequest()` idle-watcher protection, size-aware VRAM/layer estimation in `gpu.go`, decoupled Strata process lifetime from short RPC contexts with readiness probing, `signature_delta` forwarding, and leaner default `AGENTS.md` seeding.
+  - **Remote BYOK Proxy, Web UI & Rules:** Protected literal `"nullable"` schema parameters in `byok-proxy.mjs`, preserved initial `cb.input` on Anthropic tool streams, unwrapped CloudCode title envelopes, replaced `g.options[0]` with `pickFamilyPreferredOpt`, persisted Hybrid model selections in `localStorage`, fixed `'Default'` effort labels for non-thinking models, and trimmed seeded `AGENTS.md` overhead.
+
+---
+
 ## v1.1.6-rc.23
 
 Paragrav `v1.1.6-rc.23` (`versionCode 73`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.6-rc.22`, `v1.1.6-rc.21`, `v1.1.5`, and earlier `v1.x` releases.

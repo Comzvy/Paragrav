@@ -3261,7 +3261,7 @@ func parseSSELineTelemetry(line []byte) sseTelemetryInfo {
 			}
 		}
 		if reasTok == 0 {
-			reasTok = ccExtractReasoningTokens(usage)
+			reasTok = telExtractReasoningTokens(usage)
 		}
 		totTok, _ := asInt(usage["total_tokens"])
 		info.usage.InputTokens = int64(inTok)
@@ -3465,4 +3465,31 @@ func inspectSSEChunk(line []byte) (hasThinking, hasVisible bool, finishReason st
 		}
 	}
 	return hasThinking, hasVisible, finishReason
+}
+
+
+func telExtractReasoningTokens(usage map[string]any) int {
+	if usage == nil {
+		return 0
+	}
+	for _, key := range []string{"reasoning_tokens", "reasoningTokens", "thoughtsTokenCount"} {
+		if v, ok := asInt(usage[key]); ok && v > 0 {
+			return v
+		}
+	}
+	for _, detailsKey := range []string{"completion_tokens_details", "output_tokens_details", "outputTokenDetails"} {
+		if details, ok := usage[detailsKey].(map[string]any); ok && details != nil {
+			for _, key := range []string{"reasoning_tokens", "reasoningTokens", "thinking_tokens", "thinkingTokens"} {
+				if v, ok := asInt(details[key]); ok && v > 0 {
+					return v
+				}
+			}
+		}
+	}
+	if raw, ok := usage["raw"].(map[string]any); ok && raw != nil {
+		if v := telExtractReasoningTokens(raw); v > 0 {
+			return v
+		}
+	}
+	return 0
 }

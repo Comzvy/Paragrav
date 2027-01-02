@@ -1558,7 +1558,7 @@ func PatchMobileProjectSettings(content string) (string, bool) {
 	v2431XecWs := `p.map(H=>I.createElement(I.Fragment,{key:H.section},I.createElement(lYc,{text:fHc(H.section)}),H.screens.map(M=>I.createElement(kYc,{key:M,text:M,label:c(M),onClick:()=>{C(M);r.push(M)}})))),`
 	if !strings.Contains(content, "_agPid=") && strings.Contains(content, v2431XecHdr) && strings.Contains(content, v2431XecWs) {
 		projHook := `var _agCtxPid=Ll(bF);var _agSelPid=Ll(aF);var _agPid=_agCtxPid||_agSelPid;` +
-			`var _agHideProjs=!!f.get("settings")?.hideProjects;` +
+			`var _agHideProjs=!!wk().get("settings")?.hideProjects;` +
 			`var _agApIds=Ll(To);` +
 			`var _agProjRaw=Ol(Vn().projectsStateProvider);` +
 			`var _agArchived=W0c();` +
@@ -1580,7 +1580,7 @@ func PatchMobileProjectSettings(content string) (string, bool) {
 
 	if !strings.Contains(content, "_agPid=") && strings.Contains(content, v243XecHdr) && strings.Contains(content, v243XecWs) {
 		projHook := `var _agCtxPid=Ml(cF);var _agSelPid=Ml(bF);var _agPid=_agCtxPid||_agSelPid;` +
-			`var _agHideProjs=!!f.get("settings")?.hideProjects;` +
+			`var _agHideProjs=!!qk().get("settings")?.hideProjects;` +
 			`var _agApIds=Ml(Uo);` +
 			`var _agProjRaw=Pl(Wn().projectsStateProvider);` +
 			`var _agArchived=U0c();` +

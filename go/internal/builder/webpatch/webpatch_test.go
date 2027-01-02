@@ -591,3 +591,52 @@ func TestPatchSideQuestionInsert(t *testing.T) {
 		t.Fatal("unseen snippet must not receive __agSideQuestionInsertPatch marker")
 	}
 }
+
+func TestPatchMobileProjectSettingsUsesFeatureHook(t *testing.T) {
+	// v2.43.1 nYc (mobile settings navigation drawer) overwrites `f` with navHeading.
+	v2431Snippet := `function nYc({isOpen:a=!0,announcementState:b="ready"}={}){` +
+		`var c=dYc(),d=Kl(),f=wk(),g=f.settings.isScreenVisible("Provide Feedback");` +
+		`f=f.get("settings")?.navHeading;` +
+		`t=r.path.length;q=t===0;var y=r.path[0]??r.exiting[0],A=y?.startsWith("workspace:"),{navigateToScreen:C}=sW(),` +
+		`z=()=>{u!==void 0&&d(YE(void 0));r.pop()},B=` +
+		`p.map(H=>I.createElement(I.Fragment,{key:H.section},I.createElement(lYc,{text:fHc(H.section)}),` +
+		`H.screens.map(M=>I.createElement(kYc,{key:M,text:M,label:c(M),onClick:()=>{C(M);r.push(M)}})))),`
+	patched2431, mod2431 := PatchMobileProjectSettings(v2431Snippet)
+	if !mod2431 {
+		t.Fatal("expected PatchMobileProjectSettings to patch v2.43.1 nYc snippet")
+	}
+	if !strings.Contains(patched2431, `var _agHideProjs=!!wk().get("settings")?.hideProjects;`) {
+		t.Fatalf("v2.43.1 patched snippet missing safe feature hook; got: %s", patched2431)
+	}
+	if strings.Contains(patched2431, `!!f.get("settings")`) {
+		t.Fatalf("v2.43.1 patched snippet must not call .get() on overwritten f; got: %s", patched2431)
+	}
+	if !strings.Contains(patched2431, `f=f.get("settings")?.navHeading;`) {
+		t.Fatalf("v2.43.1 patched snippet must preserve upstream navHeading assignment; got: %s", patched2431)
+	}
+	if _, modAgain := PatchMobileProjectSettings(patched2431); modAgain {
+		t.Fatal("expected PatchMobileProjectSettings to be idempotent")
+	}
+
+	// v2.43.0 Dzd (mobile settings navigation drawer) overwrites `f` with isScreenVisible boolean.
+	v243Snippet := `function Dzd({isOpen:a=!0}={}){` +
+		`var b=tzd(),c=Ml(ZE),d=qk(),f=d.settings.isScreenVisible("Provide Feedback");` +
+		`d=d.get("settings")?.navHeading;` +
+		`t=r.path.length;q=t===0;var y=r.path[0]??r.exiting[0],A=y?.startsWith("workspace:"),{navigateToScreen:C}=tW(),` +
+		`z=()=>{u!==void 0&&d(ZE(void 0));r.pop()},B=` +
+		`p.map(H=>I.createElement(I.Fragment,{key:H.section},I.createElement(jYc,{text:cHc(H.section)}),` +
+		`H.screens.map(M=>I.createElement(iYc,{key:M,text:M,label:c(M),onClick:()=>{C(M);r.push(M)}})))),`
+	patched243, mod243 := PatchMobileProjectSettings(v243Snippet)
+	if !mod243 {
+		t.Fatal("expected PatchMobileProjectSettings to patch v2.43.0 Dzd snippet")
+	}
+	if !strings.Contains(patched243, `var _agHideProjs=!!qk().get("settings")?.hideProjects;`) {
+		t.Fatalf("v2.43.0 patched snippet missing safe feature hook; got: %s", patched243)
+	}
+	if strings.Contains(patched243, `!!f.get("settings")`) {
+		t.Fatalf("v2.43.0 patched snippet must not call .get() on boolean f; got: %s", patched243)
+	}
+	if _, modAgain := PatchMobileProjectSettings(patched243); modAgain {
+		t.Fatal("expected PatchMobileProjectSettings to be idempotent for v2.43.0 snippet")
+	}
+}

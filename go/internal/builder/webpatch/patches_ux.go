@@ -1545,6 +1545,7 @@ func VerifyPatchedContent(content string) []string {
 		{"mobile_project_settings:switch", mpsAnchor != -1},
 		{"mobile_project_settings:switch_single", strings.Count(content, MobileProjectSettingsCases) == 1},
 		{"mobile_project_settings:xec", strings.Contains(content, "_agPid=")},
+		{"mobile_project_settings:hide_projs_hook", regexp.MustCompile(`var _agHideProjs=!![A-Za-z0-9_$]+\(\)\.get\("settings"\)\?\.hideProjects;`).MatchString(content)},
 		// Remote avatar spacer & Remote Control boot/hydration guard
 		{"remote_avatar_spacer", strings.Contains(content, "__agRemoteAvatarSpacerPatch")},
 		{"remote_control_boot:onboarding_disabled", strings.Contains(content, "__agRemoteControlBootPatch") && strings.Contains(content, `/*__agRemoteControlBootPatch*/onboarding:{feature:{enabled:!1,screens:[]}},machineSwitcher:`)},

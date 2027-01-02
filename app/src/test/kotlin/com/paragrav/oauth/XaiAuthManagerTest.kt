@@ -95,12 +95,12 @@ class XaiAuthManagerTest {
         require(XaiAuthManager.validateCallbackPort("").first == 0)
         require(XaiAuthManager.validateCallbackPort("0").first == 0)
         require(XaiAuthManager.validateCallbackPort("8080").first == 8080)
-        for (bad in listOf("80", "45257", "45269", "45272", "70000", "abc")) {
+        for (bad in listOf("80", "45257", "45269", "45272", "45273", "45274", "70000", "abc")) {
             val (port, err) = XaiAuthManager.validateCallbackPort(bad)
             require(port == null && err != null) { "port=$bad should be rejected" }
         }
-        val (okPort, okErr) = XaiAuthManager.validateCallbackPort("45273")
-        require(okPort == 45273 && okErr == null)
+        val (okPort, okErr) = XaiAuthManager.validateCallbackPort("45275")
+        require(okPort == 45275 && okErr == null)
     }
 
     @Test

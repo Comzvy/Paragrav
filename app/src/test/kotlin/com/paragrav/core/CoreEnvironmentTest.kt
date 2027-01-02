@@ -69,7 +69,7 @@ class CoreEnvironmentTest {
     private fun testApplyBuildParallelismDefaults() {
         val env = HashMap<String, String>()
         CoreEnvironment.applyBuildParallelismDefaults(env)
-        assertEq("sets GOMAXPROCS default", "2", env["GOMAXPROCS"])
+        assertEq("leaves GOMAXPROCS uncapped for core", null, env["GOMAXPROCS"])
         assertEq("sets CARGO_BUILD_JOBS default", "2", env["CARGO_BUILD_JOBS"])
         assertEq("sets MAKEFLAGS default", "-j2", env["MAKEFLAGS"])
         assertEq("sets CMAKE_BUILD_PARALLEL_LEVEL default", "2", env["CMAKE_BUILD_PARALLEL_LEVEL"])
@@ -78,7 +78,7 @@ class CoreEnvironmentTest {
         blankEnv["GOMAXPROCS"] = "  "
         blankEnv["MAKEFLAGS"] = ""
         CoreEnvironment.applyBuildParallelismDefaults(blankEnv)
-        assertEq("blank GOMAXPROCS replaced", "2", blankEnv["GOMAXPROCS"])
+        assertEq("blank GOMAXPROCS left untouched", "  ", blankEnv["GOMAXPROCS"])
         assertEq("blank MAKEFLAGS replaced", "-j2", blankEnv["MAKEFLAGS"])
 
         val userEnv = HashMap<String, String>()

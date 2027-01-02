@@ -275,12 +275,7 @@ object GeminiWireTranslator {
                         continue
                     }
                     if ("type" == k && v is String) {
-                        val normType = normalizeJsonSchemaType(v)
-                        if (node.optBoolean("nullable", false) && normType != "null") {
-                            dst.put(k, JSONArray().put(normType).put("null"))
-                        } else {
-                            dst.put(k, normType)
-                        }
+                        dst.put(k, normalizeJsonSchemaType(v))
                     } else if ("nullable" == k || "propertyOrdering" == k) {
                         // Omit Gemini-specific schema flags when forwarding to strict OpenAI/Anthropic/llama.cpp schemas
                         continue

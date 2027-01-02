@@ -40,14 +40,14 @@ class CorePortFallbackTest {
 
     private fun testDefaultPortAndReservedBlocks() {
         assertEq("fallback https port is 45257", 45257, RuntimeConfig.FALLBACK_HTTPS_PORT)
-        for (p in 45257..45272) {
+        for (p in 45257..45274) {
             assertTrue("Paragrav block port $p is reserved", CoreLauncher.isReservedLoopbackPort(p))
         }
         for (p in 45157..45172) {
             assertTrue("Legacy block port $p is reserved", CoreLauncher.isReservedLoopbackPort(p))
         }
         assertFalse("port 45256 not reserved", CoreLauncher.isReservedLoopbackPort(45256))
-        assertFalse("port 45273 not reserved", CoreLauncher.isReservedLoopbackPort(45273))
+        assertFalse("port 45275 not reserved", CoreLauncher.isReservedLoopbackPort(45275))
     }
 
     private fun testFreePreferredPortReturnedAndRemainsBindable() {

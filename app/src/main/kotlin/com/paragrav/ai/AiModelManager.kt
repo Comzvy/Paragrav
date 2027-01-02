@@ -4752,6 +4752,7 @@ object AiModelManager {
         var cachedTokens = 0
         var outputTokens = 0
         var sentRoleChunk = false
+        var sawFinish = false
         var sawMessageStop = false
         var sawTerminalError = false
 
@@ -4910,6 +4911,7 @@ object AiModelManager {
                             d.optString("stop_reason", "").trim()
                         }
                         if (stopReason.isNotEmpty()) {
+                            sawFinish = true
                             val finishReason = when {
                                 "max_tokens" == stopReason -> "length"
                                 "tool_use" == stopReason || currentToolCallIndex >= 0 -> "tool_calls"
@@ -4949,7 +4951,7 @@ object AiModelManager {
             }
         }
 
-        if (!sawMessageStop && !sawTerminalError) {
+        if (!sawFinish && !sawMessageStop && !sawTerminalError) {
             throw java.io.EOFException("Truncated Anthropic SSE stream (missing message_stop)")
         }
 

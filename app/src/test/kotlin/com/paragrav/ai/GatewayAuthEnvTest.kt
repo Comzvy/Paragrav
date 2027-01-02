@@ -469,8 +469,8 @@ class GatewayAuthEnvTest {
             findGenAiModelByName(genAiUnusableModels, "models/${AiModelManager.BYOK_SETUP_MODEL_ID}") != null
         )
 
-        // Unified /v1beta/models must expose non-GenAI profiles (preserving 1.0M context,
-        // flooring <65536 to 131072, capping outputTokenLimit <= 32768) and slash-prefixed IDs.
+        // Unified /v1beta/models must expose non-GenAI profiles (preserving 1.0M context
+        // and real smaller cloud windows, capping outputTokenLimit <= 32768) and slash-prefixed IDs.
         val deepseekProfile = makeProfile(
             "prof_ds", "openrouter", "OpenRouter DS", "sk-or-ds",
             "https://openrouter.ai/api/v1", "openai", true, 0,
@@ -485,7 +485,7 @@ class GatewayAuthEnvTest {
         assertEq("outputTokenLimit capped at 32768", 32768L, dsModel.optLong("outputTokenLimit", 0L))
         val tinyModel = findGenAiModelByName(singleNonGenAiModels, "models/tiny-ctx-model")
         assertTrue("tiny-ctx model present", tinyModel != null)
-        assertEq("sub-65536 context floored to 131072", 131072L, tinyModel!!.optLong("inputTokenLimit", 0L))
+        assertEq("cloud sub-65536 context preserved", 32000L, tinyModel!!.optLong("inputTokenLimit", 0L))
 
         val mixedMultiCfg = makeConfig(true, true, true, "prof_ds", deepseekProfile, genAiProfile)
         val mixedMultiModels = JSONObject(AiModelManager.buildLocalGenAiModelsListJson(mixedMultiCfg)).optJSONArray("models")!!

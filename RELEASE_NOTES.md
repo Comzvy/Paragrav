@@ -4,6 +4,22 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.6-rc.25
+
+Paragrav `v1.1.6-rc.25` (`versionCode 75`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.6-rc.24`, `v1.1.6-rc.23`, `v1.1.5`, and earlier `v1.x` releases.
+
+- **Mobile Top / Bottom Bar Position Setting (`b00863a`):**
+  - Added a **Navigation & Layout → Bar Position (`Top` / `Bottom`)** segmented toggle inside **Settings → Appearance** (English & Indonesian labels), persisted in `localStorage` (`paragrav.barPosition`) with zero-flash pre-paint hydration in `theme-bootstrap.js` and full global API parity (`__agGetBarPosition`, `__agSetBarPosition`, `__agGeminiUi.getBarPosition` / `setBarPosition`).
+  - Moves all 5 mobile header bars cleanly to the bottom via pure CSS flex `order` / positioning (zero DOM reparenting): Chat Header & Empty/New-Chat Header (`<= 600px`, including floating pill clusters, flipped fade gradient, and tightened composer padding), Chats Drawer Header (`<= 520px`, with shifted floating Settings/New Chat FABs), Settings Drawer close row + Search Settings bar (with upward search results and close ghost parity), and Settings Main Pane header (with hamburger/close buttons and scrolled top border). Includes full Light/Dark/Custom Theme and Ambient Glass parity.
+- **Mobile Header Pill Join Stability (`35c8985`):**
+  - Kept the mobile header pill join pad anchored during left/right drawer transforms so joined capsules never shift or collapse mid-slide.
+- **AI Telemetry Filter Sheet & Sort Picker Fix (`28214c1`):**
+  - Fixed transparent filter sheet background and hidden sort select picker in AI Telemetry & Observatory v2.
+- **Desktop Readability Polish (`7e945d9`):**
+  - Improved text readability across the Windows Desktop workbench and standalone UI.
+
+---
+
 ## v1.1.6-rc.24
 
 Paragrav `v1.1.6-rc.24` (`versionCode 74`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.6-rc.23`, `v1.1.6-rc.22`, `v1.1.5`, and earlier `v1.x` releases.

@@ -330,7 +330,10 @@ class ImagePasteHelperTest {
         assertTrue("bootstrap cap matches JS option", !bootstrap.contains("</script"))
 
         val begin = ImagePasteHelper.buildBeginJs("p1", "image/png", "pasted-1.png")
-        assertTrue("begin calls begin", begin.contains("__agImagePaste.begin(\"p1\",\"image/png\",\"pasted-1.png\")"))
+        assertTrue(
+            "begin calls begin",
+            begin.contains("__agImagePaste.begin(\"p1\",\"image\\/png\",\"pasted-1.png\")"),
+        )
 
         val trickyChunk = "AB\"CD\\EF\u2028GH\u2029IJ</script>"
         val chunk = ImagePasteHelper.buildChunkJs("p\"1", trickyChunk)

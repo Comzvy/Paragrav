@@ -80,9 +80,17 @@ for (const needle of [
   'html[data-agy-bar-pos="bottom"] body:not(.agy-gem-settings-open) .agy-shell div.absolute.left-0.top-0.z-50:not(.bottom-0):not(.surface-opaque)',
   'bottom: 100% !important;',
   'transform: scaleY(-1);',
+  '#agy-gem-hybrid-top-title {',
+  'html[data-agy-bar-pos="bottom"] .agy-sheet[data-agy-hybrid-title="1"] [data-main-content-body]',
+  'html[data-agy-bar-pos="bottom"] .agy-sheet[data-agy-hybrid-title="1"] [data-main-content-header] nav',
+  'html[data-agy-bar-pos="bottom"] .agy-sheet[data-agy-hybrid-title="1"]:not(.agy-gem-home-active) #agy-gem-hybrid-top-title',
+  'var(--gem-header-fade, none)',
 ]) {
   assert.ok(surfacesCss.includes(needle), 'surfaces.js bottom CSS missing: ' + needle);
 }
+assert.strictEqual(rendered['surfaces.js'].src.indexOf('clip-path:'), -1, 'surfaces.js must not introduce clip-path visual restyling');
+assert.strictEqual(surfacesCss.includes('background-color: var(--card, #FFFFFF) !important;'), false,
+  'surfaces.js bottom mode must keep existing pill/transparent styling unchanged');
 
 const composerCss = rendered['composer.js'].css;
 for (const needle of [
@@ -96,14 +104,21 @@ for (const needle of [
 const drawerCss = rendered['drawer.js'].css;
 for (const needle of [
   'html[data-agy-bar-pos="bottom"] [data-testid="sidebar-popover-backdrop"] + div[role="dialog"] [role="navigation"] > div:first-child',
-  'html[data-agy-bar-pos="bottom"] [data-testid="sidebar-popover-backdrop"] + div[role="dialog"] [data-testid="settings-button"]',
+  'order: 0 !important;',
+  'position: static !important;',
+  'data-agy-drawer-remote="1"',
+  'html[data-agy-bar-pos="bottom"] [data-testid="sidebar-popover-backdrop"] + div[role="dialog"] [role="navigation"] > div:first-child > div.agy-gem-drawer-header-row > .agy-gem-drawer-actions',
   'html[data-agy-bar-pos="bottom"] [data-testid="sidebar-popover-backdrop"] + div[role="dialog"] [data-testid="new-conversation-button"]',
+  'width: 48px !important;',
+  'border-radius: 24px !important;',
   'html[data-agy-bar-pos="bottom"] [data-testid="sidebar-popover-backdrop"] + div[role="dialog"]::after',
   'html[data-agy-bar-pos="bottom"] [data-testid="settings-menu-drawer"] > div:first-child',
   'html[data-agy-bar-pos="bottom"] .agy-gem-settings-ghost > div:first-child',
+  'height: 0 !important;',
   'html[data-agy-bar-pos="bottom"] [data-testid="settings-menu-drawer"] > div:nth-child(2)',
   'html[data-agy-bar-pos="bottom"] .agy-gem-settings-ghost > div:nth-child(2)',
   'html[data-agy-bar-pos="bottom"] [data-testid="settings-sidebar"] .agy-gem-settings-search-wrap',
+  'padding: 6px 58px calc(8px + var(--agy-safe-bottom, env(safe-area-inset-bottom, 0px))) 16px !important;',
   'html[data-agy-bar-pos="bottom"] [data-testid="settings-sidebar"] .agy-gem-settings-search-wrap > .agy-gem-settings-search-sticky',
   'html[data-agy-bar-pos="bottom"] [data-testid="settings-sidebar"] .agy-gem-settings-search-wrap > [data-testid="settings-search-results"]',
   'html[data-agy-bar-pos="bottom"] [data-testid="settings-sidebar"] .agy-gem-settings-search-wrap > [data-testid="settings-search-empty"]',
@@ -112,13 +127,15 @@ for (const needle of [
   'max-height: 45vh !important;',
   'html[data-agy-bar-pos="bottom"] .agy-gem-settings-shell .agy-gem-settings-pane',
   'html[data-agy-bar-pos="bottom"] .agy-gem-settings-shell .agy-gem-settings-header',
-  'html[data-agy-bar-pos="bottom"] .agy-gem-settings-shell .agy-gem-settings-header[data-agy-hdr-scrolled="1"]',
-  'border-top: 1px solid var(--border, rgba(128, 128, 128, 0.14)) !important;',
+  'html[data-agy-bar-pos="bottom"] .agy-gem-settings-shell .agy-gem-settings-header::after',
+  'border-bottom: 1px solid var(--border, rgba(128, 128, 128, 0.14)) !important;',
   'html[data-agy-bar-pos="bottom"] .agy-gem-settings-shell [data-testid="open-settings-menu-btn"]',
   'html[data-agy-bar-pos="bottom"] .agy-gem-settings-modal-close',
 ]) {
   assert.ok(drawerCss.includes(needle), 'drawer.js bottom CSS missing: ' + needle);
 }
+assert.strictEqual(drawerCss.includes('#agy-gem-settings-search-pill'), false,
+  'drawer.js must not introduce invented search pill visual element');
 
 // Ambient Glass parity rules
 const ambientCss = fs.readFileSync(path.join(root, 'web/src/patches/ambient_theme/styles.js'), 'utf8');
@@ -130,6 +147,8 @@ for (const needle of [
   'html[data-agy-ambient="true"][data-agy-bar-pos="bottom"] [data-testid="settings-sidebar"] [data-agy-scrolled="true"] .agy-gem-settings-search-wrap',
   'html[data-agy-ambient="true"][data-agy-bar-pos="bottom"] [data-testid="settings-sidebar"][data-agy-scrolled="true"] .agy-gem-settings-search-wrap',
   'html[data-agy-ambient="true"][data-agy-bar-pos="bottom"] .agy-gem-settings-shell .agy-gem-settings-header[data-agy-hdr-scrolled="1"]',
+  'border-top: none !important;',
+  'border-bottom: 1px solid var(--agy-amb-border-subtle) !important;',
   '--agy-amb-sticky-scrim',
   '--agy-amb-sticky-backdrop',
   '--agy-amb-border-subtle',
@@ -698,6 +717,184 @@ function makeEventEmitters() {
   sandbox.ambientMountSettingsCard(doc);
   assert.strictEqual(doc.getElementById('agy-bar-pos-settings-section'), null, 'bar position card cleaned up when leaving Appearance');
   assert.strictEqual(doc.getElementById('agy-perf-settings-section'), null, 'perf card cleaned up when leaving Appearance');
+}
+
+// ============================================================================
+// 4. dom-hooks.js ensureHybridTopTitle & data-agy-drawer-remote runtime check
+// ============================================================================
+{
+  function makeNode(tag, attrs = {}) {
+    const attrMap = new Map(Object.entries(attrs));
+    const listeners = Object.create(null);
+    const el = {
+      nodeType: 1,
+      tagName: tag.toUpperCase(),
+      id: attrs.id || '',
+      className: attrs.class || '',
+      textContent: '',
+      innerHTML: '',
+      children: [],
+      childNodes: [],
+      parentElement: null,
+      parentNode: null,
+      classList: makeClassList(),
+      style: {},
+      ownerDocument: null,
+      get firstChild() { return el.childNodes[0] || null; },
+      get nextElementSibling() {
+        if (!el.parentElement) return null;
+        const idx = el.parentElement.children.indexOf(el);
+        return idx >= 0 ? (el.parentElement.children[idx + 1] || null) : null;
+      },
+      getAttribute(k) { return attrMap.has(k) ? attrMap.get(k) : null; },
+      setAttribute(k, v) { attrMap.set(k, String(v)); if (k === 'id') el.id = String(v); },
+      removeAttribute(k) { attrMap.delete(k); },
+      appendChild(ch) { ch.parentElement = el; ch.parentNode = el; el.children.push(ch); el.childNodes.push(ch); return ch; },
+      insertBefore(ch, ref) {
+        const idx = ref ? el.childNodes.indexOf(ref) : -1;
+        if (idx === -1) { el.childNodes.push(ch); el.children.push(ch); }
+        else { el.childNodes.splice(idx, 0, ch); el.children.push(ch); }
+        ch.parentElement = el; ch.parentNode = el; return ch;
+      },
+      removeChild(ch) {
+        const i = el.children.indexOf(ch);
+        if (i >= 0) el.children.splice(i, 1);
+        const ni = el.childNodes.indexOf(ch);
+        if (ni >= 0) el.childNodes.splice(ni, 1);
+        ch.parentElement = null; ch.parentNode = null; return ch;
+      },
+      _matches(sel) {
+        if (sel === '[data-main-content-header]') return el.getAttribute('data-main-content-header') !== null;
+        if (sel.startsWith('#')) return el.id === sel.slice(1);
+        const am = sel.match(/^\[([^=\]]+)(?:="([^"]*)")?\]$/);
+        if (am) { const v = el.getAttribute(am[1]); return am[2] !== undefined ? v === am[2] : v !== null; }
+        if (sel.startsWith('.')) return el.className.split(/\s+/).includes(sel.slice(1));
+        return el.tagName.toLowerCase() === sel.toLowerCase();
+      },
+      querySelectorAll(sel) {
+        const parts = sel.split(',').map(s => s.trim()).filter(Boolean);
+        const out = [];
+        const matchDesc = (node, selector) => {
+          const segs = selector.replace(/\s*>\s*/g, ' ').trim().split(/\s+/);
+          if (segs.length === 1) return node._matches(segs[0]);
+          if (!node._matches(segs[segs.length - 1])) return false;
+          let cur = node.parentElement;
+          for (let i = segs.length - 2; i >= 0; i--) {
+            while (cur && !cur._matches(segs[i])) cur = cur.parentElement;
+            if (!cur) return false;
+            cur = cur.parentElement;
+          }
+          return true;
+        };
+        const walk = (n) => {
+          for (const ch of n.children) {
+            if (parts.some(p => matchDesc(ch, p))) out.push(ch);
+            walk(ch);
+          }
+        };
+        walk(el);
+        return out;
+      },
+      querySelector(sel) { return el.querySelectorAll(sel)[0] || null; },
+      closest(sel) {
+        let c = el;
+        while (c) { if (sel.split(',').some(s => c._matches(s.trim()))) return c; c = c.parentElement; }
+        return null;
+      },
+      addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
+      click() { for (const fn of (listeners.click || []).slice()) fn({ target: el }); }
+    };
+    for (const c of String(attrs.class || '').split(/\s+/)) if (c) el.classList.add(c);
+    return el;
+  }
+
+  const doc = {
+    documentElement: makeNode('html', { 'data-agy-bar-pos': 'bottom' }),
+    body: makeNode('body', { class: 'agy-gem-home-active' }),
+    createElement(tag) { return makeNode(tag); },
+    getElementById(id) { return doc.documentElement.querySelector('#' + id) || doc.body.querySelector('#' + id); },
+    querySelector(sel) { return doc.body.querySelector(sel); },
+    querySelectorAll(sel) { return doc.body.querySelectorAll(sel); }
+  };
+  const sheet = makeNode('div', { class: 'agy-sheet agy-gem-home-active' });
+  const bar = makeNode('div', { 'data-main-content-header': '' });
+  const nav = makeNode('nav');
+  const ol = makeNode('ol');
+  const li1 = makeNode('li');
+  const seg1 = makeNode('span', { 'data-testid': 'breadcrumb-segment' }); seg1.textContent = 'Paragrav';
+  const li2 = makeNode('li');
+  const seg2 = makeNode('span', { 'data-testid': 'breadcrumb-segment' }); seg2.textContent = 'Desktop Mode Error';
+  li1.appendChild(seg1); li2.appendChild(seg2); ol.appendChild(li1); ol.appendChild(li2); nav.appendChild(ol); bar.appendChild(nav); sheet.appendChild(bar);
+  doc.body.appendChild(sheet);
+
+  const win = {
+    document: doc,
+    innerWidth: 390,
+    localStorage: makeStorage({ 'paragrav.barPosition': 'bottom' }),
+    matchMedia: () => ({ matches: false }),
+    getComputedStyle: () => ({}),
+    requestAnimationFrame(cb) { cb(); return 1; },
+    addEventListener() {},
+    dispatchEvent() { return true; }
+  };
+  const sandbox = { window: win, document: doc, setTimeout, clearTimeout, console };
+  vm.createContext(sandbox);
+  vm.runInContext(loadGeminiFragments(['config.js', 'tokens.js', 'dom-hooks.js']), sandbox);
+  sandbox.initGeminiBarPosition(doc);
+
+  // Home active -> hidden
+  sandbox.ensureHybridTopTitle(doc);
+  assert.strictEqual(sheet.getAttribute('data-agy-hybrid-title'), null, 'Home active hides hybrid top title');
+
+  // Active Chat -> visible with project + title
+  doc.body.classList.remove('agy-gem-home-active');
+  sheet.classList.remove('agy-gem-home-active');
+  assert.strictEqual(sandbox.ensureHybridTopTitle(doc), true, 'Active chat renders top title mirror');
+  assert.strictEqual(sheet.getAttribute('data-agy-hybrid-title'), '1', 'sheet tagged data-agy-hybrid-title=1');
+  const mirror = doc.getElementById('agy-gem-hybrid-top-title');
+  assert.ok(mirror, 'mirror element created');
+  assert.strictEqual(mirror.querySelector('.agy-gem-ht-project').textContent, 'Paragrav');
+  assert.strictEqual(mirror.querySelector('.agy-gem-ht-title').textContent, 'Desktop Mode Error');
+  assert.notStrictEqual(mirror.style.display, 'none');
+
+  // Interactive instance-selector-trigger inside header -> bail out
+  const sw = makeNode('button', { 'data-testid': 'instance-selector-trigger' });
+  bar.appendChild(sw);
+  assert.strictEqual(sandbox.ensureHybridTopTitle(doc), false, 'Skips interactive instance switcher');
+  assert.strictEqual(sheet.getAttribute('data-agy-hybrid-title'), null, 'clears attr on switcher');
+  assert.strictEqual(mirror.style.display, 'none', 'hides mirror on switcher');
+  bar.removeChild(sw);
+
+  // Switch back to Top -> clears
+  sandbox.ensureHybridTopTitle(doc);
+  assert.strictEqual(sheet.getAttribute('data-agy-hybrid-title'), '1');
+  sandbox.setGeminiBarPosition('top');
+  assert.strictEqual(sandbox.ensureHybridTopTitle(doc), false, 'Top mode hides mirror');
+  assert.strictEqual(sheet.getAttribute('data-agy-hybrid-title'), null);
+
+  // syncDrawerHeader sets/clears data-agy-drawer-remote without reparenting
+  const dnav = makeNode('div', { role: 'navigation' });
+  const hrow = makeNode('div');
+  const closeBtn = makeNode('button', { 'aria-label': 'Close' });
+  hrow.appendChild(closeBtn); dnav.appendChild(hrow);
+  const origQS = doc.querySelector;
+  doc.querySelector = function (sel) {
+    if (sel === '[data-testid="sidebar-popover-backdrop"] + div[role="dialog"] [role="navigation"] > div:first-child > div') {
+      return hrow;
+    }
+    return origQS.call(this, sel);
+  };
+  sandbox.syncDrawerHeader(doc);
+  assert.strictEqual(hrow.getAttribute('data-agy-drawer-remote'), null, 'local mode clears data-agy-drawer-remote');
+  assert.strictEqual(closeBtn.parentElement, hrow, 'close button stays direct child of row');
+  const swTrig = makeNode('button', { 'data-testid': 'instance-selector-trigger', 'data-agy-instance-name': 'Laptop' });
+  dnav.appendChild(swTrig);
+  sandbox.syncDrawerHeader(doc);
+  assert.strictEqual(hrow.getAttribute('data-agy-drawer-remote'), '1', 'remote mode sets data-agy-drawer-remote=1');
+  dnav.removeChild(swTrig);
+  sandbox.syncDrawerHeader(doc);
+  assert.strictEqual(hrow.getAttribute('data-agy-drawer-remote'), null, 'remote attr cleared when returning to local');
+  doc.querySelector = origQS;
 }
 
 console.log('BAR_POSITION_RUNTIME_OK');

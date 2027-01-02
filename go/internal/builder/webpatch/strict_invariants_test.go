@@ -11,12 +11,9 @@ import (
 	"testing"
 )
 
-var (
-	reVarStmtDecl    = regexp.MustCompile(`\bvar\s+([^;]+)`)
-	reAnyDeclClause  = regexp.MustCompile(`\b(?:var|let|const)\s+([^;{}()]+)`)
-	reDeclAssignName = regexp.MustCompile(`(?:^|,)\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*(?:=|$|,)`)
-	reVarChainItem   = regexp.MustCompile(`(?:^|,)\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*=`)
-)
+var reAssignId = func(id string) *regexp.Regexp {
+	return regexp.MustCompile(`(?:^|[^A-Za-z0-9_$.])` + regexp.QuoteMeta(id) + `\s*=(?:[^=]|$)`)
+}
 
 // TestPatchMainStrictModeAndSyntaxInvariants automatically catches the class of bugs
 // introduced when porting patches to a new upstream Antigravity main.js:
@@ -94,27 +91,8 @@ func TestPatchMainStrictModeAndSyntaxInvariants(t *testing.T) {
 		}
 		sort.Strings(dropped)
 		for _, name := range dropped {
-			reAssign := regexp.MustCompile(`(?:^|[^A-Za-z0-9_$.])` + regexp.QuoteMeta(name) + `\s*=(?:[^=]|$)`)
-			reDeclaredWithInit := regexp.MustCompile(`\b(?:var|let|const)\b[^;\n]*\b` + regexp.QuoteMeta(name) + `\s*=`)
-			if reAssign.MatchString(newText) && !reDeclaredWithInit.MatchString(newText) {
+			if reAssignId(name).MatchString(newText) {
 				t.Errorf("hunk %d: dropped declaration %q is still assigned without var/let/const", i+1, name)
-			}
-		}
-
-		// 2. Check broken comma-separated `var` chains where `;` or `}` precedes `vn=`.
-		for _, m := range reVarStmtDecl.FindAllStringSubmatch(oldText, -1) {
-			decl := m[1]
-			for _, vm := range reVarChainItem.FindAllStringSubmatch(decl, -1) {
-				vn := vm[1]
-				reBreak := regexp.MustCompile(`([;}])\s*` + regexp.QuoteMeta(vn) + `\s*=(?:[^=]|$)`)
-				for _, loc := range reBreak.FindAllStringIndex(newText, -1) {
-					before := newText[:loc[0]]
-					reEarlierDecl := regexp.MustCompile(`\b(?:var|let|const)\b[^;]*\b` + regexp.QuoteMeta(vn) + `\b`)
-					reParam := regexp.MustCompile(`\([^)]*\b` + regexp.QuoteMeta(vn) + `\b[^)]*\)\s*(?:=>|\{)`)
-					if !reEarlierDecl.MatchString(before) && !reParam.MatchString(before) {
-						t.Errorf("hunk %d: var chain broken before %q assignment: %q", i+1, vn, clipSnippet(newText, loc[0], loc[1]))
-					}
-				}
 			}
 		}
 	}
@@ -143,13 +121,556 @@ func splitUnifiedDiffHunks(diff string) []string {
 }
 
 func collectSimpleDecls(src string) map[string]bool {
-	out := make(map[string]bool)
-	for _, m := range reAnyDeclClause.FindAllStringSubmatch(src, -1) {
-		for _, vm := range reDeclAssignName.FindAllStringSubmatch(m[1], -1) {
-			out[vm[1]] = true
+	return scanJSDeclaredIds(src)
+}
+
+// scanJSDeclaredIds lexes JavaScript source (handling strings, template literals,
+// comments, and balanced (), {}, [] initializers including semicolons inside arrow
+// function bodies) to collect every declared identifier from var/let/const
+// declarations, function/class names, and catch bindings.
+type jsDeclScanner struct {
+	s            string
+	i            int
+	n            int
+	declared     map[string]bool
+}
+
+func scanJSDeclaredIds(src string) map[string]bool {
+	sc := &jsDeclScanner{s: src, n: len(src), declared: make(map[string]bool)}
+	sc.scanAll()
+	return sc.declared
+}
+
+func isJSIdentStart(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' || b == '$'
+}
+
+func isJSIdentPart(b byte) bool {
+	return isJSIdentStart(b) || (b >= '0' && b <= '9')
+}
+
+func (sc *jsDeclScanner) skipLineComment() {
+	for sc.i < sc.n && sc.s[sc.i] != '\n' {
+		sc.i++
+	}
+}
+
+func (sc *jsDeclScanner) skipBlockComment() {
+	sc.i += 2
+	for sc.i < sc.n {
+		if sc.s[sc.i] == '*' && sc.i+1 < sc.n && sc.s[sc.i+1] == '/' {
+			sc.i += 2
+			return
+		}
+		sc.i++
+	}
+}
+
+func isRegexPrefixKeyword(word string) bool {
+	switch word {
+	case "return", "throw", "case", "delete", "void", "typeof", "yield", "await", "in", "of", "instanceof", "new", "else", "do":
+		return true
+	}
+	return false
+}
+
+func canStartRegex(prevChar byte, prevWord string) bool {
+	if prevChar == 'w' {
+		return isRegexPrefixKeyword(prevWord)
+	}
+	switch prevChar {
+	case 0, '(', '[', '{', ',', ';', ':', '?', '=', '!', '&', '|', '^', '~', '+', '-', '*', '%', '<', '>':
+		return true
+	}
+	return false
+}
+
+func (sc *jsDeclScanner) skipRegexLiteral() {
+	sc.i++ // skip opening '/'
+	inClass := false
+	for sc.i < sc.n {
+		ch := sc.s[sc.i]
+		if ch == '\n' || ch == '\r' {
+			return
+		}
+		if ch == '\\' {
+			sc.i += 2
+			continue
+		}
+		if ch == '[' {
+			inClass = true
+			sc.i++
+			continue
+		}
+		if ch == ']' {
+			inClass = false
+			sc.i++
+			continue
+		}
+		sc.i++
+		if ch == '/' && !inClass {
+			for sc.i < sc.n && ((sc.s[sc.i] >= 'a' && sc.s[sc.i] <= 'z') || (sc.s[sc.i] >= 'A' && sc.s[sc.i] <= 'Z')) {
+				sc.i++
+			}
+			return
 		}
 	}
-	return out
+}
+
+func (sc *jsDeclScanner) trySkipRegex(prevChar byte, prevWord string) bool {
+	if sc.i < sc.n && sc.s[sc.i] == '/' && sc.i+1 < sc.n && sc.s[sc.i+1] != '/' && sc.s[sc.i+1] != '*' && canStartRegex(prevChar, prevWord) {
+		sc.skipRegexLiteral()
+		return true
+	}
+	return false
+}
+
+func (sc *jsDeclScanner) skipString(quote byte) {
+	sc.i++
+	for sc.i < sc.n {
+		ch := sc.s[sc.i]
+		if ch == '\\' {
+			sc.i += 2
+			continue
+		}
+		if quote == '`' && ch == '$' && sc.i+1 < sc.n && sc.s[sc.i+1] == '{' {
+			sc.i += 2
+			// Scan template interpolation block as JS so nested strings/comment/regex/braces are skipped properly.
+			depth := 1
+			prevChar := byte('{')
+			prevWord := ""
+			for sc.i < sc.n && depth > 0 {
+				c := sc.s[sc.i]
+				if c == '"' || c == '\'' || c == '`' {
+					sc.skipString(c)
+					prevChar = 's'
+					prevWord = ""
+					continue
+				}
+				if c == '/' && sc.i+1 < sc.n && sc.s[sc.i+1] == '/' {
+					sc.skipLineComment()
+					continue
+				}
+				if c == '/' && sc.i+1 < sc.n && sc.s[sc.i+1] == '*' {
+					sc.skipBlockComment()
+					continue
+				}
+				if sc.trySkipRegex(prevChar, prevWord) {
+					prevChar = 'r'
+					prevWord = ""
+					continue
+				}
+				if isJSIdentStart(c) {
+					w := sc.readIdent()
+					if prevChar != '.' {
+						prevWord = w
+					} else {
+						prevWord = ""
+					}
+					prevChar = 'w'
+					continue
+				}
+				if c != ' ' && c != '\t' && c != '\n' && c != '\r' && c != '\f' && c != '\v' {
+					prevChar = c
+					prevWord = ""
+				}
+				if c == '{' {
+					depth++
+				} else if c == '}' {
+					depth--
+				}
+				sc.i++
+			}
+			continue
+		}
+		sc.i++
+		if ch == quote {
+			return
+		}
+	}
+}
+
+func (sc *jsDeclScanner) skipWsAndComments() {
+	for sc.i < sc.n {
+		c := sc.s[sc.i]
+		if c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v' {
+			sc.i++
+			continue
+		}
+		if c == '/' && sc.i+1 < sc.n {
+			if sc.s[sc.i+1] == '/' {
+				sc.skipLineComment()
+				continue
+			}
+			if sc.s[sc.i+1] == '*' {
+				sc.skipBlockComment()
+				continue
+			}
+		}
+		break
+	}
+}
+
+func (sc *jsDeclScanner) readIdent() string {
+	start := sc.i
+	for sc.i < sc.n && isJSIdentPart(sc.s[sc.i]) {
+		sc.i++
+	}
+	return sc.s[start:sc.i]
+}
+
+func (sc *jsDeclScanner) skipBalanced(open, close byte) {
+	depth := 1
+	prevChar := open
+	prevWord := ""
+	sc.i++
+	for sc.i < sc.n && depth > 0 {
+		ch := sc.s[sc.i]
+		if ch == '"' || ch == '\'' || ch == '`' {
+			sc.skipString(ch)
+			prevChar = 's'
+			prevWord = ""
+			continue
+		}
+		if ch == '/' && sc.i+1 < sc.n && sc.s[sc.i+1] == '/' {
+			sc.skipLineComment()
+			continue
+		}
+		if ch == '/' && sc.i+1 < sc.n && sc.s[sc.i+1] == '*' {
+			sc.skipBlockComment()
+			continue
+		}
+		if sc.trySkipRegex(prevChar, prevWord) {
+			prevChar = 'r'
+			prevWord = ""
+			continue
+		}
+		if isJSIdentStart(ch) {
+			w := sc.readIdent()
+			if prevChar != '.' {
+				prevWord = w
+			} else {
+				prevWord = ""
+			}
+			prevChar = 'w'
+			continue
+		}
+		if ch != ' ' && ch != '\t' && ch != '\n' && ch != '\r' && ch != '\f' && ch != '\v' {
+			prevChar = ch
+			prevWord = ""
+		}
+		if ch == open {
+			depth++
+		} else if ch == close {
+			depth--
+		}
+		sc.i++
+	}
+}
+
+func (sc *jsDeclScanner) skipExprUntil(isStop func(b byte) bool) {
+	pd, bd, sd := 0, 0, 0
+	prevChar := byte('=')
+	prevWord := ""
+	for sc.i < sc.n {
+		ch := sc.s[sc.i]
+		if ch == '"' || ch == '\'' || ch == '`' {
+			sc.skipString(ch)
+			prevChar = 's'
+			prevWord = ""
+			continue
+		}
+		if ch == '/' && sc.i+1 < sc.n && sc.s[sc.i+1] == '/' {
+			sc.skipLineComment()
+			continue
+		}
+		if ch == '/' && sc.i+1 < sc.n && sc.s[sc.i+1] == '*' {
+			sc.skipBlockComment()
+			continue
+		}
+		if sc.trySkipRegex(prevChar, prevWord) {
+			prevChar = 'r'
+			prevWord = ""
+			continue
+		}
+		if pd == 0 && bd == 0 && sd == 0 && isStop(ch) {
+			return
+		}
+		if isJSIdentStart(ch) {
+			w := sc.readIdent()
+			if prevChar != '.' {
+				prevWord = w
+			} else {
+				prevWord = ""
+			}
+			prevChar = 'w'
+			continue
+		}
+		if ch != ' ' && ch != '\t' && ch != '\n' && ch != '\r' && ch != '\f' && ch != '\v' {
+			prevChar = ch
+			prevWord = ""
+		}
+		switch ch {
+		case '(':
+			pd++
+		case ')':
+			if pd > 0 {
+				pd--
+			} else {
+				return
+			}
+		case '{':
+			bd++
+		case '}':
+			if bd > 0 {
+				bd--
+			} else {
+				return
+			}
+		case '[':
+			sd++
+		case ']':
+			if sd > 0 {
+				sd--
+			} else {
+				return
+			}
+		}
+		sc.i++
+	}
+}
+
+func (sc *jsDeclScanner) parseBindingPattern() {
+	sc.skipWsAndComments()
+	if sc.i >= sc.n {
+		return
+	}
+	switch sc.s[sc.i] {
+	case '{':
+		sc.i++
+		for sc.i < sc.n {
+			sc.skipWsAndComments()
+			if sc.i >= sc.n || sc.s[sc.i] == '}' {
+				sc.i++
+				return
+			}
+			if sc.i+2 < sc.n && sc.s[sc.i] == '.' && sc.s[sc.i+1] == '.' && sc.s[sc.i+2] == '.' {
+				sc.i += 3
+				sc.parseBindingPattern()
+			} else if sc.s[sc.i] == '[' {
+				sc.skipBalanced('[', ']')
+				sc.skipWsAndComments()
+				if sc.i < sc.n && sc.s[sc.i] == ':' {
+					sc.i++
+					sc.parseBindingPattern()
+				}
+			} else if sc.s[sc.i] == '"' || sc.s[sc.i] == '\'' {
+				sc.skipString(sc.s[sc.i])
+				sc.skipWsAndComments()
+				if sc.i < sc.n && sc.s[sc.i] == ':' {
+					sc.i++
+					sc.parseBindingPattern()
+				}
+			} else {
+				id := sc.readIdent()
+				sc.skipWsAndComments()
+				if sc.i < sc.n && sc.s[sc.i] == ':' {
+					sc.i++
+					sc.parseBindingPattern()
+				} else if id != "" {
+					sc.declared[id] = true
+				}
+			}
+			sc.skipWsAndComments()
+			if sc.i < sc.n && sc.s[sc.i] == '=' {
+				sc.i++
+				sc.skipExprUntil(func(b byte) bool { return b == ',' || b == '}' })
+			}
+			sc.skipWsAndComments()
+			if sc.i < sc.n && sc.s[sc.i] == ',' {
+				sc.i++
+			}
+		}
+	case '[':
+		sc.i++
+		for sc.i < sc.n {
+			sc.skipWsAndComments()
+			if sc.i >= sc.n || sc.s[sc.i] == ']' {
+				sc.i++
+				return
+			}
+			if sc.s[sc.i] == ',' {
+				sc.i++
+				continue
+			}
+			if sc.i+2 < sc.n && sc.s[sc.i] == '.' && sc.s[sc.i+1] == '.' && sc.s[sc.i+2] == '.' {
+				sc.i += 3
+			}
+			sc.parseBindingPattern()
+			sc.skipWsAndComments()
+			if sc.i < sc.n && sc.s[sc.i] == '=' {
+				sc.i++
+				sc.skipExprUntil(func(b byte) bool { return b == ',' || b == ']' })
+			}
+			sc.skipWsAndComments()
+			if sc.i < sc.n && sc.s[sc.i] == ',' {
+				sc.i++
+			}
+		}
+	default:
+		if id := sc.readIdent(); id != "" {
+			sc.declared[id] = true
+		}
+	}
+}
+
+func (sc *jsDeclScanner) scanAll() {
+	depth := 0
+	prevChar := byte(0)
+	prevWord := ""
+	for sc.i < sc.n {
+		ch := sc.s[sc.i]
+		if ch == '"' || ch == '\'' || ch == '`' {
+			sc.skipString(ch)
+			prevChar = 's'
+			prevWord = ""
+			continue
+		}
+		if ch == '/' && sc.i+1 < sc.n && sc.s[sc.i+1] == '/' {
+			sc.skipLineComment()
+			continue
+		}
+		if ch == '/' && sc.i+1 < sc.n && sc.s[sc.i+1] == '*' {
+			sc.skipBlockComment()
+			continue
+		}
+		if isJSIdentStart(ch) {
+			word := sc.readIdent()
+			if prevChar != '.' && (word == "var" || word == "let" || word == "const") {
+				for sc.i < sc.n {
+					sc.skipWsAndComments()
+					sc.parseBindingPattern()
+					sc.skipWsAndComments()
+					if sc.i < sc.n && sc.s[sc.i] == '=' {
+						sc.i++
+						sc.skipExprUntil(func(b byte) bool { return b == ',' || b == ';' || b == '}' })
+					} else if sc.i < sc.n && sc.s[sc.i] != ',' && sc.s[sc.i] != ';' {
+						break
+					}
+					sc.skipWsAndComments()
+					if sc.i < sc.n && sc.s[sc.i] == ',' {
+						sc.i++
+						continue
+					}
+					break
+				}
+				prevChar = ';'
+				prevWord = ""
+				continue
+			}
+			if prevChar != '.' && word == "function" {
+				sc.skipWsAndComments()
+				if sc.i < sc.n && sc.s[sc.i] == '*' {
+					sc.i++
+					sc.skipWsAndComments()
+				}
+				if sc.i < sc.n && isJSIdentStart(sc.s[sc.i]) {
+					sc.declared[sc.readIdent()] = true
+				}
+				prevChar = 'w'
+				prevWord = word
+				continue
+			}
+			if prevChar != '.' && word == "class" {
+				sc.skipWsAndComments()
+				if sc.i < sc.n && isJSIdentStart(sc.s[sc.i]) {
+					sc.declared[sc.readIdent()] = true
+				}
+				prevChar = 'w'
+				prevWord = word
+				continue
+			}
+			if prevChar != '.' && word == "catch" {
+				sc.skipWsAndComments()
+				if sc.i < sc.n && sc.s[sc.i] == '(' {
+					sc.i++
+					sc.parseBindingPattern()
+					sc.skipWsAndComments()
+					if sc.i < sc.n && sc.s[sc.i] == ')' {
+						sc.i++
+					}
+				}
+				prevChar = 'w'
+				prevWord = word
+				continue
+			}
+			if prevChar != '.' {
+				prevWord = word
+			} else {
+				prevWord = ""
+			}
+			prevChar = 'w'
+			continue
+		}
+		if sc.trySkipRegex(prevChar, prevWord) {
+			prevChar = 'r'
+			prevWord = ""
+			continue
+		}
+		if ch != ' ' && ch != '\t' && ch != '\n' && ch != '\r' && ch != '\f' && ch != '\v' {
+			prevChar = ch
+			prevWord = ""
+		}
+		switch ch {
+		case '(', '{', '[':
+			depth++
+		case ')', '}', ']':
+			if depth > 0 {
+				depth--
+			}
+		}
+		sc.i++
+	}
+}
+
+func collectMissingAssignedDecls(oldText, newText string) []string {
+	oldDecls := scanJSDeclaredIds(oldText)
+	newDecls := scanJSDeclaredIds(newText)
+	var dropped []string
+	for name := range oldDecls {
+		if !newDecls[name] {
+			dropped = append(dropped, name)
+		}
+	}
+	sort.Strings(dropped)
+	var missing []string
+	for _, name := range dropped {
+		if reAssignId(name).MatchString(newText) {
+			missing = append(missing, name)
+		}
+	}
+	return missing
+}
+
+func TestStrictInvariantScannerCatchesBrokenVarChain(t *testing.T) {
+	brokenOld := `function nYc(){var r=VSb(!0),A=y?.startsWith("workspace:"),{navigateToScreen:C}=sW(),z=()=>{u!==void 0&&d(YE(void 0));r.pop()},B=chrome.i18n.getMessage("3979450167371298764"),D=chrome.i18n.getMessage("8261739626463406868"),E=A?y?.slice(10):void 0,F=E?l.find(H=>H.uri===E):void 0,G=q?"root":y;return E+F+G}`
+	brokenNew := `function nYc(){var r=VSb(!0),A=y?.startsWith("workspace:"),{navigateToScreen:C}=sW(),z=()=>{u!==void 0&&d(YE(void 0));r.pop()},B=chrome.i18n.getMessage("3979450167371298764"),D=chrome.i18n.getMessage("8261739626463406868");(0,I.useEffect)(()=>{},[C,r.replace]);E=A?y?.slice(10):void 0,F=E?l.find(H=>H.uri===E):void 0,G=q?"root":y;return E+F+G}`
+	missing := collectMissingAssignedDecls(brokenOld, brokenNew)
+	want := []string{"E", "F", "G"}
+	if strings.Join(missing, ",") != strings.Join(want, ",") {
+		t.Fatalf("expected missing declarations %v, got %v", want, missing)
+	}
+
+	fixedNew := strings.ReplaceAll(brokenNew, `[C,r.replace]);E=`, `[C,r.replace]);var E=`)
+	if got := collectMissingAssignedDecls(brokenOld, fixedNew); len(got) != 0 {
+		t.Fatalf("expected zero missing declarations after restoring var, got %v", got)
+	}
+
+	regexOld := `function A_d(a,b){var [k,l]=useState(b),A=useRef(null),C=XC();useEffect(()=>{if(a){var K=1}});return A+C+K}`
+	regexNew := `function A_d(a,b){var _agInit=(!b||b==="/"||/^\/data\/(data|user\/\d+)\//.test(b))?"/storage/emulated/0":b;var [k,l]=useState(_agInit),A=useRef(null),C=XC();useEffect(()=>{if(a){var K=1}});return A+C+K}`
+	if got := collectMissingAssignedDecls(regexOld, regexNew); len(got) != 0 {
+		t.Fatalf("expected zero missing declarations with regex literal containing //, got %v", got)
+	}
 }
 
 func clipSnippet(s string, start, end int) string {

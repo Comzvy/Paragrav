@@ -2,6 +2,7 @@ package webpatch
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -638,5 +639,293 @@ func TestPatchMobileProjectSettingsUsesFeatureHook(t *testing.T) {
 	}
 	if _, modAgain := PatchMobileProjectSettings(patched243); modAgain {
 		t.Fatal("expected PatchMobileProjectSettings to be idempotent for v2.43.0 snippet")
+	}
+}
+
+func TestMobileSettingsRendersInStrictMode(t *testing.T) {
+	nodeBin, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not found in PATH")
+	}
+	mainPath := filepath.Join("..", "..", "..", "..", "web", "main.js")
+	raw, err := os.ReadFile(mainPath)
+	if err != nil {
+		t.Skipf("web/main.js not found at %s: %v", mainPath, err)
+	}
+	patched, _, err := PatchMainContent(string(raw))
+	if err != nil {
+		t.Fatalf("PatchMainContent failed: %v", err)
+	}
+
+	tmpDir := t.TempDir()
+	patchedPath := filepath.Join(tmpDir, "main.patched.js")
+	if err := os.WriteFile(patchedPath, []byte(patched), 0o600); err != nil {
+		t.Fatalf("write patched main.js: %v", err)
+	}
+
+	script := `import fs from "node:fs";
+import vm from "node:vm";
+
+const gen = fs.readFileSync(process.argv[2], "utf8");
+function sliceFn(startTok, endTok, label) {
+  const s = gen.indexOf(startTok);
+  if (s < 0) throw new Error("missing start token for " + label + ": " + startTok);
+  const e = gen.indexOf(endTok, s + startTok.length);
+  if (e < 0) throw new Error("missing end token for " + label + ": " + endTok);
+  return gen.slice(s, e);
+}
+
+const nYcSrc = sliceFn("function nYc({isOpen:a=!0", ";function oYc(", "nYc");
+const jYcSrc = sliceFn("function jYc(a,b=!0){", "function kYc(", "jYc");
+const p1cSrc = sliceFn("function p1c(", "\nfunction q1c(", "p1c");
+const q1cSrc = sliceFn("function q1c({isOpen:a=!0", "function r1c(", "q1c");
+const JKcSrc = sliceFn("var JKc=()=>{", "};var ", "JKc") + "}";
+const B6eSrc = sliceFn("var B6e=()=>{", ";/*", "B6e");
+const d1cSrc = sliceFn("function d1c(){", ";function e1c(", "d1c");
+
+function walkTree(node, fns = []) {
+  if (!node || typeof node !== "object") return fns;
+  if (Array.isArray(node)) { for (const c of node) walkTree(c, fns); return fns; }
+  if (typeof node.type === "function") fns.push(() => node.type(node.props || {}));
+  if (node.props) {
+    for (const [k, v] of Object.entries(node.props)) {
+      if ((k === "onClick" || k === "onBack" || k === "onExited" || k === "onCheckedChange" || k === "onSelect") && typeof v === "function") {
+        fns.push(v);
+      } else if (v && typeof v === "object") {
+        walkTree(v, fns);
+      }
+    }
+  }
+  if (node.children) walkTree(node.children, fns);
+  return fns;
+}
+
+function makeCtx(extra = {}) {
+  const effects = [];
+  const callbacks = [];
+  const desktopCalls = [];
+  const stackOps = [];
+  const dispatched = [];
+  const ls = new Map();
+  const states = [];
+  let stateIdx = 0;
+  const el = (type, props, ...children) => ({ type, props: props || {}, children });
+  const I = {
+    Fragment: "Fragment",
+    createElement: el,
+    memo: (fn) => fn,
+    useState: (init) => {
+      const idx = stateIdx++;
+      if (!(idx in states)) states[idx] = typeof init === "function" ? init() : init;
+      return [states[idx], (v) => { states[idx] = typeof v === "function" ? v(states[idx]) : v; }];
+    },
+    useMemo: (fn) => fn(),
+    useCallback: (fn) => { callbacks.push(fn); return fn; },
+    useEffect: (fn) => { effects.push(fn); },
+    useLayoutEffect: (fn) => { effects.push(fn); },
+    useSyncExternalStore: (sub, get) => get(),
+    useRef: (v) => ({ current: v }),
+    useContext: () => ({}),
+    useId: () => "id",
+  };
+  const fm = {
+    runtimeEnvironment: { areCustomFlagsLoaded: true },
+    settings: { isScreenVisible: () => true, isVisible: () => true },
+    get: (k) => {
+      if (k === "settings") return {}; // navHeading === undefined (production default)
+      if (k === "mobileLayout") return { enabled: true };
+      if (k === "settingsNavigation") return { modalFullScreen: true };
+      if (k === "externalAgentMigration") return { enabled: false };
+      if (k === "projectsCustomizations") return { renameProjectsToWorkspaces: false };
+      return undefined;
+    },
+  };
+  const win = {
+    innerWidth: 390,
+    innerHeight: 844,
+    Android: {
+      isDesktopMode: () => false,
+      setDesktopMode: (tok, v) => desktopCalls.push({ tok, v }),
+    },
+    __AG_NATIVE_BRIDGE_TOKEN__: "tok-123",
+    __agAmbientTheme: { onUpstreamThemeModeSelected: () => {} },
+    __agGoogleAccounts: { mountEmbedded: () => () => {} },
+    __agEngineSwitcher: { mountEmbedded: () => () => {} },
+    __agCatalogue: { mountEmbedded: () => () => {}, setEmbeddedTab: () => {} },
+    __agRemoteDesktop: { mountEmbedded: () => () => {} },
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+  const ctx = {
+    window: win,
+    localStorage: { getItem: (k) => (ls.has(k) ? ls.get(k) : null), setItem: (k, v) => ls.set(k, v) },
+    document: { documentElement: { style: {} }, body: {}, getElementById: () => null },
+    navigator: { userAgent: "Mozilla/5.0 (Linux; Android 14) Mobile Safari/537.36" },
+    I,
+    chrome: { i18n: { getMessage: (k) => "msg:" + k } },
+    dYc: () => (s) => "label:" + s,
+    Kl: () => (action) => dispatched.push(action),
+    wk: () => fm,
+    CM: () => true,
+    AE: () => false,
+    GW: () => () => true,
+    MW: () => ({ showBrowserSettingsScreen: false }),
+    Mn: () => ({ hostScreens: {} }),
+    SJ: () => ({}),
+    Od: () => ({ core: { storageService: { store: () => {}, get: () => undefined } } }),
+    z_: () => ({ provider: {} }),
+    Nl: () => undefined,
+    rW: () => {},
+    v0c: () => 1,
+    w0c: () => () => {},
+    D9c: () => true,
+    n_: () => "system",
+    s$c: "",
+    k_: { store: () => {} },
+    C$c: () => {},
+    m_: false,
+    D$c: () => {},
+    t6e: [1, 2, 3],
+    u6e: [1, 2],
+    ij: { THEME_MODE: "t", CONTRAST: "c", FONT_SIZE: "f" },
+    T$c: () => () => {},
+    O$c: () => "system",
+    Tl: () => 12,
+    Sl: () => () => ({ setPrefValue: () => {} }),
+    y0c: () => ({ background: "#fff" }),
+    A0c: () => () => {},
+    z0c: () => () => {},
+    R9c: { background: "#000" },
+    Q9c: { background: "#fff" },
+    K5e: () => "#000",
+    RB: Symbol("RB"),
+    K$c: () => () => {},
+    S$c: () => {},
+    C9c: (v) => String(v),
+    B9c: ["system"],
+    V9c: (v) => String(v),
+    zoa: [12, 14],
+    w6e: (v) => String(v),
+    x6e: (v) => String(v),
+    v6e: (v) => String(v),
+    y6e: "y6e", ZJc: "ZJc", $Jc: "$Jc", ZW: "ZW", xW: "xW", vW: "vW", wW: "wW", LW: "LW",
+    HKc: "HKc", IKc: "IKc", s6e: "s6e", Q5e: "Q5e", bX: "bX", NW: "NW", wKc: "wKc",
+    xKc: () => false, mtb: Symbol("mtb"), ktb: (v) => v,
+    jj: [],
+    iYc: "iYc", vKc: "vKc", jXc: "jXc", tTc: "tTc", fQc: "fQc", LRc: "LRc",
+    bYc: "bYc", yLc: "yLc", MSc: "MSc", cQc: "cQc", sTc: "sTc", wNc: "wNc",
+    WRc: "WRc", bNc: "bNc", dOc: "dOc", hYc: "hYc", RNc: "RNc", JWc: "JWc",
+    m0c: "m0c", l0c: "l0c", o1c: "o1c", k1c: "k1c", kFc: "kFc", GY: "GY",
+    sJ: () => ({ scrollRef: () => {}, overflow: { top: false, bottom: false }, onScroll: () => {} }),
+    uF: (v) => ({ current: v }),
+    WC: () => ({ fireEvent: () => {} }),
+    ZMc: () => ({ showEnvironmentsScreen: false }),
+    bQc: () => ({ showModelsScreen: false, isPending: false }),
+    RGc: () => ({ showVoice: false, showMicrophone: false, showDictationLanguages: false, showVolume: false }),
+    gYc: () => ({ sharedNavItems: ["Account"], globalScreens: ["General", "Appearance", "Engine", "Catalogue", "Remote"], workspaces: [{ uri: "file:///a", name: "ws" }], showWorkspacesSection: true }),
+    eHc: (k) => [{ section: "preferences", screens: k }],
+    fHc: (s) => "sec:" + s,
+    VSb: () => ({
+      path: extra.path || [],
+      exiting: [],
+      setHost: () => {},
+      push: (x) => stackOps.push(["push", x]),
+      replace: (x) => stackOps.push(["replace", x]),
+      pop: () => stackOps.push(["pop"]),
+      onExited: () => {},
+    }),
+    Ll: (sel) => {
+      if (sel === ctx.ZE) return extra.activeScreen || "Appearance";
+      if (sel === ctx.$E) return extra.wsUri;
+      if (sel === ctx.bF) return extra.ctxPid;
+      if (sel === ctx.aF) return extra.selPid;
+      if (sel === ctx.dF) return extra.pending;
+      if (sel === ctx.cF) return 0;
+      if (sel === ctx.To) return ["p1", "p2", "p3", "p4"];
+      return undefined;
+    },
+    ZE: Symbol("ZE"), $E: Symbol("$E"), bF: Symbol("bF"), aF: Symbol("aF"), dF: Symbol("dF"), cF: Symbol("cF"), To: Symbol("To"),
+    Ol: (p) => p,
+    Vn: () => ({
+      projectsStateProvider: [
+        { project: { id: "p1", name: "P1" } },
+        { project: { id: "p2", name: "P2" } },
+        { project: { id: "p3", name: "P3" } },
+        { project: { id: "p4", name: "P4" } },
+      ],
+      getProjectStateProvider: () => ({ project: { id: "p1", name: "P1" } }),
+    }),
+    W0c: () => new Set(),
+    U0c: () => new Set(),
+    sW: () => ({ redirectScreen: () => {}, navigateToScreen: () => {}, navigateToProject: () => {} }),
+    YE: (v) => ({ type: "YE", v }),
+    WE: (v) => ({ type: "WE", v }),
+    itb: (v) => ({ type: "itb", v }),
+    htb: (v) => ({ type: "htb", v }),
+    gtb: (v) => ({ type: "gtb", v }),
+    Sz: (u) => u,
+    nEa: () => {},
+    Xo: (id) => id,
+    XSb: "XSb", lYc: "lYc", kYc: "kYc", mYc: "mYc", aHc: { Provider: "aHc.Provider" }, $Gc: "$Gc",
+    pYc: () => ["Settings", "Appearance"],
+    cy: "cy",
+    console,
+    _effects: effects,
+    _desktopCalls: desktopCalls,
+    _ls: ls,
+    _stackOps: stackOps,
+    _dispatched: dispatched,
+    ...extra,
+  };
+  return vm.createContext(ctx);
+}
+
+const fullCode = [nYcSrc, jYcSrc, p1cSrc, q1cSrc, JKcSrc, B6eSrc, d1cSrc].join("\n;\n");
+const navCtx = makeCtx({ path: [] });
+const rootTree = vm.runInContext(
+  '"use strict";\n' + fullCode + "\n({ q1c: q1c({isOpen:true}), nYc: nYc({isOpen:true,announcementState:'ready'}), jkc: JKc(), b6e: B6e(), d1c: d1c() });",
+  navCtx
+);
+for (const eff of navCtx._effects) { const c = eff(); if (typeof c === "function") c(); }
+for (const eff of navCtx._effects) eff();
+if (typeof navCtx.window.__agSettingsNavigateScreen !== "function") {
+  throw new Error("window.__agSettingsNavigateScreen not registered");
+}
+navCtx.window.__agSettingsNavigateScreen("Catalogue", { tab: "skills" });
+navCtx.window.__agSettingsNavigateScreen("Remote", { foo: 1 });
+for (const fn of walkTree(rootTree.nYc)) fn();
+for (const fn of walkTree(rootTree.b6e)) { fn(true); fn(false); }
+if (navCtx._desktopCalls.length !== 2 || navCtx._desktopCalls[0].tok !== "tok-123" || navCtx._desktopCalls[1].v !== false) {
+  throw new Error("Desktop Mode toggle bridge calls mismatch: " + JSON.stringify(navCtx._desktopCalls));
+}
+if (navCtx._ls.get("ag_desktop_mode") !== "false") {
+  throw new Error("localStorage ag_desktop_mode not updated to false");
+}
+
+for (const path of [[], ["General"], ["Appearance"], ["Account"], ["ManageAccount"], ["Engine"], ["Catalogue"], ["Remote"], ["workspace:file:///a"], ["project:p1"]]) {
+  const c = makeCtx({
+    path,
+    ctxPid: path[0]?.startsWith("project:") ? "p1" : undefined,
+    activeScreen: path[0] === "project:p1" ? "Project General" : (path[0] || "General"),
+  });
+  const t = vm.runInContext(
+    '"use strict";\n' + [nYcSrc, jYcSrc, JKcSrc, B6eSrc].join("\n;\n") + "\nnYc({isOpen:true,announcementState:'ready'});",
+    c
+  );
+  for (const fn of walkTree(t)) fn();
+  for (const eff of c._effects) { const cl = eff(); if (typeof cl === "function") cl(); }
+}
+console.log("STRICT_VM_OK");
+`
+	scriptPath := filepath.Join(tmpDir, "check_mobile_settings.mjs")
+	if err := os.WriteFile(scriptPath, []byte(script), 0o600); err != nil {
+		t.Fatalf("write strict vm script: %v", err)
+	}
+	out, err := exec.Command(nodeBin, scriptPath, patchedPath).CombinedOutput()
+	if err != nil {
+		t.Fatalf("strict-mode mobile settings render failed: %v\n%s", err, string(out))
+	}
+	if !strings.Contains(string(out), "STRICT_VM_OK") {
+		t.Fatalf("strict-mode mobile settings script did not report STRICT_VM_OK:\n%s", string(out))
 	}
 }

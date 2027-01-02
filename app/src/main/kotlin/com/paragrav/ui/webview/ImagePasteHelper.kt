@@ -873,7 +873,7 @@ internal object ImagePasteHelper {
                     return@Runnable
                 }
                 val raw = try {
-                    readBoundedBytes(stream!!, MAX_INPUT_BYTES)
+                    readBoundedBytes(stream, MAX_INPUT_BYTES)
                 } catch (_: Throwable) {
                     null
                 }

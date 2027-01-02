@@ -285,7 +285,8 @@ class ImagePasteHelperTest {
     private fun testComputeSampleSizeAndScaledDimensions() {
         assertEq("4000x3000 at 2000 -> sample 2", 2, ImagePasteHelper.computeSampleSize(4000, 3000, 2000))
         assertEq("1000x800 at 2000 -> sample 1 (no downsample)", 1, ImagePasteHelper.computeSampleSize(1000, 800, 2000))
-        assertEq("8000x6000 at 2000 -> sample 2", 2, ImagePasteHelper.computeSampleSize(8000, 6000, 2000))
+        assertEq("7999x6000 at 2000 -> sample 2", 2, ImagePasteHelper.computeSampleSize(7999, 6000, 2000))
+        assertEq("8000x6000 at 2000 -> sample 4", 4, ImagePasteHelper.computeSampleSize(8000, 6000, 2000))
         assertEq("8192x6000 at 2000 -> sample 4", 4, ImagePasteHelper.computeSampleSize(8192, 6000, 2000))
         assertEq("invalid dims -> 1", 1, ImagePasteHelper.computeSampleSize(0, -5, 2000))
 

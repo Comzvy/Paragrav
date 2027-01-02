@@ -1,15 +1,12 @@
 {
-  "version": "v1.1.6-rc.25",
-  "version_code": 75,
+  "version": "v1.1.6-rc.26",
+  "version_code": 76,
   "core_version": "v2.43.1",
   "build_id": "2.43.1-4643048328658944",
   "android_bridge_methods": 132,
   "remote_bridge_methods": 19,
   "splash_bridge_methods": 3,
   "highlights": [
-    "Mobile Top / Bottom Bar Position Setting (b00863a): Added a Navigation & Layout → Bar Position (Top / Bottom) segmented toggle inside Settings → Appearance (English & Indonesian labels), persisted in localStorage (paragrav.barPosition) with zero-flash pre-paint hydration in theme-bootstrap.js and full global API parity (__agGetBarPosition, __agSetBarPosition, __agGeminiUi.getBarPosition / setBarPosition).",
-    "Mobile Header Pill Join Stability (35c8985): Kept the mobile header pill join pad anchored during left/right drawer transforms so joined capsules never shift or collapse mid-slide.",
-    "AI Telemetry Filter Sheet & Sort Picker Fix (28214c1): Fixed transparent filter sheet background and hidden sort select picker in AI Telemetry & Observatory v2.",
-    "Desktop Readability Polish (7e945d9): Improved text readability across the Windows Desktop workbench and standalone UI."
+    "Mobile Settings Crash Fix (22d7723): Fixed TypeError: Cannot read properties of undefined (reading 'get') when opening Settings after disabling Desktop Mode (ej.Web.Mobile narrow layout renders nYc, which overwrites f with navHeading). Updated PatchMobileProjectSettings to call wk().get(\"settings\")?.hideProjects directly (and qk() on the legacy v2.43.0 fallback), added a VerifyPatchedContent regression guard (mobile_project_settings:hide_projs_hook), and added TestPatchMobileProjectSettingsUsesFeatureHook."
   ]
 }

@@ -4,6 +4,17 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.6-rc.27
+
+Paragrav `v1.1.6-rc.27` (`versionCode 77`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.6-rc.26`, `v1.1.6-rc.25`, `v1.1.5`, and earlier `v1.x` releases.
+
+- **Mobile Settings Strict-Mode Fix (`e694a99`):**
+  - Fixed `ReferenceError: E is not defined` (and undeclared `F`, `G`) when opening mobile Settings (`nYc`) with **Desktop Mode** disabled by restoring `var ` before `E=` after the injected `__agSettingsNavigateScreen` `useEffect` in `PatchEmbeddedSettingsScreens`.
+  - Added the `embedded_settings:nav_bridge_var_decl` guard in `VerifyPatchedContent` to catch broken comma-separated `var` chains in the Settings screen patch.
+  - Upgraded the hunk-level declaration scanner in `strict_invariants_test.go` to a JavaScript lexer handling strings, template literals, comments, regex literals, and balanced initializers, and added `TestMobileSettingsRendersInStrictMode` (Node `vm` strict-mode execution across all 10 mobile Settings paths and Desktop Mode toggle).
+
+---
+
 ## v1.1.6-rc.26
 
 Paragrav `v1.1.6-rc.26` (`versionCode 76`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.6-rc.25`, `v1.1.6-rc.24`, `v1.1.5`, and earlier `v1.x` releases.

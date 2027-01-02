@@ -4,6 +4,15 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.6-rc.26
+
+Paragrav `v1.1.6-rc.26` (`versionCode 76`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.6-rc.25`, `v1.1.6-rc.24`, `v1.1.5`, and earlier `v1.x` releases.
+
+- **Mobile Settings Crash Fix (`22d7723`):**
+  - Fixed `TypeError: Cannot read properties of undefined (reading 'get')` when opening Settings after disabling **Desktop Mode** (`ej.Web.Mobile` narrow layout renders `nYc`, which overwrites `f` with `navHeading`). Updated `PatchMobileProjectSettings` to call `wk().get("settings")?.hideProjects` directly (and `qk()` on the legacy `v2.43.0` fallback), added a `VerifyPatchedContent` regression guard (`mobile_project_settings:hide_projs_hook`), and added `TestPatchMobileProjectSettingsUsesFeatureHook`.
+
+---
+
 ## v1.1.6-rc.25
 
 Paragrav `v1.1.6-rc.25` (`versionCode 75`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.6-rc.24`, `v1.1.6-rc.23`, `v1.1.5`, and earlier `v1.x` releases.

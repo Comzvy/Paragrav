@@ -46,8 +46,14 @@ func TestMergeConfigPreservesUserKeys(t *testing.T) {
 	if !ok {
 		t.Fatalf("paragrav-local missing")
 	}
-	if local["options"].(map[string]any)["baseURL"] != "http://127.0.0.1:45272/v1" {
-		t.Fatalf("unexpected local baseURL: %v", local["options"])
+	localOpts := local["options"].(map[string]any)
+	if localOpts["baseURL"] != "http://127.0.0.1:45260/v1" || localOpts["apiKey"] != GatewayTokenText {
+		t.Fatalf("unexpected local options (expected gateway route): %v", localOpts)
+	}
+	fallbackMerged := MergeConfig(nil, 0, 45272, nil, []ModelEntry{{ID: "qwen-3b", Name: "Qwen 3B"}})
+	fbLocalOpts := fallbackMerged["provider"].(map[string]any)[ProviderLocalID].(map[string]any)["options"].(map[string]any)
+	if fbLocalOpts["baseURL"] != "http://127.0.0.1:45272/v1" || fbLocalOpts["apiKey"] != "local" {
+		t.Fatalf("unexpected fallback local options: %v", fbLocalOpts)
 	}
 }
 

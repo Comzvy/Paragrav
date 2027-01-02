@@ -2057,7 +2057,9 @@ func applyEffortToOpenAIRequest(req map[string]any, effectiveEffort, providerID,
 			eff = "high"
 		}
 	}
-	if strings.Contains(lowModel, "deepseek") && !strings.EqualFold(strings.TrimSpace(providerID), "openrouter") {
+	// Official DeepSeek chat/reasoner endpoints reject reasoning_effort; keep it for OpenRouter and custom/proxy routes.
+	if strings.EqualFold(strings.TrimSpace(providerID), "deepseek") &&
+		(strings.Contains(lowModel, "deepseek-reasoner") || strings.Contains(lowModel, "deepseek-r1") || strings.Contains(lowModel, "deepseek-chat")) {
 		return
 	}
 	if strings.EqualFold(strings.TrimSpace(providerID), "openrouter") &&

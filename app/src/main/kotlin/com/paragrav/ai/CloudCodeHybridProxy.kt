@@ -2934,34 +2934,6 @@ object CloudCodeHybridProxy {
                 }
                 outboundReq = genReq
                 outBytes = genReq.toString().toByteArray(StandardCharsets.UTF_8)
-            } else if ("openai_responses" == proto) {
-                val oaiResp = OpenAiResponsesTranslator.collectResponsesSseToOpenAiChat(activeConn.inputStream, actualModelId)
-                val supportsThinking = resolveModelSupportsThinking(cand, actualModelId, effectiveEffort)
-                if (isStream) {
-                    val msg = oaiResp.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
-                    val supportsThinking = resolveModelSupportsThinking(cand, actualModelId, effectiveEffort)
-                    val cc = GeminiWireTranslator.convertOpenAiJsonToCloudCode(oaiResp, approxPromptTokens, supportsThinking)
-                    val payload = if (nativeGenAi) (cc.optJSONObject("response") ?: cc) else cc
-                    val ss = payload.toString().toByteArray(StandardCharsets.UTF_8)
-                    if (nativeGenAi) {
-                        writeRawResponse(clientOut, 200, "application/json; charset=utf-8", ss)
-                    } else {
-                        val events = "data: ${payload}\n\ndata: [DONE]\n\n".toByteArray(StandardCharsets.UTF_8)
-                        writeRawResponse(clientOut, 200, "text/event-stream; charset=utf-8", events)
-                    }
-                    val _unusedMsg = msg
-                } else {
-                    val cc = GeminiWireTranslator.convertOpenAiJsonToCloudCode(oaiResp, approxPromptTokens, supportsThinking)
-                    val payload = if (nativeGenAi) (cc.optJSONObject("response") ?: cc) else cc
-                    val payloadBytes = if (isTitleReq) {
-                        TitleGenOptimizer.sanitizeGeminiResponseJson(
-                            payload.toString().toByteArray(StandardCharsets.UTF_8)
-                        ) ?: payload.toString().toByteArray(StandardCharsets.UTF_8)
-                    } else {
-                        payload.toString().toByteArray(StandardCharsets.UTF_8)
-                    }
-                    writeRawResponse(clientOut, 200, "application/json; charset=utf-8", payloadBytes)
-                }
             } else if ("anthropic" == proto) {
                 val baseUrl = if (cand.baseUrl.isEmpty()) "https://api.anthropic.com/v1" else cand.baseUrl
                 targetUrl = AiModelManager.resolveAnthropicMessagesUrl(baseUrl)
@@ -3082,35 +3054,7 @@ object CloudCodeHybridProxy {
                     if (cand.apiKey.isNotEmpty()) {
                         c.setRequestProperty("x-goog-api-key", cand.apiKey)
                     }
-                } else if ("openai_responses" == proto) {
-                val oaiResp = OpenAiResponsesTranslator.collectResponsesSseToOpenAiChat(activeConn.inputStream, actualModelId)
-                val supportsThinking = resolveModelSupportsThinking(cand, actualModelId, effectiveEffort)
-                if (isStream) {
-                    val msg = oaiResp.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
-                    val supportsThinking = resolveModelSupportsThinking(cand, actualModelId, effectiveEffort)
-                    val cc = GeminiWireTranslator.convertOpenAiJsonToCloudCode(oaiResp, approxPromptTokens, supportsThinking)
-                    val payload = if (nativeGenAi) (cc.optJSONObject("response") ?: cc) else cc
-                    val ss = payload.toString().toByteArray(StandardCharsets.UTF_8)
-                    if (nativeGenAi) {
-                        writeRawResponse(clientOut, 200, "application/json; charset=utf-8", ss)
-                    } else {
-                        val events = "data: ${payload}\n\ndata: [DONE]\n\n".toByteArray(StandardCharsets.UTF_8)
-                        writeRawResponse(clientOut, 200, "text/event-stream; charset=utf-8", events)
-                    }
-                    val _unusedMsg = msg
-                } else {
-                    val cc = GeminiWireTranslator.convertOpenAiJsonToCloudCode(oaiResp, approxPromptTokens, supportsThinking)
-                    val payload = if (nativeGenAi) (cc.optJSONObject("response") ?: cc) else cc
-                    val payloadBytes = if (isTitleReq) {
-                        TitleGenOptimizer.sanitizeGeminiResponseJson(
-                            payload.toString().toByteArray(StandardCharsets.UTF_8)
-                        ) ?: payload.toString().toByteArray(StandardCharsets.UTF_8)
-                    } else {
-                        payload.toString().toByteArray(StandardCharsets.UTF_8)
-                    }
-                    writeRawResponse(clientOut, 200, "application/json; charset=utf-8", payloadBytes)
-                }
-            } else if ("anthropic" == proto) {
+                } else if ("anthropic" == proto) {
                     c.setRequestProperty("anthropic-version", "2023-06-01")
                     if (cand.apiKey.isNotEmpty()) {
                         c.setRequestProperty("x-api-key", cand.apiKey)

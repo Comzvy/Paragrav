@@ -5873,7 +5873,8 @@ object AiModelManager {
                 )
             )
 
-            // 3. Anthropic Claude (Native /v1/messages protocol)            providers.put(
+            // 3. Anthropic Claude (Native /v1/messages protocol)
+            providers.put(
                 "anthropic",
                 makeProvider(
                     "Anthropic Claude",

@@ -486,3 +486,128 @@ class AiTelemetryStoreTest {
         assertEquals(0, sum.getInt("latencySampleCount"))
     }
 }
+
+class AiTelemetryStoreV2Test {
+    private lateinit var tempFile: File
+
+    @Before
+    fun setUp() {
+        tempFile = Files.createTempFile("agy-tel-v2-", ".json").toFile()
+        AiTelemetryStore.initForFile(tempFile)
+        AiTelemetryStore.reset(null)
+    }
+
+    @Test
+    fun smartSloLargeContextAndStrictMode() {
+        val now = System.currentTimeMillis()
+        AiTelemetryStore.record(
+            null,
+            AiTelemetryStore.Record(
+                id = "ds_big_1",
+                tsMs = now - 10_000L,
+                modelId = "deepseek/deepseek-v4.1-flash",
+                provider = "google",
+                accountId = "google:acct_1",
+                pool = "google",
+                status = 200,
+                inputTokens = 634_000L,
+                outputTokens = 410L,
+                totalTokens = 634_410L,
+                ttftMs = 8_400L,
+                streamMs = 1_000L,
+                totalLatencyMs = 9_400L,
+                dnsAuthMs = 48L,
+            ),
+        )
+        val smart = JSONObject(AiTelemetryStore.queryJson(null, """{"range":"day","sloMode":"smart"}"""))
+        val sum = smart.getJSONObject("summary")
+        assertEquals("operational", sum.getString("serviceStatus"))
+        assertEquals(410.0, sum.getDouble("decodeTokPerSec"), 0.1)
+        assertEquals(75_476.2, sum.getDouble("prefillTokPerSec"), 1.0)
+        assertEquals(634_000L, sum.getLong("avgPromptTokens"))
+        assertEquals(9_400L, sum.getLong("p99Ms"))
+
+        val strict = JSONObject(AiTelemetryStore.queryJson(null, """{"range":"day","sloMode":"strict"}"""))
+        assertEquals("degraded", strict.getJSONObject("summary").getString("serviceStatus"))
+    }
+
+    @Test
+    fun v2FinOpsReasoningSseThinkingRangesAndSidecarMerge() {
+        val now = System.currentTimeMillis()
+        // SSE thinking + visible output + finishReason capture
+        val out = ByteArrayOutputStream()
+        val cap = AiTelemetryStore.CaptureOutputStream(out, isStream = true, startMsOverride = now - 600L)
+        val sse = (
+            "data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hmm\",\"thought\":true}]}}]}}\n" +
+                "data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":100000,\"candidatesTokenCount\":200,\"thoughtsTokenCount\":500,\"cachedContentTokenCount\":40000,\"totalTokenCount\":100700}}}\n"
+            ).toByteArray(StandardCharsets.UTF_8)
+        cap.observeRaw(sse, 0, sse.size)
+        Thread.sleep(20)
+        cap.finish(
+            null,
+            AiTelemetryStore.Record(
+                modelId = "gemini-helium-high",
+                provider = "google",
+                accountId = "google:main",
+                pool = "google",
+                status = 200,
+            ),
+        )
+        val afterSse = JSONObject(AiTelemetryStore.queryJson(null, """{"range":"hour","limit":10}"""))
+        val rec = afterSse.getJSONArray("recent").getJSONObject(0)
+        assertEquals("STOP", rec.getString("finishReason"))
+        assertTrue(rec.getLong("thinkingMs") >= 0L)
+        assertEquals(500L, afterSse.getJSONObject("summary").getLong("reasoningTokens"))
+        assertEquals(60_000L, afterSse.getJSONObject("summary").getLong("uncachedInputTokens"))
+        assertTrue(afterSse.getJSONObject("summary").getDouble("estCostUsd") > 0.0)
+        assertTrue(afterSse.getJSONObject("summary").getDouble("cacheSavingsUsd") > 0.0)
+        assertEquals(5, afterSse.getJSONArray("contextHistogram").length())
+        assertTrue(afterSse.has("punchcard"))
+        assertTrue(afterSse.has("errorTaxonomy"))
+        assertTrue(afterSse.has("uptimeSlots"))
+        assertTrue(afterSse.getJSONArray("insights").length() > 0)
+
+        // Custom price override recomputes cost
+        val origCost = afterSse.getJSONObject("summary").getDouble("estCostUsd")
+        val over = JSONObject(
+            AiTelemetryStore.queryJson(
+                null,
+                """{"range":"day","prices":{"gemini-helium-high":{"input":10,"cachedInput":1,"output":20,"reasoning":20}}}""",
+            ),
+        )
+        assertTrue(over.getJSONObject("summary").getDouble("estCostUsd") > origCost)
+
+        // Extended ranges
+        for (rng in listOf("15m", "6h", "week")) {
+            val rs = JSONObject(AiTelemetryStore.queryJson(null, """{"range":"$rng"}"""))
+            assertTrue(rs.getJSONArray("series").length() > 0)
+            assertEquals(1L, rs.getJSONObject("summary").getLong("requestCount"))
+        }
+
+        // Merge v2 Go sidecar raw bucket
+        val hourKey = utcDay(now).let { SimpleDateFormat("yyyy-MM-dd'T'HH", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }.format(Date(now)) }
+        val hourlyRaw = JSONObject().put(
+            "sidecar_key",
+            JSONObject()
+                .put("b", hourKey).put("t", (now / 3_600_000L) * 3_600_000L)
+                .put("m", "deepseek-v4.1-flash").put("ml", "deepseek-v4.1-flash")
+                .put("pr", "commandcode").put("a", "byok:prof_cc").put("al", "CommandCode").put("p", "byok")
+                .put("in", 1000L).put("uin", 1000L).put("out", 200L).put("ca", 0L).put("re", 150L).put("tot", 1200L)
+                .put("cost", 0.00025).put("csav", 0.0).put("pin", 1000L).put("pttft", 200L).put("dout", 200L).put("dstr", 1000L)
+                .put("req", 1L).put("ok", 1L).put("err", 0L).put("rl", 0L)
+                .put("lat", 1200L).put("ttft", 200L).put("tc", 1L)
+                .put("tps", 200.0).put("tpsc", 1L).put("tpso", 200L).put("tpsd", 1000L)
+                .put("ls", 200).put("lm", now - 1000L),
+        )
+        val sidecar = AiTelemetryStore.SidecarTelemetryPayload(
+            rawJson = JSONObject().put("hourly", hourlyRaw).put("daily", JSONObject()).put("recent", JSONArray()),
+        )
+        val merged = JSONObject(AiTelemetryStore.queryJson(null, """{"range":"day"}""", sidecar))
+        assertEquals(2L, merged.getJSONObject("summary").getLong("requestCount"))
+        assertEquals(650L, merged.getJSONObject("summary").getLong("reasoningTokens"))
+        assertEquals(61_000L, merged.getJSONObject("summary").getLong("uncachedInputTokens"))
+    }
+
+    private fun utcDay(ts: Long): String =
+        SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }.format(Date(ts))
+}

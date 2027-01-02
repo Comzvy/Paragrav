@@ -112,8 +112,8 @@ func TestTelemetryStoreRecordQueryPersistAndReset(t *testing.T) {
 
 func TestTelemetryHTTPRoutesAndUsageParsing(t *testing.T) {
 	srv, err := NewHybridProxyServer(ServerOptions{
-		Host: "127.0.0.1",
-		Port: 0,
+		Host:       "127.0.0.1",
+		Port:       0,
 		ConfigPath: filepath.Join(t.TempDir(), "ai_config.json"),
 	})
 	if err != nil {
@@ -531,8 +531,8 @@ func TestTelemetryMidStreamAbortAndGzipDecode(t *testing.T) {
 	tw.WriteHeader(http.StatusOK)
 	_, _ = tw.Write(rawSse)
 	tw.finalize(TelemetryRecord{
-		ModelID: "gemini-stream",
-		Status:  http.StatusBadGateway,
+		ModelID:      "gemini-stream",
+		Status:       http.StatusBadGateway,
 		ErrorSnippet: "upstream stream reset",
 	})
 	snap := store.Query(TelemetryQuery{Range: "hour", Model: "gemini-stream"})
@@ -557,5 +557,181 @@ func TestTelemetryMidStreamAbortAndGzipDecode(t *testing.T) {
 	gzSnap := store.Query(TelemetryQuery{Range: "hour", Model: "gemini-gz"})
 	if len(gzSnap.Recent) != 1 || gzSnap.Recent[0].InputTokens != 120 || gzSnap.Recent[0].OutputTokens != 40 || gzSnap.Recent[0].TotalTokens != 160 {
 		t.Fatalf("expected decoded gzip usage tokens, got %+v", gzSnap.Recent)
+	}
+}
+
+func TestTelemetrySmartSLOLargeContextAndStrictMode(t *testing.T) {
+	store := NewTelemetryStore("")
+	now := time.Now().UTC().UnixMilli()
+	// 634K prompt with 9.4s latency is fast (~67K prefill tok/s) and must be OK under Smart SLO.
+	store.Record(TelemetryRecord{
+		TsMs:           now - 10_000,
+		ModelID:        "deepseek/deepseek-v4.1-flash",
+		AccountID:      "google:acct_1",
+		Pool:           "google",
+		Status:         200,
+		InputTokens:    634_000,
+		OutputTokens:   410,
+		TotalTokens:    634_410,
+		TTFTMs:         8_400,
+		StreamMs:       1_000,
+		TotalLatencyMs: 9_400,
+		DNSAuthMs:      48,
+	})
+	smart := store.Query(TelemetryQuery{Range: "day", SLOMode: "smart"})
+	if smart.Summary.ServiceStatus != "operational" {
+		t.Fatalf("expected Smart SLO operational for 634K context @ 9.4s, got %s", smart.Summary.ServiceStatus)
+	}
+	if len(smart.Models) != 1 || smart.Models[0].Status != "operational" {
+		t.Fatalf("expected model operational under Smart SLO, got %+v", smart.Models)
+	}
+	if smart.Summary.DecodeTokPerSec != 410.0 || smart.Summary.PrefillTokPerSec != 75476.2 {
+		t.Fatalf("unexpected decode/prefill speed: decode=%v prefill=%v", smart.Summary.DecodeTokPerSec, smart.Summary.PrefillTokPerSec)
+	}
+	if smart.Summary.AvgPromptTokens != 634_000 || smart.Summary.P99Ms != 9_400 {
+		t.Fatalf("unexpected avgPrompt/p99: avg=%d p99=%d", smart.Summary.AvgPromptTokens, smart.Summary.P99Ms)
+	}
+
+	// Under strict SLO, >=5s entity avg latency is still flagged degraded.
+	strict := store.Query(TelemetryQuery{Range: "day", SLOMode: "strict"})
+	if strict.Summary.ServiceStatus != "degraded" || strict.Models[0].Status != "degraded" {
+		t.Fatalf("expected strict SLO degraded, got sum=%s model=%s", strict.Summary.ServiceStatus, strict.Models[0].Status)
+	}
+}
+
+func TestTelemetryV2FinOpsReasoningWaterfallAndRanges(t *testing.T) {
+	store := NewTelemetryStore("")
+	now := time.Now().UTC().UnixMilli()
+
+	// 1. Gemini-style record where InputTokens includes CachedTokens.
+	store.Record(TelemetryRecord{
+		TsMs:                now - 5*60_000,
+		ModelID:             "gemini-helium-high",
+		ModelLabel:          "gemini-helium-high",
+		Provider:            "google",
+		AccountID:           "google:main",
+		Pool:                "google",
+		Status:              200,
+		InputTokens:         100_000,
+		OutputTokens:        200,
+		CachedTokens:        40_000,
+		ReasoningTokens:     500,
+		TotalTokens:         100_700,
+		PromptIncludesCache: true,
+		TTFTMs:              2_000,
+		StreamMs:            1_000,
+		TotalLatencyMs:      3_050,
+	})
+	// 2. Short-burst Anthropic-style record where InputTokens excludes CachedTokens.
+	store.Record(TelemetryRecord{
+		TsMs:                now - 4*60_000,
+		ModelID:             "claude-sonnet-4",
+		ModelLabel:          "claude-sonnet-4",
+		Provider:            "commandcode",
+		AccountID:           "byok:prof_cc",
+		Pool:                "byok",
+		Status:              200,
+		InputTokens:         2_000,
+		OutputTokens:        60,
+		CachedTokens:        1_000,
+		TotalTokens:         2_060,
+		PromptIncludesCache: false,
+		TTFTMs:              1_200,
+		StreamMs:            80,
+		TotalLatencyMs:      1_280,
+	})
+	// 3. Cached zero-hit DeepSeek large context to trigger Optimization Advisor insight.
+	for i := 0; i < 3; i++ {
+		store.Record(TelemetryRecord{
+			TsMs:           now - int64(i+1)*30_000,
+			ModelID:        "deepseek/deepseek-v4.1-flash",
+			ModelLabel:     "deepseek/deepseek-v4.1-flash",
+			Provider:       "commandcode",
+			AccountID:      "byok:prof_cc",
+			Pool:           "byok",
+			Status:         200,
+			InputTokens:    300_000,
+			OutputTokens:   300,
+			CachedTokens:   0,
+			TotalTokens:    300_300,
+			TTFTMs:         6_000,
+			StreamMs:       1_000,
+			TotalLatencyMs: 7_000,
+		})
+	}
+	// 4. 429 rate limit record for error taxonomy.
+	store.Record(TelemetryRecord{
+		TsMs:           now - 20_000,
+		ModelID:        "deepseek/deepseek-v4.1-flash",
+		Provider:       "commandcode",
+		AccountID:      "byok:prof_cc",
+		Pool:           "byok",
+		Status:         429,
+		InputTokens:    500,
+		TotalLatencyMs: 300,
+	})
+
+	snap := store.Query(TelemetryQuery{Range: "day"})
+	if snap.Summary.UncachedInputTokens != 60_000+2_000+900_000+500 {
+		t.Fatalf("expected uncached input without double-counting cache, got %d", snap.Summary.UncachedInputTokens)
+	}
+	if snap.Summary.ReasoningTokens != 500 {
+		t.Fatalf("expected reasoningTokens=500, got %d", snap.Summary.ReasoningTokens)
+	}
+	if snap.Summary.EstCostUSD <= 0 || snap.Summary.CacheSavingsUSD <= 0 {
+		t.Fatalf("expected positive FinOps cost/savings, got cost=%v saved=%v", snap.Summary.EstCostUSD, snap.Summary.CacheSavingsUSD)
+	}
+	// Verify short-burst detection on claude-sonnet-4 record.
+	foundClaudeBurst := false
+	for _, r := range snap.Recent {
+		if r.ModelID == "claude-sonnet-4" {
+			foundClaudeBurst = r.IsShortBurst && r.DecodeTokPerSec == 0
+		}
+	}
+	if !foundClaudeBurst {
+		t.Fatalf("expected claude-sonnet-4 to be flagged IsShortBurst with DecodeTokPerSec=0")
+	}
+	// Price overrides must recompute cost dynamically.
+	over := store.Query(TelemetryQuery{
+		Range: "day",
+		Prices: map[string]TelemetryPriceRate{
+			"gemini-helium-high": {Input: 10, CachedInput: 1, Output: 20, Reasoning: 20},
+		},
+	})
+	if over.Summary.EstCostUSD <= snap.Summary.EstCostUSD {
+		t.Fatalf("expected overridden price to increase total cost, orig=%v over=%v", snap.Summary.EstCostUSD, over.Summary.EstCostUSD)
+	}
+	if snap.ErrorTaxonomy.RateLimit != 1 || snap.ErrorTaxonomy.Server5xx != 0 {
+		t.Fatalf("unexpected error taxonomy: %+v", snap.ErrorTaxonomy)
+	}
+	if len(snap.ContextHistogram) != 5 || snap.ContextHistogram[0].Count != 2 || snap.ContextHistogram[2].Count != 1 || snap.ContextHistogram[3].Count != 3 {
+		t.Fatalf("unexpected context histogram: %+v", snap.ContextHistogram)
+	}
+	if len(snap.Punchcard) == 0 || len(snap.Insights) == 0 {
+		t.Fatalf("expected punchcard and insights populated: punch=%d insights=%d", len(snap.Punchcard), len(snap.Insights))
+	}
+	if len(snap.UptimeSlots) != len(snap.Series) {
+		t.Fatalf("expected uptimeSlots aligned to series, got %d vs %d", len(snap.UptimeSlots), len(snap.Series))
+	}
+	// Extended ranges.
+	for _, rng := range []string{"15m", "6h", "week"} {
+		rs := store.Query(TelemetryQuery{Range: rng})
+		if !rs.OK || len(rs.Series) == 0 || rs.Summary.RequestCount != 6 {
+			t.Fatalf("range %s failed: ok=%v series=%d req=%d", rng, rs.OK, len(rs.Series), rs.Summary.RequestCount)
+		}
+	}
+
+	// SSE thinking phase & finishReason capture.
+	capStore := NewTelemetryStore("")
+	rec := httptest.NewRecorder()
+	tw := newTelemetryCaptureWriter(rec, capStore, true)
+	tw.WriteHeader(http.StatusOK)
+	_, _ = tw.Write([]byte("data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hmm\",\"thought\":true}]}}]}}\n"))
+	time.Sleep(25 * time.Millisecond)
+	_, _ = tw.Write([]byte("data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"answer\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":100,\"candidatesTokenCount\":30,\"thoughtsTokenCount\":12,\"totalTokenCount\":130}}}\n"))
+	tw.finalize(TelemetryRecord{ModelID: "gemini-thinking", AccountID: "google:main", Pool: "google", Status: 200})
+	tsnap := capStore.Query(TelemetryQuery{Range: "hour", Model: "gemini-thinking"})
+	if len(tsnap.Recent) != 1 || tsnap.Recent[0].FinishReason != "STOP" || tsnap.Recent[0].ThinkingMs <= 0 {
+		t.Fatalf("expected SSE thinkingMs>0 and finishReason=STOP, got %+v", tsnap.Recent)
 	}
 }

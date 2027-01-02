@@ -16,6 +16,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/netip"
 	"net/url"
 	"os"
@@ -1409,8 +1410,8 @@ type HybridProxyServer struct {
 	activeGoogleAccount func() (id, label string)
 	logger              Logger
 
-	ensureMu         sync.RWMutex
-	ensureLocalModel func(ctx context.Context, modelID string) error
+	ensureMu            sync.RWMutex
+	ensureLocalModel    func(ctx context.Context, modelID string) error
 	beforeCatalogInject func(ctx context.Context)
 
 	stateMu      sync.Mutex
@@ -2044,6 +2045,9 @@ func (s *HybridProxyServer) openHTTPRequest(
 		cancel()
 		return nil, nil, err
 	}
+	if t := traceTimingFromContext(reqCtx); t != nil {
+		req = req.WithContext(httptrace.WithClientTrace(reqCtx, t.clientTrace()))
+	}
 	for k, vals := range headers {
 		copied := make([]string, len(vals))
 		copy(copied, vals)
@@ -2112,6 +2116,7 @@ func (s *HybridProxyServer) forwardToGoogleUpstream(
 	w http.ResponseWriter,
 	subPath string,
 	plainBodyBuf []byte,
+	prefetchedModel ...string,
 ) error {
 	method := r.Method
 	if method == "" {
@@ -2135,7 +2140,11 @@ func (s *HybridProxyServer) forwardToGoogleUpstream(
 		}
 	}
 	if trackTelemetry && s.telemetry != nil {
-		reqModel = ExtractModelFromRequestJSON(plainBodyBuf)
+		if len(prefetchedModel) > 0 && strings.TrimSpace(prefetchedModel[0]) != "" {
+			reqModel = strings.TrimSpace(prefetchedModel[0])
+		} else {
+			reqModel = ExtractModelFromRequestJSON(plainBodyBuf)
+		}
 		telW = newTelemetryCaptureWriter(w, s.telemetry, streamLikely)
 		w = telW
 		dnsStart = time.Now()
@@ -2393,13 +2402,14 @@ func isTransientRetryableAttempt(res attemptResult) bool {
 		return false
 	}
 	switch res.httpStatus {
-	case http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+	case http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout, 529:
 		return true
 	case http.StatusTooManyRequests:
 		if res.decision == nil || res.decision.Permanent || res.decision.Category == StatusExhausted {
 			return false
 		}
-		if res.decision.CooldownMs > 5000 {
+		// Retry-once transient 429s only when cooldown is briefly bounded (<= 30s).
+		if res.decision.CooldownMs > 30_000 {
 			return false
 		}
 		return true
@@ -2467,7 +2477,16 @@ func deriveConversationCacheSessionKey(geminiReq map[string]any) string {
 	h := sha256.New()
 	if sysInst := firstMap(geminiReq["systemInstruction"], geminiReq["system_instruction"]); sysInst != nil {
 		if parts, ok := sysInst["parts"].([]any); ok {
-			h.Write([]byte(extractPartsText(parts)))
+			// Skip dynamic per-turn system sections (e.g. checklists/timestamps) by hashing
+			// stable prefix up to the first checklist or runtime marker so prompt cache keys stay consistent.
+			sysText := extractPartsText(parts)
+			for _, marker := range []string{"[Checklist Discipline]", "Current date", "Current time", "Working directory:"} {
+				if idx := strings.Index(sysText, marker); idx > 0 {
+					sysText = sysText[:idx]
+					break
+				}
+			}
+			h.Write([]byte(strings.TrimSpace(sysText)))
 		}
 	}
 	if contents, ok := geminiReq["contents"].([]any); ok {
@@ -2679,6 +2698,15 @@ func (s *HybridProxyServer) executeByokAttempt(
 		sessionKey := deriveConversationCacheSessionKey(innerGeminiReq)
 		ApplyOpenCodeCompatHeadersForSession(reqHeaders, effectiveAPIKey, sessionKey)
 	}
+	if buildErr == nil && outPayload != nil && proto != "anthropic" && proto != "genai" && proto != "commandcode" {
+		if _, hasKey := outPayload["prompt_cache_key"]; !hasKey {
+			if sessionKey := deriveConversationCacheSessionKey(innerGeminiReq); sessionKey != "" {
+				if strings.EqualFold(cand.ProviderID, "openai") || strings.Contains(strings.ToLower(cand.BaseURL), "api.openai.com") {
+					outPayload["prompt_cache_key"] = sessionKey[:32]
+				}
+			}
+		}
+	}
 	for k, v := range sanitizedCustom {
 		setHTTPHeaderCaseInsensitive(reqHeaders, k, v)
 	}
@@ -2803,6 +2831,13 @@ func (s *HybridProxyServer) executeByokAttempt(
 				currentLocalCtxBudget = tighterCtx
 				ClampLocalMaxTokens(outPayload, cand, actualModelID, currentLocalCtxBudget)
 				CompactOpenAIRequestForLocal(outPayload, ResolveMaxLocalTools(cand), currentLocalCtxBudget)
+				// On adaptive overflow retry also tighten max_tokens to 1/4 of tighter budget
+				// so llama-server has extra headroom and the retry request is strictly smaller.
+				if tighterCap := tighterCtx / 4; tighterCap >= 128 {
+					if mt, okMt := asInt(outPayload["max_tokens"]); !okMt || mt > tighterCap {
+						outPayload["max_tokens"] = tighterCap
+					}
+				}
 				reBytes, reErr := marshalJSONNoEscape(outPayload)
 				if reErr == nil {
 					outBytes = reBytes
@@ -3111,6 +3146,11 @@ func (s *HybridProxyServer) proxyByokInference(
 				effectiveEffort = ""
 			}
 			attemptGeminiReq = capTitleGenMaxOutputTokens(innerGeminiReq, 512)
+			if effectiveEffort != "" && effectiveEffort != "none" {
+				// If the chosen title model cannot disable reasoning, give enough output
+				// headroom so thinking does not consume the full title budget.
+				attemptGeminiReq = capTitleGenMaxOutputTokens(innerGeminiReq, 2048)
+			}
 		}
 
 		poolName := "byok"
@@ -3122,11 +3162,15 @@ func (s *HybridProxyServer) proxyByokInference(
 			acctLabel = cand.ProviderID
 		}
 		telW := newTelemetryCaptureWriter(w, s.telemetry, isStream)
+		traceTiming := newHTTPTraceTiming()
+		tracedCtx := withTraceTiming(ctx, traceTiming)
 		attempt := func() attemptResult {
 			finalized := false
 			isHybrid := isOrchestratorModelKey(byokModelKey)
 			defer func() {
 				if !finalized {
+					telW.dnsAuthMs = traceTiming.dnsAuthMs()
+					telW.uploadQueueMs = traceTiming.uploadQueueMs()
 					telW.finalize(TelemetryRecord{
 						ModelID:      actualModelID,
 						ModelLabel:   actualModelID,
@@ -3141,7 +3185,7 @@ func (s *HybridProxyServer) proxyByokInference(
 					})
 				}
 			}()
-			res := s.executeByokAttempt(ctx, cand, actualModelID, effectiveEffort, attemptGeminiReq, isStream, cooldownMs, telW)
+			res := s.executeByokAttempt(tracedCtx, cand, actualModelID, effectiveEffort, attemptGeminiReq, isStream, cooldownMs, telW)
 			// Bounded title-gen fallback: if a cheaper sibling model failed before committing
 			// bytes on this profile, retry once with the original selected model.
 			if isTitleReq && !telW.wroteHead && res.outcome == "TERMINAL_ERROR" && len(titleFallbackModels) > 0 {
@@ -3151,14 +3195,15 @@ func (s *HybridProxyServer) proxyByokInference(
 				if len(fbEfforts) > 0 {
 					fbEffort = ClampEffortForSupported("none", fbEfforts, fbHas)
 				}
-				res = s.executeByokAttempt(ctx, cand, fbModel, fbEffort, attemptGeminiReq, isStream, cooldownMs, telW)
+				res = s.executeByokAttempt(tracedCtx, cand, fbModel, fbEffort, attemptGeminiReq, isStream, cooldownMs, telW)
 				if res.outcome == "SUCCEEDED" {
 					actualModelID = fbModel
 					effectiveEffort = fbEffort
 				}
 			}
-			// Single-profile / final-candidate bounded transient retry when no bytes were committed yet.
-			if !telW.wroteHead && i == len(chain)-1 && isTransientRetryableAttempt(res) {
+			// Retry transient 5xx/529/429 once on primary before failing over to a secondary
+			// profile, preserving prompt cache warmth instead of paying full cold prefill.
+			if !telW.wroteHead && isTransientRetryableAttempt(res) && (i == len(chain)-1 || (i == 0 && res.httpStatus == 529 || i == 0 && res.httpStatus >= 500 && res.httpStatus <= 504 && len(chain) > 1)) {
 				backoff := computeTransientRetryBackoff(res)
 				if ctx.Err() == nil {
 					timer := time.NewTimer(backoff)
@@ -3167,7 +3212,7 @@ func (s *HybridProxyServer) proxyByokInference(
 						timer.Stop()
 					case <-timer.C:
 						if ctx.Err() == nil {
-							res = s.executeByokAttempt(ctx, cand, actualModelID, effectiveEffort, attemptGeminiReq, isStream, cooldownMs, telW)
+							res = s.executeByokAttempt(tracedCtx, cand, actualModelID, effectiveEffort, attemptGeminiReq, isStream, cooldownMs, telW)
 						}
 					}
 				}
@@ -3185,17 +3230,21 @@ func (s *HybridProxyServer) proxyByokInference(
 				recStatus = http.StatusOK
 			}
 			finalized = true
+			telW.dnsAuthMs = traceTiming.dnsAuthMs()
+			telW.uploadQueueMs = traceTiming.uploadQueueMs()
 			telW.finalize(TelemetryRecord{
-				ModelID:      actualModelID,
-				ModelLabel:   actualModelID,
-				Provider:     cand.ProviderID,
-				AccountID:    poolName + ":" + cand.ID,
-				AccountLabel: acctLabel,
-				Pool:         poolName,
-				IsHybrid:     isHybrid,
-				Status:       recStatus,
-				RetryCount:   i,
-				ErrorSnippet: errSnip,
+				ModelID:       actualModelID,
+				ModelLabel:    actualModelID,
+				Provider:      cand.ProviderID,
+				AccountID:     poolName + ":" + cand.ID,
+				AccountLabel:  acctLabel,
+				Pool:          poolName,
+				IsHybrid:      isHybrid,
+				Status:        recStatus,
+				DNSAuthMs:     traceTiming.dnsAuthMs(),
+				UploadQueueMs: traceTiming.uploadQueueMs(),
+				RetryCount:    i,
+				ErrorSnippet:  errSnip,
 			})
 			return res
 		}()
@@ -3440,7 +3489,7 @@ func (s *HybridProxyServer) handleModelInference(
 		defer tw.Finish()
 		outW = tw
 	}
-	return s.forwardToGoogleUpstream(ctx, r, outW, subPath, plainBodyBuf)
+	return s.forwardToGoogleUpstream(ctx, r, outW, subPath, plainBodyBuf, model)
 }
 
 func (s *HybridProxyServer) handleHealth(w http.ResponseWriter) {
@@ -3597,6 +3646,7 @@ func (s *HybridProxyServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			Model:   qv.Get("model"),
 			Account: qv.Get("account"),
 			Status:  qv.Get("status"),
+			SLOMode: qv.Get("sloMode"),
 			Limit:   limitVal,
 		})
 		writeJSONResponse(w, http.StatusOK, snap, nil)

@@ -1,50 +1,42 @@
 /**
- * patches/gemini_ui/telemetry.js - Real-time & 30-day AI Telemetry monitor.
+ * patches/gemini_ui/telemetry.js - Hybrid Unified v2 AI Telemetry & Observatory.
  *
- * Implements the approved hybrid phased design:
- *  - Header entry-point button placed to the left of the quota gauge icon in the
- *    Model sheet with a minimal colored status dot (green=ok, blue=streaming,
- *    amber=degraded/429, red=error).
- *  - Phase 1 (Live Pulse Sheet): Compact in-place view inside the Model sheet
- *    with Hour/Day/Month, Model, Account/API Key filters, status banner, 2x2 KPI
- *    cards, Live Throughput area chart, recent requests, Reset & Export CSV/JSON.
- *  - Phase 2 (Observatory Expanded View): Full-sheet tabbed dashboard combining
- *    Overview, Tokens, Traffic (expandable waterfall cards), Compare (multi-line
- *    model chart + 30-day activity heatmap + account/key matrix), and Status.
+ * Implements Hybrid Unified v2 across Android & Windows 11 Desktop:
+ *  - Mobile Quick Pulse Sheet with non-clipping filter pills, Smart Context SLO,
+ *    honest Decode/Prefill/ITL speeds, 4-segment Token+Thinking bar, Cost+Savings,
+ *    interactive scrubber chart, and top-5 recent traces jumping to Traffic inspector.
+ *  - Full Observatory with 6 tabs (Overview, Tokens & Cost, Traffic, Compare,
+ *    Status & Failover, Local AI), adaptive Bento grid >= 960px, keyboard shortcuts,
+ *    lazy-wrapped Ping Test / Provider Balance / Reset Health actions, and CSV/JSON/MD export.
  *
  * Invariants:
- *  - Zero relational parent pseudo-selectors in CSS (older Chromium safe).
- *  - Full Light / Dark / System + data-agy-custom-theme parity via CSS variables.
- *  - Inline SVG charts (zero external dependencies).
- *  - Polls only while open, visible, and live (never wastes battery in background).
+ *  - Zero relational parent pseudo-selectors; zero external chart libraries; CSS var theme parity.
+ *  - Preserves window.__agAiTelemetry public API and existing bridge contracts.
  */
 'use strict';
 
-var AGY_TEL_STYLE_ID = 'agy-tel-style';
 var AGY_TEL_MODAL_ID = 'agy-tel-observatory-modal';
 var AGY_TEL_POLL_MS = 2500;
 var AGY_TEL_HEADER_POLL_MS = 5000;
 
-var AGY_TEL_COLORS = {
-  input: '#3185FF',
-  output: '#0D9488',
-  cache: '#7C3AED',
-  amber: '#F59E0B',
-  green: '#22C55E',
-  red: '#EF4444',
-  lines: ['#3185FF', '#7C3AED', '#D97706', '#0D9488', '#EC4899']
-};
-
 var agyTelState = {
-  range: 'day', // 'hour' | 'day' | 'month'
+  range: 'day',
   model: 'all',
   account: 'all',
   status: 'all',
+  sloMode: loadTelSloMode(),
   livePaused: false,
-  obsTab: 'overview', // 'overview' | 'tokens' | 'traffic' | 'compare' | 'status'
-  compareMode: 'models', // 'models' | 'accounts'
+  obsTab: 'overview', // overview | tokens | traffic | compare | status | local
+  compareMode: 'models', // models | accounts
+  paretoMode: 'speed_lat',
+  chartMode: 'log', // linear | log | pct
+  trimIdle: false,
+  matrixMode: 'heatmap', // heatmap | punchcard
+  matrixMetric: 'requests', // requests | tokens | cost | errors
+  trafficSearch: '',
+  trafficChip: 'all', // all | slow | rate_limit | error | cached | thinking | retried | hybrid
+  trafficSort: 'newest', // newest | slowest | largest | cost | fastest
   expandedReqId: '',
-  selectedBarIdx: -1,
   selectedHmDate: '',
   confirmReset: false,
   fetchError: false,
@@ -54,9 +46,12 @@ var agyTelState = {
   lastStatus: 'ok',
   pollTimer: 0,
   headerPollTimer: 0,
+  cooldownTimer: 0,
   modalOpen: false,
   sheetOpen: false,
   pickerOpen: false,
+  drawerOpen: false,
+  drawerBackdropEl: null,
   pickerBackdropEl: null,
   lastInteractMs: 0,
   lastSheetSig: '',
@@ -67,8 +62,10 @@ var agyTelState = {
   sheetDoc: null,
   onSheetBack: null,
   modalEl: null,
-  modalBodyEl: null,
-  modalStatusEl: null
+  profileHealth: null,
+  profileTestResults: {},
+  providerBalances: {},
+  localAiState: null
 };
 
 function getAgyTelBridgeToken() {
@@ -90,29 +87,17 @@ function emptyAgyTelSnapshot(rng) {
     generatedAtMs: Date.now(),
     live: { activeStreams: 0, liveTokPerSec: 0, status: 'ok' },
     summary: {
-      tokPerSec: 0,
-      inputTokens: 0,
-      outputTokens: 0,
-      cachedTokens: 0,
-      totalTokens: 0,
-      requestCount: 0,
-      okCount: 0,
-      errorCount: 0,
-      rateLimitCount: 0,
-      successRate: 100,
-      cacheHitRate: 0,
-      avgLatencyMs: 0,
-      ttftMs: 0,
-      p50Ms: 0,
-      p95Ms: 0,
-      serviceStatus: 'operational'
+      tokPerSec: 0, decodeTokPerSec: 0, prefillTokPerSec: 0, itlMs: 0,
+      inputTokens: 0, uncachedInputTokens: 0, outputTokens: 0, cachedTokens: 0, reasoningTokens: 0, totalTokens: 0,
+      estCostUsd: 0, cacheSavingsUsd: 0, prefillSavedMs: 0,
+      requestCount: 0, okCount: 0, errorCount: 0, rateLimitCount: 0,
+      successRate: 100, cacheHitRate: 0, avgLatencyMs: 0, avgPromptTokens: 0,
+      ttftMs: 0, p50Ms: 0, p95Ms: 0, p99Ms: 0, sloMode: 'smart', serviceStatus: 'operational'
     },
     filters: { models: [], accounts: [] },
-    series: [],
-    heatmap: [],
-    recent: [],
-    models: [],
-    accounts: []
+    series: [], heatmap: [], contextHistogram: [], punchcard: [], uptimeSlots: [], insights: [],
+    errorTaxonomy: { rateLimit: 0, server5xx: 0, auth: 0, network: 0, client4xx: 0, aborted: 0 },
+    recent: [], models: [], accounts: []
   };
 }
 
@@ -121,11 +106,12 @@ function fetchAgyTelSnapshot(overrideQuery, opts) {
     range: (overrideQuery && overrideQuery.range) || agyTelState.range,
     model: (overrideQuery && overrideQuery.model !== undefined) ? overrideQuery.model : agyTelState.model,
     account: (overrideQuery && overrideQuery.account !== undefined) ? overrideQuery.account : agyTelState.account,
-    status: (overrideQuery && overrideQuery.status !== undefined) ? overrideQuery.status : agyTelState.status
+    status: (overrideQuery && overrideQuery.status !== undefined) ? overrideQuery.status : agyTelState.status,
+    sloMode: agyTelState.sloMode || 'smart'
   };
-  if (overrideQuery && overrideQuery.limit !== undefined) {
-    q.limit = overrideQuery.limit;
-  }
+  var prices = loadTelCustomPrices();
+  if (prices && Object.keys(prices).length > 0) q.prices = prices;
+  if (overrideQuery && overrideQuery.limit !== undefined) q.limit = overrideQuery.limit;
   var silentGlobal = Boolean(opts && opts.silentGlobal);
   try {
     if (typeof window !== 'undefined' && window.Android && typeof window.Android.getAiTelemetry === 'function') {
@@ -135,9 +121,7 @@ function fetchAgyTelSnapshot(overrideQuery, opts) {
         if (parsed && parsed.ok) {
           agyTelState.fetchError = false;
           agyTelState.lastStatus = (parsed.live && parsed.live.status) || 'ok';
-          if (!silentGlobal) {
-            agyTelState.lastSnap = parsed;
-          }
+          if (!silentGlobal) agyTelState.lastSnap = parsed;
           updateAgyTelHeaderDots(typeof document !== 'undefined' ? document : null);
           return parsed;
         }
@@ -145,8 +129,7 @@ function fetchAgyTelSnapshot(overrideQuery, opts) {
     }
   } catch (_) {}
   agyTelState.fetchError = true;
-  var fallback = agyTelState.lastSnap || emptyAgyTelSnapshot(q.range);
-  return fallback;
+  return agyTelState.lastSnap || emptyAgyTelSnapshot(q.range);
 }
 
 function resetAgyTelHistory() {
@@ -156,11 +139,10 @@ function resetAgyTelHistory() {
       if (ok) {
         agyTelState.lastSnap = emptyAgyTelSnapshot(agyTelState.range);
         agyTelState.lastStatus = 'ok';
-      agyTelState.expandedReqId = '';
-      agyTelState.selectedBarIdx = -1;
-      agyTelState.selectedHmDate = '';
-      agyTelState.fetchError = false;
-      updateAgyTelHeaderDots(typeof document !== 'undefined' ? document : null);
+        agyTelState.expandedReqId = '';
+        agyTelState.selectedHmDate = '';
+        agyTelState.fetchError = false;
+        updateAgyTelHeaderDots(typeof document !== 'undefined' ? document : null);
         return true;
       }
     }
@@ -168,667 +150,156 @@ function resetAgyTelHistory() {
   return false;
 }
 
-function getAgyTelCss() {
-  return [
-    /* Entry-point button dot (minimal colored status dot only) */
-    '.agy-tel-hdr-btn { position: relative; }',
-    '.agy-tel-hdr-dot {',
-    '  position: absolute;',
-    '  top: 6px;',
-    '  right: 5px;',
-    '  width: 7px;',
-    '  height: 7px;',
-    '  border-radius: 9999px;',
-    '  background: #22C55E;',
-    '  border: 1.5px solid var(--background, var(--card, #ffffff));',
-    '  box-sizing: content-box;',
-    '  pointer-events: none;',
-    '}',
-    '.agy-tel-hdr-dot.is-streaming {',
-    '  background: #3185FF;',
-    '  animation: agyTelPulse 1.3s ease-in-out infinite;',
-    '}',
-    '.agy-tel-hdr-dot.is-degraded { background: #F59E0B; }',
-    '.agy-tel-hdr-dot.is-error { background: #EF4444; }',
-    '@keyframes agyTelPulse {',
-    '  0%, 100% { transform: scale(1); opacity: 1; }',
-    '  50% { transform: scale(1.32); opacity: 0.65; }',
-    '}',
-    /* Shared Telemetry Layout */
-    '.agy-tel-root {',
-    '  display: flex;',
-    '  flex-direction: column;',
-    '  min-height: 0;',
-    '  flex: 1 1 auto;',
-    '  overflow: hidden;',
-    '  box-sizing: border-box;',
-    '  color: var(--foreground, #111827);',
-    '  font-family: inherit;',
-    '}',
-    '.agy-tel-scroll {',
-    '  flex: 1 1 auto;',
-    '  min-height: 0;',
-    '  overflow-y: auto;',
-    '  overscroll-behavior-y: contain;',
-    '  touch-action: pan-y;',
-    '  -webkit-overflow-scrolling: touch;',
-    '  padding: 0 12px 12px 12px;',
-    '  display: flex;',
-    '  flex-direction: column;',
-    '  gap: 10px;',
-    '  box-sizing: border-box;',
-    '}',
-    '.agy-tel-hdr {',
-    '  display: flex;',
-    '  align-items: center;',
-    '  justify-content: space-between;',
-    '  gap: 6px;',
-    '  padding: 6px 10px 6px 8px;',
-    '  flex: 0 0 auto;',
-    '  box-sizing: border-box;',
-    '}',
-    '.agy-tel-hdr-l, .agy-tel-hdr-r {',
-    '  display: flex;',
-    '  align-items: center;',
-    '  gap: 4px;',
-    '  min-width: 0;',
-    '}',
-    '.agy-tel-title {',
-    '  font-size: 16px;',
-    '  font-weight: 600;',
-    '  color: var(--foreground, #111827);',
-    '  white-space: nowrap;',
-    '}',
-    '.agy-tel-live-pill {',
-    '  appearance: none;',
-    '  display: inline-flex;',
-    '  align-items: center;',
-    '  gap: 5px;',
-    '  padding: 4px 9px;',
-    '  border-radius: 9999px;',
-    '  border: 1px solid color-mix(in srgb, #22C55E 32%, transparent);',
-    '  background: color-mix(in srgb, #22C55E 12%, transparent);',
-    '  color: #16A34A;',
-    '  font-size: 11px;',
-    '  font-weight: 700;',
-    '  letter-spacing: 0.03em;',
-    '  cursor: pointer;',
-    '  white-space: nowrap;',
-    '}',
-    '.agy-tel-live-pill.is-paused {',
-    '  border-color: var(--border, rgba(128,128,128,0.28));',
-    '  background: var(--secondary, rgba(128,128,128,0.12));',
-    '  color: var(--muted-foreground, #6b7280);',
-    '}',
-    '.agy-tel-live-dot {',
-    '  width: 6px;',
-    '  height: 6px;',
-    '  border-radius: 9999px;',
-    '  background: currentColor;',
-    '}',
-    '.agy-tel-live-pill:not(.is-paused) .agy-tel-live-dot {',
-    '  animation: agyTelPulse 1.4s ease-in-out infinite;',
-    '}',
-    /* Filters */
-    '.agy-tel-filters {',
-    '  display: flex;',
-    '  align-items: center;',
-    '  gap: 6px;',
-    '  flex-wrap: nowrap;',
-    '  overflow-x: auto;',
-    '  overscroll-behavior-x: contain;',
-    '  touch-action: pan-x;',
-    '  -webkit-overflow-scrolling: touch;',
-    '  padding: 2px 12px 6px 12px;',
-    '  flex: 0 0 auto;',
-    '  scrollbar-width: none;',
-    '}',
-    '.agy-tel-filters::-webkit-scrollbar { display: none; }',
-    '.agy-tel-seg {',
-    '  display: inline-flex;',
-    '  align-items: center;',
-    '  border: 1px solid var(--border, rgba(128,128,128,0.24));',
-    '  border-radius: 9999px;',
-    '  padding: 2px;',
-    '  background: var(--card, transparent);',
-    '  flex: 0 0 auto;',
-    '}',
-    '.agy-tel-seg-btn {',
-    '  appearance: none;',
-    '  border: 0;',
-    '  background: transparent;',
-    '  color: var(--muted-foreground, #6b7280);',
-    '  font-size: 12px;',
-    '  font-weight: 500;',
-    '  padding: 4px 10px;',
-    '  border-radius: 9999px;',
-    '  cursor: pointer;',
-    '  white-space: nowrap;',
-    '}',
-    '.agy-tel-seg-btn.is-active {',
-    '  background: color-mix(in srgb, var(--primary, #3185FF) 14%, transparent);',
-    '  color: var(--primary, #0B57D0);',
-    '  font-weight: 600;',
-    '}',
-    '.agy-tel-filter-btn {',
-    '  appearance: none;',
-    '  display: inline-flex;',
-    '  align-items: center;',
-    '  gap: 5px;',
-    '  border: 1px solid var(--border, rgba(128,128,128,0.24));',
-    '  border-radius: 9999px;',
-    '  background: var(--card, transparent);',
-    '  color: var(--foreground, #111827);',
-    '  font-size: 12px;',
-    '  font-weight: 500;',
-    '  padding: 5px 10px;',
-    '  max-width: 170px;',
-    '  flex: 0 0 auto;',
-    '  outline: none;',
-    '  cursor: pointer;',
-    '  white-space: nowrap;',
-    '  pointer-events: auto;',
-    '}',
-    '.agy-tel-filter-btn.is-active {',
-    '  border-color: color-mix(in srgb, var(--primary, #3185FF) 42%, transparent);',
-    '  background: color-mix(in srgb, var(--primary, #3185FF) 12%, transparent);',
-    '  color: var(--primary, #0B57D0);',
-    '  font-weight: 600;',
-    '}',
-    '.agy-tel-filter-btn-lbl {',
-    '  overflow: hidden;',
-    '  text-overflow: ellipsis;',
-    '  white-space: nowrap;',
-    '  max-width: 132px;',
-    '}',
-    '.agy-tel-filter-chev { flex: 0 0 auto; opacity: 0.7; }',
-    /* Custom In-DOM Filter Picker (safe in Android WebView & Radix modals) */
-    '.agy-tel-picker-backdrop {',
-    '  position: fixed;',
-    '  inset: 0;',
-    '  z-index: 2147482100;',
-    '  background: rgba(0, 0, 0, 0.42);',
-    '  display: flex;',
-    '  flex-direction: column;',
-    '  justify-content: flex-end;',
-    '  pointer-events: auto;',
-    '  box-sizing: border-box;',
-    '}',
-    '.agy-tel-picker-sheet {',
-    '  background: var(--card, #FFFFFF);',
-    '  color: var(--foreground, #111827);',
-    '  border-top: 1px solid var(--border, rgba(128,128,128,0.22));',
-    '  border-radius: 20px 20px 0 0;',
-    '  padding: 12px 12px calc(14px + env(safe-area-inset-bottom, 0px)) 12px;',
-    '  max-height: 62vh;',
-    '  display: flex;',
-    '  flex-direction: column;',
-    '  gap: 8px;',
-    '  pointer-events: auto;',
-    '  box-sizing: border-box;',
-    '}',
-    '.agy-tel-picker-hdr {',
-    '  display: flex;',
-    '  align-items: center;',
-    '  justify-content: space-between;',
-    '  padding: 2px 4px 4px 4px;',
-    '  flex: 0 0 auto;',
-    '}',
-    '.agy-tel-picker-title { font-size: 14px; font-weight: 700; color: var(--foreground, #111827); }',
-    '.agy-tel-picker-list {',
-    '  overflow-y: auto;',
-    '  overscroll-behavior-y: contain;',
-    '  -webkit-overflow-scrolling: touch;',
-    '  display: flex;',
-    '  flex-direction: column;',
-    '  gap: 4px;',
-    '  min-height: 0;',
-    '}',
-    '.agy-tel-picker-opt {',
-    '  appearance: none;',
-    '  width: 100%;',
-    '  display: flex;',
-    '  align-items: center;',
-    '  justify-content: space-between;',
-    '  gap: 8px;',
-    '  padding: 10px 12px;',
-    '  border-radius: 12px;',
-    '  border: 1px solid transparent;',
-    '  background: transparent;',
-    '  color: var(--foreground, #111827);',
-    '  font-size: 13px;',
-    '  font-weight: 500;',
-    '  text-align: left;',
-    '  cursor: pointer;',
-    '  box-sizing: border-box;',
-    '}',
-    '.agy-tel-picker-opt.is-selected {',
-    '  background: color-mix(in srgb, var(--primary, #3185FF) 12%, transparent);',
-    '  border-color: color-mix(in srgb, var(--primary, #3185FF) 30%, transparent);',
-    '  color: var(--primary, #0B57D0);',
-    '  font-weight: 600;',
-    '}',
-    '.agy-tel-picker-opt-main { display: flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; }',
-    '.agy-tel-picker-opt-txt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }',
-    '.agy-tel-picker-sec {',
-    '  font-size: 10px;',
-    '  font-weight: 700;',
-    '  letter-spacing: 0.05em;',
-    '  text-transform: uppercase;',
-    '  color: var(--muted-foreground, #6b7280);',
-    '  padding: 8px 6px 2px 6px;',
-    '}',
-    /* Status Banner */
-    '.agy-tel-banner {',
-    '  display: flex;',
-    '  align-items: center;',
-    '  gap: 8px;',
-    '  padding: 8px 12px;',
-    '  border-radius: 12px;',
-    '  font-size: 12px;',
-    '  font-weight: 600;',
-    '  background: color-mix(in srgb, #22C55E 12%, transparent);',
-    '  color: #15803D;',
-    '  border: 1px solid color-mix(in srgb, #22C55E 24%, transparent);',
-    '}',
-    '.agy-tel-banner.is-degraded {',
-    '  background: color-mix(in srgb, #F59E0B 14%, transparent);',
-    '  color: #B45309;',
-    '  border-color: color-mix(in srgb, #F59E0B 28%, transparent);',
-    '}',
-    '.agy-tel-banner.is-error {',
-    '  background: color-mix(in srgb, #EF4444 13%, transparent);',
-    '  color: #B91C1C;',
-    '  border-color: color-mix(in srgb, #EF4444 26%, transparent);',
-    '}',
-    '.dark .agy-tel-banner, .theme-dark .agy-tel-banner { color: #86EFAC; }',
-    '.dark .agy-tel-banner.is-degraded, .theme-dark .agy-tel-banner.is-degraded { color: #FCD34D; }',
-    '.dark .agy-tel-banner.is-error, .theme-dark .agy-tel-banner.is-error { color: #FCA5A5; }',
-    '.agy-tel-bdot { width: 8px; height: 8px; border-radius: 9999px; background: currentColor; flex: 0 0 8px; }',
-    /* KPI Grid */
-    '.agy-tel-kpi-grid {',
-    '  display: grid;',
-    '  grid-template-columns: repeat(2, minmax(0, 1fr));',
-    '  gap: 8px;',
-    '}',
-    '.agy-tel-kpi-grid-3 {',
-    '  display: grid;',
-    '  grid-template-columns: repeat(3, minmax(0, 1fr));',
-    '  gap: 8px;',
-    '}',
-    '.agy-tel-kpi {',
-    '  background: var(--secondary, #F1F3F7);',
-    '  border: 1px solid var(--border, rgba(128,128,128,0.12));',
-    '  border-radius: 14px;',
-    '  padding: 10px 11px;',
-    '  display: flex;',
-    '  flex-direction: column;',
-    '  gap: 3px;',
-    '  min-width: 0;',
-    '  box-sizing: border-box;',
-    '}',
-    '.agy-tel-kpi-lbl {',
-    '  font-size: 11px;',
-    '  font-weight: 500;',
-    '  color: var(--muted-foreground, #6b7280);',
-    '  white-space: nowrap;',
-    '  overflow: hidden;',
-    '  text-overflow: ellipsis;',
-    '}',
-    '.agy-tel-kpi-val {',
-    '  font-size: 20px;',
-    '  font-weight: 700;',
-    '  line-height: 1.15;',
-    '  color: var(--foreground, #111827);',
-    '  font-variant-numeric: tabular-nums;',
-    '}',
-    '.agy-tel-kpi-unit { font-size: 11px; font-weight: 500; color: var(--muted-foreground, #6b7280); margin-left: 3px; }',
-    '.agy-tel-kpi-sub {',
-    '  font-size: 11px;',
-    '  color: var(--muted-foreground, #6b7280);',
-    '  white-space: nowrap;',
-    '  overflow: hidden;',
-    '  text-overflow: ellipsis;',
-    '}',
-    '.agy-tel-tok-meta {',
-    '  display: flex;',
-    '  flex-wrap: wrap;',
-    '  align-items: center;',
-    '  gap: 2px 6px;',
-    '  font-size: 11px;',
-    '  line-height: 1.35;',
-    '  color: var(--muted-foreground, #6b7280);',
-    '  font-variant-numeric: tabular-nums;',
-    '}',
-    '.agy-tel-tok-item {',
-    '  display: inline-flex;',
-    '  align-items: center;',
-    '  gap: 3px;',
-    '  white-space: nowrap;',
-    '}',
-    '.agy-tel-tok-dot {',
-    '  width: 6px;',
-    '  height: 6px;',
-    '  border-radius: 9999px;',
-    '  flex: 0 0 6px;',
-    '}',
-    /* Stacked token bar */
-    '.agy-tel-stack-bar {',
-    '  display: flex;',
-    '  width: 100%;',
-    '  height: 6px;',
-    '  border-radius: 9999px;',
-    '  overflow: hidden;',
-    '  background: color-mix(in srgb, var(--muted-foreground, #6b7280) 16%, transparent);',
-    '  margin-top: 3px;',
-    '  gap: 1px;',
-    '}',
-    '.agy-tel-stack-in { background: #3185FF; height: 100%; }',
-    '.agy-tel-stack-out { background: #0D9488; height: 100%; }',
-    '.agy-tel-stack-ca { background: #7C3AED; height: 100%; }',
-    /* Cards */
-    '.agy-tel-card {',
-    '  background: var(--card, #FFFFFF);',
-    '  border: 1px solid var(--border, rgba(128,128,128,0.18));',
-    '  border-radius: 16px;',
-    '  padding: 11px 12px;',
-    '  display: flex;',
-    '  flex-direction: column;',
-    '  gap: 8px;',
-    '  box-sizing: border-box;',
-    '}',
-    '.agy-tel-card-hdr {',
-    '  display: flex;',
-    '  align-items: center;',
-    '  justify-content: space-between;',
-    '  gap: 8px;',
-    '}',
-    '.agy-tel-card-title { font-size: 13px; font-weight: 600; color: var(--foreground, #111827); }',
-    '.agy-tel-legend {',
-    '  display: flex;',
-    '  align-items: center;',
-    '  gap: 8px;',
-    '  flex-wrap: wrap;',
-    '  font-size: 11px;',
-    '  color: var(--muted-foreground, #6b7280);',
-    '}',
-    '.agy-tel-leg-item { display: inline-flex; align-items: center; gap: 4px; }',
-    '.agy-tel-leg-dot { width: 7px; height: 7px; border-radius: 9999px; display: inline-block; }',
-    '.agy-tel-tooltip {',
-    '  font-size: 11px;',
-    '  font-weight: 600;',
-    '  padding: 3px 8px;',
-    '  border-radius: 8px;',
-    '  background: color-mix(in srgb, var(--primary, #3185FF) 12%, transparent);',
-    '  color: var(--primary, #0B57D0);',
-    '  white-space: nowrap;',
-    '}',
-    '.agy-tel-svg { width: 100%; display: block; overflow: visible; }',
-    /* Activity Rows */
-    '.agy-tel-sec-lbl {',
-    '  font-size: 11px;',
-    '  font-weight: 700;',
-    '  letter-spacing: 0.05em;',
-    '  text-transform: uppercase;',
-    '  color: var(--muted-foreground, #6b7280);',
-    '  padding: 2px 2px 0 2px;',
-    '}',
-    '.agy-tel-row {',
-    '  display: flex;',
-    '  align-items: center;',
-    '  justify-content: space-between;',
-    '  gap: 8px;',
-    '  padding: 8px 10px;',
-    '  border-radius: 12px;',
-    '  background: var(--secondary, #F1F3F7);',
-    '  border: 1px solid var(--border, rgba(128,128,128,0.12));',
-    '  box-sizing: border-box;',
-    '}',
-    '.agy-tel-row-l { min-width: 0; display: flex; flex-direction: column; gap: 2px; flex: 1 1 auto; }',
-    '.agy-tel-row-name {',
-    '  font-size: 13px;',
-    '  font-weight: 600;',
-    '  color: var(--foreground, #111827);',
-    '  display: flex;',
-    '  align-items: center;',
-    '  gap: 6px;',
-    '  flex-wrap: wrap;',
-    '}',
-    '.agy-tel-row-r { text-align: right; flex: 0 0 auto; font-size: 11px; color: var(--muted-foreground, #6b7280); font-variant-numeric: tabular-nums; }',
-    '.agy-tel-row-r strong { display: block; font-size: 12px; color: var(--foreground, #111827); }',
-    '.agy-tel-badge {',
-    '  display: inline-flex;',
-    '  align-items: center;',
-    '  gap: 3px;',
-    '  padding: 1px 6px;',
-    '  border-radius: 9999px;',
-    '  font-size: 10px;',
-    '  font-weight: 700;',
-    '  background: color-mix(in srgb, #22C55E 15%, transparent);',
-    '  color: #15803D;',
-    '}',
-    '.agy-tel-badge.is-rl { background: color-mix(in srgb, #F59E0B 18%, transparent); color: #B45309; }',
-    '.agy-tel-badge.is-err { background: color-mix(in srgb, #EF4444 16%, transparent); color: #B91C1C; }',
-    '.agy-tel-badge.is-pool { background: color-mix(in srgb, var(--muted-foreground, #6b7280) 14%, transparent); color: var(--muted-foreground, #6b7280); font-weight: 600; }',
-    '.dark .agy-tel-badge, .theme-dark .agy-tel-badge { color: #86EFAC; }',
-    '.dark .agy-tel-badge.is-rl, .theme-dark .agy-tel-badge.is-rl { color: #FCD34D; }',
-    '.dark .agy-tel-badge.is-err, .theme-dark .agy-tel-badge.is-err { color: #FCA5A5; }',
-    /* Footer */
-    '.agy-tel-footer {',
-    '  display: flex;',
-    '  align-items: center;',
-    '  justify-content: space-between;',
-    '  gap: 6px;',
-    '  padding: 8px 12px;',
-    '  border-top: 1px solid var(--border, rgba(128,128,128,0.16));',
-    '  flex: 0 0 auto;',
-    '  box-sizing: border-box;',
-    '}',
-    '.agy-tel-btn-row { display: flex; align-items: center; gap: 6px; }',
-    '.agy-tel-pill-btn {',
-    '  appearance: none;',
-    '  border: 1px solid var(--border, rgba(128,128,128,0.24));',
-    '  background: var(--card, transparent);',
-    '  color: var(--foreground, #111827);',
-    '  border-radius: 9999px;',
-    '  padding: 5px 11px;',
-    '  font-size: 12px;',
-    '  font-weight: 600;',
-    '  cursor: pointer;',
-    '  white-space: nowrap;',
-    '}',
-    '.agy-tel-pill-btn.is-primary {',
-    '  border-color: color-mix(in srgb, var(--primary, #3185FF) 35%, transparent);',
-    '  background: color-mix(in srgb, var(--primary, #3185FF) 12%, transparent);',
-    '  color: var(--primary, #0B57D0);',
-    '}',
-    '.agy-tel-pill-btn.is-danger {',
-    '  border-color: color-mix(in srgb, #EF4444 40%, transparent);',
-    '  background: color-mix(in srgb, #EF4444 12%, transparent);',
-    '  color: #DC2626;',
-    '}',
-    /* Observatory Full-Screen Modal */
-    '.agy-tel-modal-backdrop {',
-    '  position: fixed;',
-    '  inset: 0;',
-    '  z-index: 2147482000;',
-    '  background: var(--background, #FBF9F7);',
-    '  color: var(--foreground, #111827);',
-    '  display: flex;',
-    '  flex-direction: column;',
-    '  padding-top: env(safe-area-inset-top, 0px);',
-    '  padding-bottom: env(safe-area-inset-bottom, 0px);',
-    '  pointer-events: auto;',
-    '  box-sizing: border-box;',
-    '}',
-    '.agy-tel-tabs {',
-    '  display: flex;',
-    '  align-items: center;',
-    '  gap: 2px;',
-    '  padding: 0 8px;',
-    '  border-bottom: 1px solid var(--border, rgba(128,128,128,0.18));',
-    '  overflow-x: auto;',
-    '  flex: 0 0 auto;',
-    '  scrollbar-width: none;',
-    '}',
-    '.agy-tel-tabs::-webkit-scrollbar { display: none; }',
-    '.agy-tel-tab {',
-    '  appearance: none;',
-    '  border: 0;',
-    '  border-bottom: 2px solid transparent;',
-    '  background: transparent;',
-    '  color: var(--muted-foreground, #6b7280);',
-    '  font-size: 13px;',
-    '  font-weight: 500;',
-    '  padding: 9px 12px;',
-    '  cursor: pointer;',
-    '  white-space: nowrap;',
-    '  flex: 0 0 auto;',
-    '}',
-    '.agy-tel-tab.is-active {',
-    '  color: var(--primary, #3185FF);',
-    '  border-bottom-color: var(--primary, #3185FF);',
-    '  font-weight: 600;',
-    '}',
-    /* Latency percentile bars */
-    '.agy-tel-pct-row {',
-    '  display: grid;',
-    '  grid-template-columns: 44px minmax(0, 1fr) 54px;',
-    '  align-items: center;',
-    '  gap: 8px;',
-    '  font-size: 12px;',
-    '  font-variant-numeric: tabular-nums;',
-    '}',
-    '.agy-tel-pct-track {',
-    '  height: 7px;',
-    '  border-radius: 9999px;',
-    '  background: color-mix(in srgb, var(--muted-foreground, #6b7280) 16%, transparent);',
-    '  overflow: hidden;',
-    '}',
-    '.agy-tel-pct-fill { height: 100%; border-radius: 9999px; }',
-    /* Traffic expandable cards & waterfall */
-    '.agy-tel-req-card {',
-    '  background: var(--card, #FFFFFF);',
-    '  border: 1px solid var(--border, rgba(128,128,128,0.18));',
-    '  border-radius: 14px;',
-    '  padding: 10px 12px;',
-    '  display: flex;',
-    '  flex-direction: column;',
-    '  gap: 6px;',
-    '  cursor: pointer;',
-    '  box-sizing: border-box;',
-    '}',
-    '.agy-tel-req-card.is-expanded { border-left: 3px solid var(--primary, #3185FF); }',
-    '.agy-tel-req-card.is-rl { border-color: color-mix(in srgb, #F59E0B 45%, transparent); }',
-    '.agy-tel-req-card.is-err { border-color: color-mix(in srgb, #EF4444 45%, transparent); }',
-    '.agy-tel-wf-bar {',
-    '  display: flex;',
-    '  height: 8px;',
-    '  border-radius: 9999px;',
-    '  overflow: hidden;',
-    '  background: color-mix(in srgb, var(--muted-foreground, #6b7280) 14%, transparent);',
-    '  gap: 1px;',
-    '}',
-    '.agy-tel-err-box {',
-    '  font-size: 11px;',
-    '  padding: 6px 8px;',
-    '  border-radius: 8px;',
-    '  background: color-mix(in srgb, #EF4444 9%, transparent);',
-    '  color: #DC2626;',
-    '  word-break: break-word;',
-    '}',
-    /* Heatmap */
-    '.agy-tel-heatmap {',
-    '  display: grid;',
-    '  grid-template-columns: repeat(15, minmax(0, 1fr));',
-    '  gap: 4px;',
-    '}',
-    '.agy-tel-hm-cell {',
-    '  aspect-ratio: 1 / 1;',
-    '  border-radius: 4px;',
-    '  border: 1px solid transparent;',
-    '  padding: 0;',
-    '  appearance: none;',
-    '  cursor: pointer;',
-    '  background: color-mix(in srgb, var(--muted-foreground, #6b7280) 13%, transparent);',
-    '}',
-    '.agy-tel-hm-cell.is-selected {',
-    '  border-color: var(--primary, #3185FF);',
-    '  box-shadow: 0 0 0 1px var(--primary, #3185FF);',
-    '}',
-    '.dark .agy-tel-live-pill, .theme-dark .agy-tel-live-pill { color: #86EFAC; }',
-    '.dark .agy-tel-err-box, .theme-dark .agy-tel-err-box { color: #FCA5A5; }',
-    '.dark .agy-tel-pill-btn.is-danger, .theme-dark .agy-tel-pill-btn.is-danger { color: #FCA5A5; }',
-    '.agy-tel-hm-cell.lvl-1 { background: color-mix(in srgb, #3185FF 25%, transparent); }',
-    '.agy-tel-hm-cell.lvl-2 { background: color-mix(in srgb, #3185FF 50%, transparent); }',
-    '.agy-tel-hm-cell.lvl-3 { background: color-mix(in srgb, #3185FF 76%, transparent); }',
-    '.agy-tel-hm-cell.lvl-4 { background: #3185FF; }',
-    /* Empty state */
-    '.agy-tel-empty {',
-    '  padding: 24px 16px;',
-    '  text-align: center;',
-    '  border-radius: 14px;',
-    '  background: var(--secondary, #F1F3F7);',
-    '  color: var(--muted-foreground, #6b7280);',
-    '  font-size: 12px;',
-    '  line-height: 1.45;',
-    '}',
-    '.agy-tel-empty strong { display: block; font-size: 14px; color: var(--foreground, #111827); margin-bottom: 4px; }'
-  ].join('\n');
+/* Safe lazy bridge wrappers (never overwrite ai_models_menu handlers at boot) */
+function ensureTelProfileTestHook() {
+  if (typeof window === 'undefined') return;
+  var existing = window.__onAgAiProfileTestResult;
+  if (existing && existing.__agyTelWrapped) return;
+  var prev = typeof existing === 'function' ? existing : null;
+  var wrapped = function (requestId, res) {
+    var key = String(requestId || '');
+    if (key.indexOf('tel_pt_') === 0 && agyTelState.pendingTests && agyTelState.pendingTests[key]) {
+      var entry = agyTelState.pendingTests[key];
+      delete agyTelState.pendingTests[key];
+      agyTelState.profileTestResults[entry.profileId] = res;
+      entry.resolve(res);
+      return;
+    }
+    if (prev) prev(requestId, res);
+  };
+  wrapped.__agyTelWrapped = true;
+  window.__onAgAiProfileTestResult = wrapped;
 }
 
-function ensureAgyTelStyles(doc) {
-  if (!doc || !doc.head) return;
-  if (doc.getElementById(AGY_TEL_STYLE_ID)) return;
-  var style = doc.createElement('style');
-  style.id = AGY_TEL_STYLE_ID;
-  style.textContent = getAgyTelCss();
-  doc.head.appendChild(style);
+function ensureTelProfileUsageHook() {
+  if (typeof window === 'undefined') return;
+  var existing = window.__onAgAiProfileUsageResult;
+  if (existing && existing.__agyTelWrapped) return;
+  var prev = typeof existing === 'function' ? existing : null;
+  var wrapped = function (requestId, res) {
+    var key = String(requestId || '');
+    if (key.indexOf('tel_pu_') === 0 && agyTelState.pendingBalances && agyTelState.pendingBalances[key]) {
+      var entry = agyTelState.pendingBalances[key];
+      delete agyTelState.pendingBalances[key];
+      agyTelState.providerBalances[entry.profileId] = res;
+      entry.resolve(res);
+      return;
+    }
+    if (prev) prev(requestId, res);
+  };
+  wrapped.__agyTelWrapped = true;
+  window.__onAgAiProfileUsageResult = wrapped;
 }
 
-function fmtTelNum(n) {
-  var v = Number(n || 0);
-  if (v >= 1000000) return (v / 1000000).toFixed(2).replace(/\.00$/, '') + 'M';
-  if (v >= 1000) return (v / 1000).toFixed(v >= 10000 ? 0 : 1).replace(/\.0$/, '') + 'K';
-  return String(Math.round(v));
+function telProfileTest(profile) {
+  return new Promise(function (resolve) {
+    try {
+      ensureTelProfileTestHook();
+      if (typeof window === 'undefined' || !window.Android || typeof window.Android.testAiProfileAsync !== 'function' || !profile) {
+        resolve({ ok: false, error: 'Bridge unavailable' });
+        return;
+      }
+      agyTelState.pendingTests = agyTelState.pendingTests || {};
+      var reqId = 'tel_pt_' + Date.now() + '_' + Math.floor(Math.random() * 10000);
+      var timer = setTimeout(function () {
+        if (agyTelState.pendingTests[reqId]) {
+          delete agyTelState.pendingTests[reqId];
+          resolve({ ok: false, error: 'Timed out' });
+        }
+      }, 25000);
+      agyTelState.pendingTests[reqId] = { profileId: profile.id, resolve: function (r) { clearTimeout(timer); resolve(r); } };
+      window.Android.testAiProfileAsync(
+        getAgyTelBridgeToken(), reqId,
+        String(profile.id || ''), String(profile.providerId || ''),
+        String(profile.baseUrl || ''), String(profile.apiKey || ''),
+        String(profile.wireProtocol || 'openai')
+      );
+    } catch (e) {
+      resolve({ ok: false, error: String(e && e.message ? e.message : e) });
+    }
+  });
 }
 
-function fmtTelLat(ms) {
-  var v = Number(ms || 0);
-  if (v >= 1000) return (v / 1000).toFixed(2).replace(/0$/, '') + 's';
-  return Math.round(v) + 'ms';
+function telProfileUsage(profileId) {
+  return new Promise(function (resolve) {
+    try {
+      ensureTelProfileUsageHook();
+      if (typeof window === 'undefined' || !window.Android || typeof window.Android.fetchAiProfileUsageAsync !== 'function') {
+        resolve({ ok: false, supported: false, error: 'Bridge unavailable' });
+        return;
+      }
+      agyTelState.pendingBalances = agyTelState.pendingBalances || {};
+      var reqId = 'tel_pu_' + Date.now() + '_' + Math.floor(Math.random() * 10000);
+      var timer = setTimeout(function () {
+        if (agyTelState.pendingBalances[reqId]) {
+          delete agyTelState.pendingBalances[reqId];
+          resolve({ ok: false, supported: true, error: 'Timed out' });
+        }
+      }, 15000);
+      agyTelState.pendingBalances[reqId] = { profileId: profileId, resolve: function (r) { clearTimeout(timer); resolve(r); } };
+      window.Android.fetchAiProfileUsageAsync(getAgyTelBridgeToken(), reqId, String(profileId || ''));
+    } catch (e) {
+      resolve({ ok: false, supported: true, error: String(e && e.message ? e.message : e) });
+    }
+  });
 }
 
-function fmtTelRelTime(tsMs) {
-  var diff = Math.max(0, Date.now() - Number(tsMs || 0));
-  var sec = Math.floor(diff / 1000);
-  if (sec < 5) return 'just now';
-  if (sec < 60) return sec + 's ago';
-  var min = Math.floor(sec / 60);
-  if (min < 60) return min + 'm ago';
-  var hr = Math.floor(min / 60);
-  if (hr < 24) return hr + 'h ago';
-  return Math.floor(hr / 24) + 'd ago';
+function refreshTelProfileHealth() {
+  try {
+    if (typeof window !== 'undefined' && window.Android && typeof window.Android.getAiProfileHealth === 'function') {
+      var raw = window.Android.getAiProfileHealth(getAgyTelBridgeToken());
+      if (raw) {
+        agyTelState.profileHealth = JSON.parse(raw);
+        return agyTelState.profileHealth;
+      }
+    }
+  } catch (_) {}
+  return agyTelState.profileHealth || { ok: true, profiles: {}, recentSwitches: [], activeProfileId: '' };
+}
+
+function loadTelAiConfigSafe() {
+  try {
+    if (typeof window !== 'undefined' && window.Android && typeof window.Android.getAiConfig === 'function') {
+      var raw = window.Android.getAiConfig(getAgyTelBridgeToken());
+      if (raw) return JSON.parse(raw);
+    }
+  } catch (_) {}
+  return { profiles: [], activeProfileId: '' };
+}
+
+function refreshTelLocalAiState() {
+  try {
+    if (typeof window !== 'undefined' && window.Android && typeof window.Android.getLocalLlmState === 'function') {
+      var raw = window.Android.getLocalLlmState(getAgyTelBridgeToken());
+      if (raw) {
+        agyTelState.localAiState = JSON.parse(raw);
+        return agyTelState.localAiState;
+      }
+    }
+  } catch (_) {}
+  return agyTelState.localAiState;
 }
 
 function telActivitySvg() {
   return '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12h-4l-3 7-4-14-3 7H2"/></svg>';
 }
-
 function telExpandSvg() {
   return '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>';
 }
-
 function telBackSvg() {
   return '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>';
 }
-
 function telRefreshSvg() {
   return '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>';
 }
-
 function telCloseSvg() {
   return '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>';
+}
+function telChevSvg() {
+  return '<svg class="agy-tel-filter-chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>';
+}
+function telCheckSvg() {
+  return '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6L9 17l-5-5"/></svg>';
 }
 
 function updateAgyTelHeaderDots(doc) {
@@ -838,6 +309,33 @@ function updateAgyTelHeaderDots(doc) {
   for (var i = 0; i < dots.length; i++) {
     dots[i].className = 'agy-tel-hdr-dot' + (st === 'streaming' ? ' is-streaming' : (st === 'degraded' ? ' is-degraded' : (st === 'error' ? ' is-error' : '')));
   }
+}
+
+function stopAgyTelHeaderPoll() {
+  if (agyTelState.headerPollTimer) {
+    clearInterval(agyTelState.headerPollTimer);
+    agyTelState.headerPollTimer = 0;
+  }
+  agyTelState.headerMissCount = 0;
+}
+
+function startAgyTelHeaderPoll(doc) {
+  if (agyTelState.headerPollTimer) return;
+  agyTelState.headerMissCount = 0;
+  agyTelState.headerPollTimer = setInterval(function () {
+    try {
+      if (!doc || doc.visibilityState === 'hidden') return;
+      if (doc && doc.visibilityState === 'hidden') return;
+      if (agyTelState.sheetOpen || agyTelState.modalOpen || agyTelState.pickerOpen) return;
+      if (!doc.querySelector('.agy-tel-hdr-dot')) {
+        agyTelState.headerMissCount += 1;
+        if (agyTelState.headerMissCount >= 3) stopAgyTelHeaderPoll();
+        return;
+      }
+      agyTelState.headerMissCount = 0;
+      fetchAgyTelSnapshot({ range: 'day', model: 'all', account: 'all', status: 'all' }, { silentGlobal: true });
+    } catch (_) {}
+  }, AGY_TEL_HEADER_POLL_MS);
 }
 
 function createAgyTelHeaderButton(doc, onClick) {
@@ -860,62 +358,27 @@ function createAgyTelHeaderButton(doc, onClick) {
   return btn;
 }
 
-function stopAgyTelHeaderPoll() {
-  if (agyTelState.headerPollTimer) {
-    clearInterval(agyTelState.headerPollTimer);
-    agyTelState.headerPollTimer = 0;
-  }
-  agyTelState.headerMissCount = 0;
-}
-
-function startAgyTelHeaderPoll(doc) {
-  if (agyTelState.headerPollTimer) return;
-  agyTelState.headerMissCount = 0;
-  agyTelState.headerPollTimer = setInterval(function () {
-    try {
-      if (!doc || doc.visibilityState === 'hidden') return;
-      if (agyTelState.sheetOpen || agyTelState.modalOpen || agyTelState.pickerOpen) return;
-      if (!doc.querySelector('.agy-tel-hdr-dot')) {
-        agyTelState.headerMissCount += 1;
-        if (agyTelState.headerMissCount >= 3) {
-          stopAgyTelHeaderPoll();
-        }
-        return;
-      }
-      agyTelState.headerMissCount = 0;
-      fetchAgyTelSnapshot({ range: 'day', model: 'all', account: 'all', status: 'all' }, { silentGlobal: true });
-    } catch (_) {}
-  }, AGY_TEL_HEADER_POLL_MS);
-}
-
-function markTelInteraction() {
-  agyTelState.lastInteractMs = Date.now();
-}
-
+function markTelInteraction() { agyTelState.lastInteractMs = Date.now(); }
 function isTelUserInteracting() {
-  if (agyTelState.pickerOpen) return true;
+  if (agyTelState.pickerOpen || agyTelState.drawerOpen) return true;
+  if (typeof document !== 'undefined' && document.activeElement && agyTelState.modalEl && agyTelState.modalEl.contains(document.activeElement)) {
+    var activeTag = String(document.activeElement.tagName || '').toUpperCase();
+    if (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT') return true;
+  }
   return (Date.now() - agyTelState.lastInteractMs) < 1400;
 }
-
 function bindTelScrollGuard(el) {
   if (!el || el.__agyTelBound) return;
   el.__agyTelBound = true;
   ['touchstart', 'touchmove', 'touchend', 'scroll', 'wheel', 'pointerdown'].forEach(function (evName) {
-    try {
-      el.addEventListener(evName, markTelInteraction, { passive: true });
-    } catch (_) {
-      el.addEventListener(evName, markTelInteraction, false);
-    }
+    try { el.addEventListener(evName, markTelInteraction, { passive: true }); } catch (_) { el.addEventListener(evName, markTelInteraction, false); }
   });
 }
-
 function stopTelBubbleOutside(el) {
   if (!el || el.__agyTelStopBound) return;
   el.__agyTelStopBound = true;
   ['pointerdown', 'mousedown', 'touchstart', 'click'].forEach(function (evName) {
-    el.addEventListener(evName, function (ev) {
-      ev.stopPropagation();
-    }, false);
+    el.addEventListener(evName, function (ev) { ev.stopPropagation(); }, false);
   });
 }
 
@@ -923,334 +386,46 @@ function buildTelSnapSig(snap, extra) {
   var sum = (snap && snap.summary) || {};
   var live = (snap && snap.live) || {};
   var rec = (snap && snap.recent) || [];
-  var flt = (snap && snap.filters) || {};
   var firstId = rec.length ? (rec[0].id || rec[0].tsMs || '') : '';
   return [
-    extra || '',
-    agyTelState.range,
-    agyTelState.model,
-    agyTelState.account,
-    agyTelState.status,
-    agyTelState.livePaused ? 'P' : 'L',
-    agyTelState.obsTab,
-    agyTelState.compareMode,
-    agyTelState.expandedReqId,
-    agyTelState.selectedBarIdx,
-    agyTelState.confirmReset ? 'R' : '-',
-    live.status || '',
-    live.activeStreams || 0,
-    live.liveTokPerSec || 0,
-    sum.requestCount || 0,
-    sum.totalTokens || 0,
-    sum.inputTokens || 0,
-    sum.outputTokens || 0,
-    sum.cachedTokens || 0,
-    sum.tokPerSec || 0,
-    sum.avgLatencyMs || 0,
-    sum.ttftMs || 0,
-    sum.p50Ms || 0,
-    sum.p95Ms || 0,
-    sum.cacheHitRate || 0,
-    sum.successRate || 0,
-    sum.errorCount || 0,
-    sum.rateLimitCount || 0,
-    sum.serviceStatus || '',
-    (snap.models || []).length,
-    (snap.accounts || []).length,
-    rec.length,
-    firstId,
-    (flt.models || []).length,
-    (flt.accounts || []).length,
-    agyTelState.fetchError ? 'E' : 'N',
-    agyTelState.selectedHmDate || ''
+    extra || '', agyTelState.range, agyTelState.model, agyTelState.account, agyTelState.status, agyTelState.sloMode,
+    agyTelState.livePaused ? 'P' : 'L', agyTelState.obsTab, agyTelState.compareMode, agyTelState.paretoMode,
+    agyTelState.chartMode, agyTelState.trimIdle ? 'T' : '-', agyTelState.matrixMode, agyTelState.matrixMetric,
+    agyTelState.trafficChip, agyTelState.trafficSearch || '', agyTelState.trafficSort, agyTelState.expandedReqId, agyTelState.selectedHmDate,
+    agyTelState.confirmReset ? 'R' : '-', live.status || '', live.activeStreams || 0, live.liveTokPerSec || 0,
+    sum.requestCount || 0, sum.totalTokens || 0, sum.estCostUsd || 0, sum.reasoningTokens || 0,
+    sum.decodeTokPerSec || 0, sum.tokPerSec || 0, sum.ttftMs || 0, sum.p50Ms || 0, sum.p95Ms || 0, sum.p99Ms || 0,
+    sum.cacheHitRate || 0, sum.successRate || 0, sum.serviceStatus || '',
+    (snap.models || []).length, (snap.accounts || []).length, rec.length, firstId, agyTelState.fetchError ? 'E' : 'N'
   ].join('|');
 }
 
-function fmtTelSlotLabel(pt, range) {
-  if (pt && Number(pt.tsMs || 0) > 0) {
-    var d = new Date(Number(pt.tsMs));
-    if (!isNaN(d.getTime())) {
-      var mm = String(d.getMinutes()).padStart(2, '0');
-      var hh = String(d.getHours()).padStart(2, '0');
-      var mo = String(d.getMonth() + 1).padStart(2, '0');
-      var dd = String(d.getDate()).padStart(2, '0');
-      if (range === 'hour') return hh + ':' + mm;
-      if (range === 'month') return mo + '/' + dd;
-      return hh + ':00';
-    }
-  }
-  return (pt && pt.label) ? String(pt.label) : '';
+function resolveTelModelLabel(snap, id) {
+  if (!id || id === 'all') return 'All Models';
+  var list = (snap && snap.filters && snap.filters.models) || [];
+  for (var i = 0; i < list.length; i++) if (String(list[i].id) === String(id)) return list[i].label || list[i].id;
+  return id;
 }
-
-function makeStackedBar(doc, inTok, outTok, caTok) {
-  var bar = doc.createElement('div');
-  bar.className = 'agy-tel-stack-bar';
-  var tot = Math.max(1, Number(inTok || 0) + Number(outTok || 0) + Number(caTok || 0));
-  if (inTok > 0) {
-    var dIn = doc.createElement('div');
-    dIn.className = 'agy-tel-stack-in';
-    dIn.style.width = ((inTok / tot) * 100).toFixed(1) + '%';
-    bar.appendChild(dIn);
-  }
-  if (outTok > 0) {
-    var dOut = doc.createElement('div');
-    dOut.className = 'agy-tel-stack-out';
-    dOut.style.width = ((outTok / tot) * 100).toFixed(1) + '%';
-    bar.appendChild(dOut);
-  }
-  if (caTok > 0) {
-    var dCa = doc.createElement('div');
-    dCa.className = 'agy-tel-stack-ca';
-    dCa.style.width = ((caTok / tot) * 100).toFixed(1) + '%';
-    bar.appendChild(dCa);
-  }
-  return bar;
+function resolveTelAccountLabel(snap, id) {
+  if (!id || id === 'all') return 'All Accounts & Keys';
+  if (id === 'google') return 'Google Accounts';
+  if (id === 'byok') return 'Custom API Keys';
+  if (id === 'local') return 'Local Models';
+  var list = (snap && snap.filters && snap.filters.accounts) || [];
+  for (var i = 0; i < list.length; i++) if (String(list[i].id) === String(id)) return list[i].label || list[i].id;
+  return id;
 }
-
-function makeSparklineSvg(doc, series, height) {
-  var h = height || 26;
-  var w = 120;
-  var vals = (series || []).map(function (p) { return Number(p.tokPerSec || 0); });
-  var maxV = Math.max(10, Math.max.apply(null, vals.length ? vals : [0]));
-  var pts = [];
-  if (vals.length < 2) {
-    pts = [[0, h - 4], [w, h - 4]];
-  } else {
-    for (var i = 0; i < vals.length; i++) {
-      var x = (i / (vals.length - 1)) * w;
-      var y = h - 3 - ((vals[i] / maxV) * (h - 6));
-      pts.push([x, y]);
-    }
-  }
-  var d = pts.map(function (p, idx) { return (idx === 0 ? 'M' : 'L') + p[0].toFixed(1) + ',' + p[1].toFixed(1); }).join(' ');
-  var wrap = doc.createElement('div');
-  wrap.innerHTML = '<svg class="agy-tel-svg" viewBox="0 0 ' + w + ' ' + h + '" preserveAspectRatio="none" style="height:' + h + 'px"><path d="' + d + '" fill="none" stroke="#3185FF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-  return wrap.firstChild;
+function resolveTelStatusLabel(id) {
+  if (id === 'ok') return '200 OK';
+  if (id === 'rate_limit') return '429 Limit';
+  if (id === 'error') return 'Errors';
+  return 'Status: All';
 }
-
-function makeAreaChartCard(doc, title, series, range) {
-  var card = doc.createElement('div');
-  card.className = 'agy-tel-card';
-  var hdr = doc.createElement('div');
-  hdr.className = 'agy-tel-card-hdr';
-  var t = doc.createElement('span');
-  t.className = 'agy-tel-card-title';
-  t.textContent = title;
-  hdr.appendChild(t);
-  var peak = 0;
-  (series || []).forEach(function (p) { if (p.tokPerSec > peak) peak = p.tokPerSec; });
-  var pkLbl = doc.createElement('span');
-  pkLbl.className = 'agy-tel-kpi-sub';
-  pkLbl.textContent = peak > 0 ? ('Peak ' + peak.toFixed(1) + ' tok/s') : 'Waiting for data';
-  hdr.appendChild(pkLbl);
-  card.appendChild(hdr);
-
-  var w = 320;
-  var h = 112;
-  var padB = 18;
-  var plotH = h - padB - 8;
-  var vals = (series || []).map(function (p) { return Number(p.tokPerSec || 0); });
-  var maxV = Math.max(10, Math.ceil(peak * 1.2));
-  var pts = [];
-  if (vals.length >= 2) {
-    for (var i = 0; i < vals.length; i++) {
-      var x = (i / (vals.length - 1)) * w;
-      var y = 6 + plotH - ((vals[i] / maxV) * plotH);
-      pts.push([x, y]);
-    }
-  } else {
-    pts = [[0, plotH + 6], [w, plotH + 6]];
-  }
-  var lineD = pts.map(function (p, idx) { return (idx === 0 ? 'M' : 'L') + p[0].toFixed(1) + ',' + p[1].toFixed(1); }).join(' ');
-  var areaD = lineD + ' L' + w + ',' + (plotH + 6) + ' L0,' + (plotH + 6) + ' Z';
-  var tickHtml = '';
-  if (series && series.length >= 2) {
-    var picks = [0, Math.floor((series.length - 1) / 3), Math.floor(((series.length - 1) * 2) / 3), series.length - 1];
-    picks.forEach(function (idx) {
-      var px = (idx / (series.length - 1)) * w;
-      var anchor = idx === 0 ? 'start' : (idx === series.length - 1 ? 'end' : 'middle');
-      tickHtml += '<text x="' + px.toFixed(1) + '" y="' + (h - 3) + '" text-anchor="' + anchor + '" fill="currentColor" opacity="0.55" font-size="9">' + escapeTelHtml(fmtTelSlotLabel(series[idx], range || agyTelState.range)) + '</text>';
-    });
-  }
-  var svgWrap = doc.createElement('div');
-  svgWrap.innerHTML =
-    '<svg class="agy-tel-svg" viewBox="0 0 ' + w + ' ' + h + '" style="height:112px">' +
-    '<defs><linearGradient id="agyTelGrad" x1="0" y1="0" x2="0" y2="1">' +
-    '<stop offset="0%" stop-color="#3185FF" stop-opacity="0.30"/>' +
-    '<stop offset="100%" stop-color="#3185FF" stop-opacity="0.01"/>' +
-    '</linearGradient></defs>' +
-    '<line x1="0" y1="6" x2="' + w + '" y2="6" stroke="currentColor" opacity="0.09" stroke-dasharray="3,3"/>' +
-    '<line x1="0" y1="' + (6 + plotH / 2).toFixed(1) + '" x2="' + w + '" y2="' + (6 + plotH / 2).toFixed(1) + '" stroke="currentColor" opacity="0.09" stroke-dasharray="3,3"/>' +
-    '<line x1="0" y1="' + (6 + plotH).toFixed(1) + '" x2="' + w + '" y2="' + (6 + plotH).toFixed(1) + '" stroke="currentColor" opacity="0.14"/>' +
-    '<path d="' + areaD + '" fill="url(#agyTelGrad)"/>' +
-    '<path d="' + lineD + '" fill="none" stroke="#3185FF" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>' +
-    tickHtml +
-    '</svg>';
-  card.appendChild(svgWrap.firstChild);
-  return card;
-}
-
-function makeStackedBarChartCard(doc, title, series, rerenderFn) {
-  var card = doc.createElement('div');
-  card.className = 'agy-tel-card';
-  var hdr = doc.createElement('div');
-  hdr.className = 'agy-tel-card-hdr';
-  var t = doc.createElement('span');
-  t.className = 'agy-tel-card-title';
-  t.textContent = title;
-  hdr.appendChild(t);
-
-  var selIdx = agyTelState.selectedBarIdx;
-  if (selIdx >= 0 && series && series[selIdx]) {
-    var sb = series[selIdx];
-    var tip = doc.createElement('span');
-    tip.className = 'agy-tel-tooltip';
-    tip.textContent = fmtTelSlotLabel(sb, agyTelState.range) + ' · ' + fmtTelNum(Number(sb.inputTokens || 0) + Number(sb.outputTokens || 0) + Number(sb.cachedTokens || 0)) + ' tok';
-    hdr.appendChild(tip);
-  }
-  card.appendChild(hdr);
-
-  var leg = doc.createElement('div');
-  leg.className = 'agy-tel-legend';
-  leg.innerHTML =
-    '<span class="agy-tel-leg-item"><span class="agy-tel-leg-dot" style="background:#3185FF"></span>Input</span>' +
-    '<span class="agy-tel-leg-item"><span class="agy-tel-leg-dot" style="background:#0D9488"></span>Output</span>' +
-    '<span class="agy-tel-leg-item"><span class="agy-tel-leg-dot" style="background:#7C3AED"></span>Cache</span>';
-  card.appendChild(leg);
-
-  var bars = series ? series.slice() : [];
-  var offset = 0;
-  var maxSum = 1;
-  bars.forEach(function (b) {
-    var s = Number(b.inputTokens || 0) + Number(b.outputTokens || 0) + Number(b.cachedTokens || 0);
-    if (s > maxSum) maxSum = s;
-  });
-
-  var chart = doc.createElement('div');
-  chart.style.cssText = 'display:flex;align-items:flex-end;gap:2px;height:112px;padding-top:6px;';
-  var labelStep = Math.max(1, Math.ceil(bars.length / 6));
-  bars.forEach(function (b, idx) {
-    var realIdx = offset + idx;
-    var inT = Number(b.inputTokens || 0);
-    var outT = Number(b.outputTokens || 0);
-    var caT = Number(b.cachedTokens || 0);
-    var tot = inT + outT + caT;
-    var col = doc.createElement('button');
-    col.type = 'button';
-    col.style.cssText = 'appearance:none;border:0;background:transparent;padding:0;flex:1 1 0;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;height:100%;cursor:pointer;min-width:0;';
-    var pct = Math.max(tot > 0 ? 6 : 2, (tot / maxSum) * 86);
-    var barBox = doc.createElement('div');
-    barBox.style.cssText = 'width:100%;max-width:14px;border-radius:4px 4px 2px 2px;overflow:hidden;display:flex;flex-direction:column-reverse;height:' + pct.toFixed(1) + '%;opacity:' + (selIdx === realIdx || selIdx < 0 ? '1' : '0.45') + ';';
-    if (tot <= 0) {
-      barBox.style.background = 'color-mix(in srgb, var(--muted-foreground, #6b7280) 18%, transparent)';
-    } else {
-      if (caT > 0) {
-        var sCa = doc.createElement('div');
-        sCa.style.cssText = 'background:#7C3AED;width:100%;height:' + ((caT / tot) * 100).toFixed(1) + '%;';
-        barBox.appendChild(sCa);
-      }
-      if (outT > 0) {
-        var sOut = doc.createElement('div');
-        sOut.style.cssText = 'background:#0D9488;width:100%;height:' + ((outT / tot) * 100).toFixed(1) + '%;';
-        barBox.appendChild(sOut);
-      }
-      if (inT > 0) {
-        var sIn = doc.createElement('div');
-        sIn.style.cssText = 'background:#3185FF;width:100%;height:' + ((inT / tot) * 100).toFixed(1) + '%;';
-        barBox.appendChild(sIn);
-      }
-    }
-    var lbl = doc.createElement('span');
-    lbl.style.cssText = 'font-size:9px;color:var(--muted-foreground,#6b7280);margin-top:3px;height:11px;white-space:nowrap;overflow:hidden;';
-    lbl.textContent = (idx % labelStep === 0 || idx === bars.length - 1) ? fmtTelSlotLabel(b, agyTelState.range) : '';
-    col.appendChild(barBox);
-    col.appendChild(lbl);
-    col.addEventListener('click', function () {
-      agyTelState.selectedBarIdx = (agyTelState.selectedBarIdx === realIdx) ? -1 : realIdx;
-      if (typeof rerenderFn === 'function') rerenderFn();
-    });
-    chart.appendChild(col);
-  });
-  card.appendChild(chart);
-  return card;
-}
-
-function makeMultiLineChartCard(doc, title, models, series, entityKind) {
-  var card = doc.createElement('div');
-  card.className = 'agy-tel-card';
-  var t = doc.createElement('span');
-  t.className = 'agy-tel-card-title';
-  t.textContent = title;
-  card.appendChild(t);
-
-  var topModels = (models || []).slice(0, 4);
-  var kindLabel = entityKind === 'accounts' ? 'account' : 'model';
-  if (!topModels.length) {
-    var empty = doc.createElement('div');
-    empty.className = 'agy-tel-kpi-sub';
-    empty.textContent = 'No ' + kindLabel + ' throughput data in this range yet.';
-    card.appendChild(empty);
-    return card;
-  }
-  var leg = doc.createElement('div');
-  leg.className = 'agy-tel-legend';
-  topModels.forEach(function (m, idx) {
-    var col = AGY_TEL_COLORS.lines[idx % AGY_TEL_COLORS.lines.length];
-    var sp = doc.createElement('span');
-    sp.className = 'agy-tel-leg-item';
-    var disp = entityKind === 'accounts'
-      ? (m.accountLabel || m.accountId || 'Unknown')
-      : (m.modelLabel || m.modelId || 'Unknown');
-    sp.innerHTML = '<span class="agy-tel-leg-dot" style="background:' + col + '"></span>' + escapeTelHtml(disp) + ' (' + Number(m.tokPerSec || 0).toFixed(0) + ')';
-    leg.appendChild(sp);
-  });
-  card.appendChild(leg);
-
-  var w = 320;
-  var h = 112;
-  var plotH = h - 22;
-  var maxV = 10;
-  topModels.forEach(function (m) {
-    (m.seriesTps || []).forEach(function (v) { if (v > maxV) maxV = v; });
-  });
-  maxV = Math.ceil(maxV * 1.15);
-
-  var paths = '';
-  topModels.forEach(function (m, mIdx) {
-    var vals = m.seriesTps || [];
-    if (vals.length < 2) return;
-    var d = vals.map(function (v, i) {
-      var x = (i / (vals.length - 1)) * w;
-      var y = 6 + plotH - ((Number(v || 0) / maxV) * plotH);
-      return (i === 0 ? 'M' : 'L') + x.toFixed(1) + ',' + y.toFixed(1);
-    }).join(' ');
-    paths += '<path d="' + d + '" fill="none" stroke="' + AGY_TEL_COLORS.lines[mIdx % AGY_TEL_COLORS.lines.length] + '" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>';
-  });
-
-  var ticks = '';
-  if (series && series.length >= 2) {
-    [0, Math.floor((series.length - 1) / 2), series.length - 1].forEach(function (idx) {
-      var px = (idx / (series.length - 1)) * w;
-      var anchor = idx === 0 ? 'start' : (idx === series.length - 1 ? 'end' : 'middle');
-      ticks += '<text x="' + px.toFixed(1) + '" y="' + (h - 2) + '" text-anchor="' + anchor + '" fill="currentColor" opacity="0.55" font-size="9">' + escapeTelHtml(fmtTelSlotLabel(series[idx], agyTelState.range)) + '</text>';
-    });
-  }
-  var wrap = doc.createElement('div');
-  wrap.innerHTML =
-    '<svg class="agy-tel-svg" viewBox="0 0 ' + w + ' ' + h + '" style="height:112px">' +
-    '<line x1="0" y1="' + (6 + plotH).toFixed(1) + '" x2="' + w + '" y2="' + (6 + plotH).toFixed(1) + '" stroke="currentColor" opacity="0.14"/>' +
-    paths + ticks +
-    '</svg>';
-  card.appendChild(wrap.firstChild);
-  return card;
-}
-
-function telChevSvg() {
-  return '<svg class="agy-tel-filter-chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>';
-}
-
-function telCheckSvg() {
-  return '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6L9 17l-5-5"/></svg>';
+function poolShortLabel(pool) {
+  if (pool === 'google') return 'Google';
+  if (pool === 'local') return 'Local';
+  if (pool === 'byok') return 'Key';
+  return '';
 }
 
 function closeAgyTelPicker() {
@@ -1268,15 +443,11 @@ function openAgyTelPicker(doc, title, items, currentValue, onSelect) {
   var backdrop = doc.createElement('div');
   backdrop.className = 'agy-tel-picker-backdrop';
   stopTelBubbleOutside(backdrop);
-  backdrop.addEventListener('click', function (ev) {
-    if (ev.target === backdrop) closeAgyTelPicker();
-  });
-
+  backdrop.addEventListener('click', function (ev) { if (ev.target === backdrop) closeAgyTelPicker(); });
   var sheet = doc.createElement('div');
   sheet.className = 'agy-tel-picker-sheet';
   sheet.setAttribute('role', 'listbox');
   sheet.setAttribute('aria-label', title);
-
   var hdr = doc.createElement('div');
   hdr.className = 'agy-tel-picker-hdr';
   var t = doc.createElement('span');
@@ -1287,14 +458,8 @@ function openAgyTelPicker(doc, title, items, currentValue, onSelect) {
   xBtn.className = 'agy-hm-icon-btn';
   xBtn.setAttribute('aria-label', 'Close');
   xBtn.innerHTML = telCloseSvg();
-  xBtn.addEventListener('click', function (ev) {
-    ev.stopPropagation();
-    closeAgyTelPicker();
-  });
-  hdr.appendChild(t);
-  hdr.appendChild(xBtn);
-  sheet.appendChild(hdr);
-
+  xBtn.addEventListener('click', function (ev) { ev.stopPropagation(); closeAgyTelPicker(); });
+  hdr.appendChild(t); hdr.appendChild(xBtn); sheet.appendChild(hdr);
   var list = doc.createElement('div');
   list.className = 'agy-tel-picker-list';
   items.forEach(function (it) {
@@ -1324,12 +489,7 @@ function openAgyTelPicker(doc, title, items, currentValue, onSelect) {
       main.appendChild(b);
     }
     row.appendChild(main);
-    if (selected) {
-      var ck = doc.createElement('span');
-      ck.innerHTML = telCheckSvg();
-      row.appendChild(ck);
-    }
-    // Prevent focus loss against parent modal focus traps while keeping tap reliable
+    if (selected) { var ck = doc.createElement('span'); ck.innerHTML = telCheckSvg(); row.appendChild(ck); }
     row.addEventListener('pointerdown', function (ev) { ev.stopPropagation(); }, false);
     row.addEventListener('mousedown', function (ev) { ev.preventDefault(); ev.stopPropagation(); }, false);
     row.addEventListener('click', function (ev) {
@@ -1341,110 +501,62 @@ function openAgyTelPicker(doc, title, items, currentValue, onSelect) {
   });
   sheet.appendChild(list);
   backdrop.appendChild(sheet);
-
   agyTelState.pickerOpen = true;
   agyTelState.pickerBackdropEl = backdrop;
   host.appendChild(backdrop);
 }
 
-function resolveTelModelLabel(snap, id) {
-  if (!id || id === 'all') return 'All Models';
-  var list = (snap && snap.filters && snap.filters.models) || [];
-  for (var i = 0; i < list.length; i++) {
-    if (String(list[i].id) === String(id)) return list[i].label || list[i].id;
+function openTelFilterSheet(doc, onChanged) {
+  closeAgyTelPicker();
+  ensureAgyTelStyles(doc);
+  var snap = agyTelState.lastSnap || emptyAgyTelSnapshot();
+  var host = (agyTelState.modalOpen && agyTelState.modalEl) ? agyTelState.modalEl : doc.body;
+  var backdrop = doc.createElement('div');
+  backdrop.className = 'agy-tel-picker-backdrop';
+  stopTelBubbleOutside(backdrop);
+  backdrop.addEventListener('click', function (ev) { if (ev.target === backdrop) closeAgyTelPicker(); });
+
+  var sheet = doc.createElement('div');
+  sheet.className = 'agy-tel-picker-sheet';
+  var hdr = doc.createElement('div');
+  hdr.className = 'agy-tel-picker-hdr';
+  var title = doc.createElement('span');
+  title.className = 'agy-tel-picker-title';
+  title.textContent = 'Filter Telemetry';
+  var closeB = doc.createElement('button');
+  closeB.type = 'button';
+  closeB.className = 'agy-hm-icon-btn';
+  closeB.innerHTML = telCloseSvg();
+  closeB.addEventListener('click', function (ev) { ev.stopPropagation(); closeAgyTelPicker(); });
+  hdr.appendChild(title); hdr.appendChild(closeB);
+  sheet.appendChild(hdr);
+
+  var body = doc.createElement('div');
+  body.style.cssText = 'overflow-y:auto;display:flex;flex-direction:column;gap:10px;padding-bottom:4px;';
+
+  function addRow(labelText, valueText, onClick) {
+    var btn = doc.createElement('button');
+    btn.type = 'button';
+    btn.className = 'agy-tel-filter-btn';
+    btn.style.cssText = 'width:100%;max-width:none;justify-content:space-between;padding:9px 12px;border-radius:12px;';
+    btn.innerHTML = '<span style="color:var(--muted-foreground,#6b7280);font-weight:500">' + escapeTelHtml(labelText) + '</span><span class="agy-tel-ellipsis" style="font-weight:600">' + escapeTelHtml(valueText) + '</span>';
+    btn.addEventListener('click', function (ev) { ev.stopPropagation(); closeAgyTelPicker(); onClick(); });
+    body.appendChild(btn);
   }
-  return id;
-}
 
-function resolveTelAccountLabel(snap, id) {
-  if (!id || id === 'all') return 'All Accounts & Keys';
-  if (id === 'google') return 'Google Accounts';
-  if (id === 'byok') return 'Custom API Keys';
-  if (id === 'local') return 'Local Models';
-  var list = (snap && snap.filters && snap.filters.accounts) || [];
-  for (var i = 0; i < list.length; i++) {
-    if (String(list[i].id) === String(id)) return list[i].label || list[i].id;
-  }
-  return id;
-}
-
-function resolveTelStatusLabel(id) {
-  if (id === 'ok') return '200 OK';
-  if (id === 'rate_limit') return '429 Limit';
-  if (id === 'error') return 'Errors';
-  return 'Status: All';
-}
-
-function poolShortLabel(pool) {
-  if (pool === 'google') return 'Google';
-  if (pool === 'local') return 'Local';
-  if (pool === 'byok') return 'Key';
-  return '';
-}
-
-function createFilterBarController(doc, includeStatus, onChanged) {
-  var bar = doc.createElement('div');
-  bar.className = 'agy-tel-filters';
-  bindTelScrollGuard(bar);
-
-  var seg = doc.createElement('div');
-  seg.className = 'agy-tel-seg';
-  var rangeBtns = {};
-  [
-    { id: 'hour', label: 'Hour' },
-    { id: 'day', label: 'Day' },
-    { id: 'month', label: 'Month' }
-  ].forEach(function (opt) {
-    var b = doc.createElement('button');
-    b.type = 'button';
-    b.className = 'agy-tel-seg-btn';
-    b.textContent = opt.label;
-    b.addEventListener('click', function (ev) {
-      ev.stopPropagation();
-      if (agyTelState.range === opt.id) return;
-      agyTelState.range = opt.id;
-      agyTelState.selectedBarIdx = -1;
-      onChanged(true);
-    });
-    rangeBtns[opt.id] = b;
-    seg.appendChild(b);
-  });
-  bar.appendChild(seg);
-
-  var lastSnapRef = null;
-
-  var mBtn = doc.createElement('button');
-  mBtn.type = 'button';
-  mBtn.className = 'agy-tel-filter-btn';
-  mBtn.innerHTML = '<span class="agy-tel-filter-btn-lbl">All Models</span>' + telChevSvg();
-  var mLbl = mBtn.firstChild;
-  mBtn.addEventListener('click', function (ev) {
-    ev.stopPropagation();
-    var snap = lastSnapRef || agyTelState.lastSnap || emptyAgyTelSnapshot();
-    var items = [{ id: 'all', label: 'All Models' }];
+  addRow('Model', resolveTelModelLabel(snap, agyTelState.model), function () {
     var models = (snap.filters && snap.filters.models) || [];
+    var items = [{ id: 'all', label: 'All Models' }];
     if (models.length) {
       items.push({ section: 'Models' });
-      models.forEach(function (m) {
-        items.push({ id: m.id, label: m.label || m.id, badge: poolShortLabel(m.pool) });
-      });
+      models.forEach(function (m) { items.push({ id: m.id, label: m.label || m.id, badge: poolShortLabel(m.pool) }); });
     }
     openAgyTelPicker(doc, 'Select Model', items, agyTelState.model, function (val) {
       agyTelState.model = val || 'all';
-      agyTelState.selectedBarIdx = -1;
-      onChanged(true);
+      if (typeof onChanged === 'function') onChanged(true);
     });
   });
-  bar.appendChild(mBtn);
-
-  var aBtn = doc.createElement('button');
-  aBtn.type = 'button';
-  aBtn.className = 'agy-tel-filter-btn';
-  aBtn.innerHTML = '<span class="agy-tel-filter-btn-lbl">All Accounts & Keys</span>' + telChevSvg();
-  var aLbl = aBtn.firstChild;
-  aBtn.addEventListener('click', function (ev) {
-    ev.stopPropagation();
-    var snap = lastSnapRef || agyTelState.lastSnap || emptyAgyTelSnapshot();
+  addRow('Account / Pool', resolveTelAccountLabel(snap, agyTelState.account), function () {
     var items = [
       { id: 'all', label: 'All Accounts & Keys' },
       { section: 'Provider Pool' },
@@ -1455,20 +567,177 @@ function createFilterBarController(doc, includeStatus, onChanged) {
     var accts = (snap.filters && snap.filters.accounts) || [];
     if (accts.length) {
       items.push({ section: 'Specific Account / Key' });
-      accts.forEach(function (a) {
-        items.push({ id: a.id, label: a.label || a.id, badge: poolShortLabel(a.pool) });
-      });
+      accts.forEach(function (a) { items.push({ id: a.id, label: a.label || a.id, badge: poolShortLabel(a.pool) }); });
     }
     openAgyTelPicker(doc, 'Account or API Key', items, agyTelState.account, function (val) {
       agyTelState.account = val || 'all';
-      agyTelState.selectedBarIdx = -1;
-      onChanged(true);
+      if (typeof onChanged === 'function') onChanged(true);
     });
   });
-  bar.appendChild(aBtn);
+  addRow('Status', resolveTelStatusLabel(agyTelState.status), function () {
+    var items = [
+      { id: 'all', label: 'Status: All' },
+      { id: 'ok', label: '200 OK' },
+      { id: 'rate_limit', label: '429 Limit' },
+      { id: 'error', label: 'Errors' }
+    ];
+    openAgyTelPicker(doc, 'Filter Status', items, agyTelState.status, function (val) {
+      agyTelState.status = val || 'all';
+      if (typeof onChanged === 'function') onChanged(true);
+    });
+  });
+  addRow('SLO Mode', agyTelState.sloMode === 'strict' ? 'Strict (5s/8s)' : 'Smart Context (Default)', function () {
+    var items = [
+      { id: 'smart', label: 'Smart Context (Scales with prompt size)' },
+      { id: 'strict', label: 'Strict (Legacy 5s / 8s)' }
+    ];
+    openAgyTelPicker(doc, 'SLO Threshold Mode', items, agyTelState.sloMode, function (val) {
+      agyTelState.sloMode = val === 'strict' ? 'strict' : 'smart';
+      saveTelSloMode(agyTelState.sloMode);
+      if (typeof onChanged === 'function') onChanged(true);
+    });
+  });
 
-  var sBtn = null;
-  var sLbl = null;
+  sheet.appendChild(body);
+  backdrop.appendChild(sheet);
+  agyTelState.pickerOpen = true;
+  agyTelState.pickerBackdropEl = backdrop;
+  host.appendChild(backdrop);
+}
+
+function openTelDrawer(doc, title, contentNodes) {
+  if (agyTelState.drawerBackdropEl && agyTelState.drawerBackdropEl.parentNode) {
+    agyTelState.drawerBackdropEl.parentNode.removeChild(agyTelState.drawerBackdropEl);
+  }
+  var host = (agyTelState.modalOpen && agyTelState.modalEl) ? agyTelState.modalEl : doc.body;
+  var backdrop = doc.createElement('div');
+  backdrop.className = 'agy-tel-drawer-backdrop';
+  stopTelBubbleOutside(backdrop);
+  backdrop.addEventListener('click', function (ev) {
+    if (ev.target === backdrop) {
+      agyTelState.drawerOpen = false;
+      if (backdrop.parentNode) backdrop.parentNode.removeChild(backdrop);
+      agyTelState.drawerBackdropEl = null;
+    }
+  });
+  var drawer = doc.createElement('div');
+  drawer.className = 'agy-tel-drawer';
+  var hdr = doc.createElement('div');
+  hdr.className = 'agy-tel-card-hdr';
+  var t = doc.createElement('span');
+  t.className = 'agy-tel-card-title';
+  t.textContent = title;
+  var xb = doc.createElement('button');
+  xb.type = 'button';
+  xb.className = 'agy-hm-icon-btn';
+  xb.innerHTML = telCloseSvg();
+  xb.addEventListener('click', function (ev) {
+    ev.stopPropagation();
+    agyTelState.drawerOpen = false;
+    if (backdrop.parentNode) backdrop.parentNode.removeChild(backdrop);
+    agyTelState.drawerBackdropEl = null;
+  });
+  hdr.appendChild(t); hdr.appendChild(xb);
+  drawer.appendChild(hdr);
+  (contentNodes || []).forEach(function (nd) { if (nd) drawer.appendChild(nd); });
+  backdrop.appendChild(drawer);
+  agyTelState.drawerOpen = true;
+  agyTelState.drawerBackdropEl = backdrop;
+  host.appendChild(backdrop);
+}
+
+function createFilterBarController(doc, includeStatus, compactMobile, onChanged) {
+  var bar = doc.createElement('div');
+  bar.className = 'agy-tel-filters';
+  bindTelScrollGuard(bar);
+
+  var seg = doc.createElement('div');
+  seg.className = 'agy-tel-seg';
+  var rangeBtns = {};
+  var rangeOpts = compactMobile
+    ? [{ id: 'hour', label: '1h' }, { id: 'day', label: '24h' }, { id: 'week', label: '7d' }, { id: 'month', label: '30d' }]
+    : [{ id: '15m', label: '15m' }, { id: 'hour', label: '1h' }, { id: '6h', label: '6h' }, { id: 'day', label: '24h' }, { id: 'week', label: '7d' }, { id: 'month', label: '30d' }];
+  rangeOpts.forEach(function (opt) {
+    var b = doc.createElement('button');
+    b.type = 'button';
+    b.className = 'agy-tel-seg-btn';
+    b.textContent = opt.label;
+    b.addEventListener('click', function (ev) {
+      ev.stopPropagation();
+      if (agyTelState.range === opt.id) return;
+      agyTelState.range = opt.id;
+      onChanged(true);
+    });
+    rangeBtns[opt.id] = b;
+    seg.appendChild(b);
+  });
+  bar.appendChild(seg);
+
+  var lastSnapRef = null;
+  var unifiedBtn = null;
+  var mLbl = null, aLbl = null;
+
+  if (compactMobile) {
+    unifiedBtn = doc.createElement('button');
+    unifiedBtn.type = 'button';
+    unifiedBtn.className = 'agy-tel-filter-btn';
+    unifiedBtn.innerHTML = '<span class="agy-tel-filter-btn-lbl">Filters</span>' + telChevSvg();
+    unifiedBtn.addEventListener('click', function (ev) {
+      ev.stopPropagation();
+      openTelFilterSheet(doc, onChanged);
+    });
+    bar.appendChild(unifiedBtn);
+  } else {
+    var mBtn = doc.createElement('button');
+    mBtn.type = 'button';
+    mBtn.className = 'agy-tel-filter-btn';
+    mBtn.innerHTML = '<span class="agy-tel-filter-btn-lbl">All Models</span>' + telChevSvg();
+    mLbl = mBtn.firstChild;
+    mBtn.addEventListener('click', function (ev) {
+      ev.stopPropagation();
+      var snap = lastSnapRef || agyTelState.lastSnap || emptyAgyTelSnapshot();
+      var items = [{ id: 'all', label: 'All Models' }];
+      var models = (snap.filters && snap.filters.models) || [];
+      if (models.length) {
+        items.push({ section: 'Models' });
+        models.forEach(function (m) { items.push({ id: m.id, label: m.label || m.id, badge: poolShortLabel(m.pool) }); });
+      }
+      openAgyTelPicker(doc, 'Select Model', items, agyTelState.model, function (val) {
+        agyTelState.model = val || 'all';
+        onChanged(true);
+      });
+    });
+    bar.appendChild(mBtn);
+
+    var aBtn = doc.createElement('button');
+    aBtn.type = 'button';
+    aBtn.className = 'agy-tel-filter-btn';
+    aBtn.innerHTML = '<span class="agy-tel-filter-btn-lbl">All Accounts</span>' + telChevSvg();
+    aLbl = aBtn.firstChild;
+    aBtn.addEventListener('click', function (ev) {
+      ev.stopPropagation();
+      var snap = lastSnapRef || agyTelState.lastSnap || emptyAgyTelSnapshot();
+      var items = [
+        { id: 'all', label: 'All Accounts & Keys' },
+        { section: 'Provider Pool' },
+        { id: 'google', label: 'Google Accounts' },
+        { id: 'byok', label: 'Custom API Keys' },
+        { id: 'local', label: 'Local Models' }
+      ];
+      var accts = (snap.filters && snap.filters.accounts) || [];
+      if (accts.length) {
+        items.push({ section: 'Specific Account / Key' });
+        accts.forEach(function (a) { items.push({ id: a.id, label: a.label || a.id, badge: poolShortLabel(a.pool) }); });
+      }
+      openAgyTelPicker(doc, 'Account or API Key', items, agyTelState.account, function (val) {
+        agyTelState.account = val || 'all';
+        onChanged(true);
+      });
+    });
+    bar.appendChild(aBtn);
+  }
+
+  var sBtn = null, sLbl = null;
   if (includeStatus) {
     sBtn = doc.createElement('button');
     sBtn.type = 'button';
@@ -1495,17 +764,20 @@ function createFilterBarController(doc, includeStatus, onChanged) {
     el: bar,
     update: function (snap, showStatus) {
       lastSnapRef = snap;
-      ['hour', 'day', 'month'].forEach(function (id) {
+      Object.keys(rangeBtns).forEach(function (id) {
         rangeBtns[id].className = 'agy-tel-seg-btn' + (agyTelState.range === id ? ' is-active' : '');
       });
-      var mText = resolveTelModelLabel(snap, agyTelState.model);
-      mLbl.textContent = mText;
-      mBtn.className = 'agy-tel-filter-btn' + (agyTelState.model !== 'all' ? ' is-active' : '');
-
-      var aText = resolveTelAccountLabel(snap, agyTelState.account);
-      aLbl.textContent = aText;
-      aBtn.className = 'agy-tel-filter-btn' + (agyTelState.account !== 'all' ? ' is-active' : '');
-
+      if (unifiedBtn) {
+        var activeCnt = 0;
+        if (agyTelState.model !== 'all') activeCnt++;
+        if (agyTelState.account !== 'all') activeCnt++;
+        if (agyTelState.status !== 'all') activeCnt++;
+        if (agyTelState.sloMode === 'strict') activeCnt++;
+        unifiedBtn.className = 'agy-tel-filter-btn' + (activeCnt > 0 ? ' is-active' : '');
+        unifiedBtn.firstChild.textContent = activeCnt > 0 ? ('Filters (' + activeCnt + ')') : 'Filters';
+      }
+      if (mLbl) mLbl.textContent = resolveTelModelLabel(snap, agyTelState.model);
+      if (aLbl) aLbl.textContent = resolveTelAccountLabel(snap, agyTelState.account);
       if (sBtn && sLbl) {
         sBtn.style.display = showStatus ? '' : 'none';
         sLbl.textContent = resolveTelStatusLabel(agyTelState.status);
@@ -1522,19 +794,18 @@ function makeStatusBanner(doc, summary, live) {
   var dot = doc.createElement('span');
   dot.className = 'agy-tel-bdot';
   banner.appendChild(dot);
-  var txt = doc.createElement('span');
+  var txt = document.createElement('span');
+  var sloTag = (summary.sloMode === 'strict') ? 'Strict SLO' : 'Smart SLO';
   if (st === 'streaming') {
     txt.textContent = 'Streaming live · ' + (live.activeStreams || 1) + ' active · ' + Number(live.liveTokPerSec || 0).toFixed(1) + ' tok/s';
   } else if (st === 'error') {
     txt.textContent = 'Service errors detected · ' + Number(summary.successRate || 0).toFixed(1) + '% OK';
   } else if (st === 'degraded') {
-    txt.textContent = 'Degraded / rate-limited · ' + Number(summary.successRate || 0).toFixed(1) + '% OK';
+    txt.textContent = 'Degraded / rate-limited · ' + Number(summary.successRate || 0).toFixed(1) + '% OK · ' + sloTag;
   } else {
-    txt.textContent = 'All services operational · ' + Number(summary.successRate || 100).toFixed(1) + '% OK';
+    txt.textContent = 'Healthy (' + sloTag + ') · ' + Number(summary.successRate || 100).toFixed(1) + '% OK';
   }
-  if (agyTelState.fetchError) {
-    txt.textContent += ' · Sync delayed';
-  }
+  if (agyTelState.fetchError) txt.textContent += ' · Sync delayed';
   banner.appendChild(txt);
   return banner;
 }
@@ -1543,55 +814,20 @@ function utf8ToBase64(str) {
   if (typeof TextEncoder !== 'undefined' && typeof btoa === 'function') {
     var bytes = new TextEncoder().encode(String(str));
     var bin = '';
-    for (var i = 0; i < bytes.length; i++) {
-      bin += String.fromCharCode(bytes[i]);
-    }
+    for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
     return btoa(bin);
   }
   return btoa(String(str));
 }
 
-function exportAgyTel(format) {
-  var snap = agyTelState.lastSnap || fetchAgyTelSnapshot();
-  var content = '';
-  var mime = 'application/json';
-  var ext = 'json';
-  if (format === 'csv') {
-    var csvSnap = fetchAgyTelSnapshot({
-      range: agyTelState.range,
-      model: agyTelState.model,
-      account: agyTelState.account,
-      status: agyTelState.status,
-      limit: 1000
-    }, { silentGlobal: true });
-    if (csvSnap && (csvSnap.ok || (csvSnap.recent && csvSnap.recent.length))) {
-      snap = csvSnap;
-    }
-    mime = 'text/csv';
-    ext = 'csv';
-    var lines = ['timestamp,model,account,pool,status,tok_per_sec,input_tokens,output_tokens,cached_tokens,total_tokens,ttft_ms,total_latency_ms,retries'];
-    (snap.recent || []).forEach(function (r) {
-      lines.push([
-        new Date(r.tsMs || 0).toISOString(),
-        csvCell(r.modelLabel || r.modelId),
-        csvCell(r.accountLabel || r.accountId),
-        csvCell(r.pool),
-        r.status || 0,
-        r.tokPerSec || 0,
-        r.inputTokens || 0,
-        r.outputTokens || 0,
-        r.cachedTokens || 0,
-        r.totalTokens || 0,
-        r.ttftMs || 0,
-        r.totalLatencyMs || 0,
-        r.retryCount || 0
-      ].join(','));
-    });
-    content = lines.join('\n');
-  } else {
-    content = JSON.stringify(snap, null, 2);
-  }
-  var fileName = 'paragrav-telemetry-' + agyTelState.range + '-' + Date.now() + '.' + ext;
+function csvCell(v) {
+  var s = String(v === undefined || v === null ? '' : v);
+  if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+  if (s.indexOf(',') >= 0 || s.indexOf('"') >= 0 || s.indexOf('\n') >= 0) return '"' + s.replace(/"/g, '""') + '"';
+  return s;
+}
+
+function downloadTelPayload(content, mime, fileName) {
   try {
     if (typeof window !== 'undefined' && window.Android && typeof window.Android.saveBlob === 'function') {
       var b64 = utf8ToBase64(content);
@@ -1607,31 +843,72 @@ function exportAgyTel(format) {
     a.download = fileName;
     document.body.appendChild(a);
     a.click();
-    setTimeout(function () {
-      try { document.body.removeChild(a); URL.revokeObjectURL(url); } catch (_) {}
-    }, 200);
+    setTimeout(function () { try { document.body.removeChild(a); URL.revokeObjectURL(url); } catch (_) {} }, 200);
   } catch (_) {}
 }
 
-function csvCell(v) {
-  var s = String(v === undefined || v === null ? '' : v);
-  if (/^[=+\-@\t\r]/.test(s)) {
-    s = "'" + s;
+function buildTelMarkdownReport(snap) {
+  var sum = snap.summary || {};
+  var lines = [
+    '# Paragrav AI Telemetry Report (' + (snap.range || agyTelState.range) + ')',
+    '',
+    '- **Service Status:** ' + (sum.serviceStatus || 'operational') + ' (' + (sum.sloMode || 'smart') + ' SLO)',
+    '- **Success Rate:** ' + Number(sum.successRate || 100).toFixed(1) + '% (' + (sum.requestCount || 0) + ' requests)',
+    '- **Decode Speed:** ' + Number(sum.decodeTokPerSec || sum.tokPerSec || 0).toFixed(1) + ' tok/s | **Prefill:** ' + fmtTelNum(sum.prefillTokPerSec || 0) + ' tok/s | **ITL:** ' + Number(sum.itlMs || 0).toFixed(1) + 'ms',
+    '- **Tokens:** Total ' + fmtTelNum(sum.totalTokens) + ' (Uncached In ' + fmtTelNum(sum.uncachedInputTokens != null ? sum.uncachedInputTokens : sum.inputTokens) + ', Cache ' + fmtTelNum(sum.cachedTokens) + ' [' + Number(sum.cacheHitRate || 0).toFixed(1) + '%], Thinking ' + fmtTelNum(sum.reasoningTokens) + ', Out ' + fmtTelNum(sum.outputTokens) + ')',
+    '- **Estimated Cost:** ' + fmtTelCost(sum.estCostUsd) + ' (Cache Savings: ' + fmtTelCost(sum.cacheSavingsUsd) + ')',
+    '- **Latency:** TTFT ' + fmtTelLat(sum.ttftMs) + ' · P50 ' + fmtTelLat(sum.p50Ms) + ' · P95 ' + fmtTelLat(sum.p95Ms) + ' · P99 ' + fmtTelLat(sum.p99Ms),
+    '',
+    '## Top Models',
+    '| Model | Requests | Cache Hit | Decode | Est. Cost | Status |',
+    '| :--- | ---: | ---: | ---: | ---: | :--- |'
+  ];
+  (snap.models || []).slice(0, 10).forEach(function (m) {
+    lines.push('| ' + (m.modelLabel || m.modelId) + ' | ' + (m.requestCount || 0) + ' | ' + Number(m.cacheHitRate || 0).toFixed(1) + '% | ' + Number(m.decodeTokPerSec || m.tokPerSec || 0).toFixed(1) + ' tok/s | ' + fmtTelCost(m.estCostUsd) + ' | ' + (m.status || 'operational') + ' |');
+  });
+  if ((snap.insights || []).length) {
+    lines.push('', '## Optimization Insights');
+    snap.insights.forEach(function (it) {
+      lines.push('- **[' + String(it.severity || 'tip').toUpperCase() + '] ' + it.title + '** — ' + it.detail);
+    });
   }
-  if (s.indexOf(',') >= 0 || s.indexOf('"') >= 0 || s.indexOf('\n') >= 0) {
-    return '"' + s.replace(/"/g, '""') + '"';
-  }
-  return s;
+  return lines.join('\n');
 }
 
-function escapeTelHtml(s) {
-  return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+function exportAgyTel(format) {
+  var snap = agyTelState.lastSnap || fetchAgyTelSnapshot();
+  var ts = Date.now();
+  if (format === 'csv') {
+    var csvSnap = fetchAgyTelSnapshot({
+      range: agyTelState.range, model: agyTelState.model, account: agyTelState.account,
+      status: agyTelState.status, limit: 1000
+    }, { silentGlobal: true });
+    if (csvSnap && (csvSnap.ok || (csvSnap.recent && csvSnap.recent.length))) snap = csvSnap;
+    var lines = ['timestamp,id,model,account,pool,status,status_category,decode_tok_per_sec,tok_per_sec,prefill_tok_per_sec,itl_ms,is_short_burst,input_tokens,uncached_input,output_tokens,cached_tokens,reasoning_tokens,total_tokens,ttft_ms,thinking_ms,total_latency_ms,est_cost_usd,cache_savings_usd,retries,finish_reason'];
+    (snap.recent || []).forEach(function (r) {
+      var unc = r.promptIncludesCache ? Math.max(0, Number(r.inputTokens || 0) - Number(r.cachedTokens || 0)) : Number(r.inputTokens || 0);
+      lines.push([
+        new Date(r.tsMs || 0).toISOString(), csvCell(r.id || ''), csvCell(r.modelLabel || r.modelId),
+        csvCell(r.accountLabel || r.accountId), csvCell(r.pool), r.status || 0, csvCell(r.statusCategory || 'ok'),
+        r.decodeTokPerSec || 0, r.tokPerSec || 0, r.prefillTokPerSec || 0, r.itlMs || 0, r.isShortBurst ? 1 : 0,
+        r.inputTokens || 0, unc, r.outputTokens || 0, r.cachedTokens || 0, r.reasoningTokens || 0, r.totalTokens || 0,
+        r.ttftMs || 0, r.thinkingMs || 0, r.totalLatencyMs || 0, r.estCostUsd || 0, r.cacheSavingsUsd || 0,
+        r.retryCount || 0, csvCell(r.finishReason || '')
+      ].join(','));
+    });
+    downloadTelPayload(lines.join('\n'), 'text/csv', 'paragrav-telemetry-' + agyTelState.range + '-' + ts + '.csv');
+    return;
+  }
+  if (format === 'md') {
+    downloadTelPayload(buildTelMarkdownReport(snap), 'text/markdown', 'paragrav-telemetry-report-' + agyTelState.range + '-' + ts + '.md');
+    return;
+  }
+  downloadTelPayload(JSON.stringify(snap, null, 2), 'application/json', 'paragrav-telemetry-' + agyTelState.range + '-' + ts + '.json');
 }
 
 function createFooterController(doc, onAction) {
   var footer = doc.createElement('div');
   footer.className = 'agy-tel-footer';
-
   var resetBtn = doc.createElement('button');
   resetBtn.type = 'button';
   resetBtn.className = 'agy-tel-pill-btn';
@@ -1642,10 +919,7 @@ function createFooterController(doc, onAction) {
       agyTelState.confirmReset = true;
       onAction(false);
       setTimeout(function () {
-        if (agyTelState.confirmReset) {
-          agyTelState.confirmReset = false;
-          onAction(false);
-        }
+        if (agyTelState.confirmReset) { agyTelState.confirmReset = false; onAction(false); }
       }, 4000);
       return;
     }
@@ -1653,26 +927,25 @@ function createFooterController(doc, onAction) {
     resetAgyTelHistory();
     onAction(true);
   });
-
   var exports = doc.createElement('div');
   exports.className = 'agy-tel-btn-row';
-  var csvBtn = doc.createElement('button');
-  csvBtn.type = 'button';
-  csvBtn.className = 'agy-tel-pill-btn is-primary';
-  csvBtn.textContent = 'Export CSV';
-  csvBtn.addEventListener('click', function (ev) { ev.stopPropagation(); exportAgyTel('csv'); });
-
+  var mdBtn = doc.createElement('button');
+  mdBtn.type = 'button';
+  mdBtn.className = 'agy-tel-pill-btn';
+  mdBtn.textContent = 'Report MD';
+  mdBtn.addEventListener('click', function (ev) { ev.stopPropagation(); exportAgyTel('md'); });
   var jsonBtn = doc.createElement('button');
   jsonBtn.type = 'button';
   jsonBtn.className = 'agy-tel-pill-btn';
   jsonBtn.textContent = 'JSON';
   jsonBtn.addEventListener('click', function (ev) { ev.stopPropagation(); exportAgyTel('json'); });
-
-  exports.appendChild(jsonBtn);
-  exports.appendChild(csvBtn);
-  footer.appendChild(resetBtn);
-  footer.appendChild(exports);
-
+  var csvBtn = doc.createElement('button');
+  csvBtn.type = 'button';
+  csvBtn.className = 'agy-tel-pill-btn is-primary';
+  csvBtn.textContent = 'Export CSV';
+  csvBtn.addEventListener('click', function (ev) { ev.stopPropagation(); exportAgyTel('csv'); });
+  exports.appendChild(mdBtn); exports.appendChild(jsonBtn); exports.appendChild(csvBtn);
+  footer.appendChild(resetBtn); footer.appendChild(exports);
   return {
     el: footer,
     update: function () {
@@ -1688,7 +961,7 @@ function updateAgyTelLivePill(btn) {
   btn.innerHTML = '<span class="agy-tel-live-dot"></span>' + (agyTelState.livePaused ? 'PAUSED' : 'LIVE');
 }
 
-function renderAgyTelLivePulseInto(doc, container, onBack, isPoll) {
+function renderAgyTelLivePulseInto(doc, container, onBack) {
   ensureAgyTelStyles(doc);
   agyTelState.sheetOpen = true;
   agyTelState.sheetContainer = container;
@@ -1701,7 +974,6 @@ function renderAgyTelLivePulseInto(doc, container, onBack, isPoll) {
     container.innerHTML = '';
     var root = doc.createElement('div');
     root.className = 'agy-tel-root';
-
     var hdr = doc.createElement('div');
     hdr.className = 'agy-tel-hdr';
     var hl = doc.createElement('div');
@@ -1720,9 +992,7 @@ function renderAgyTelLivePulseInto(doc, container, onBack, isPoll) {
     var title = doc.createElement('span');
     title.className = 'agy-tel-title';
     title.textContent = 'AI Telemetry';
-    hl.appendChild(backBtn);
-    hl.appendChild(title);
-
+    hl.appendChild(backBtn); hl.appendChild(title);
     var hr = doc.createElement('div');
     hr.className = 'agy-tel-hdr-r';
     var liveBtn = doc.createElement('button');
@@ -1739,61 +1009,43 @@ function renderAgyTelLivePulseInto(doc, container, onBack, isPoll) {
     expBtn.type = 'button';
     expBtn.className = 'agy-hm-icon-btn';
     expBtn.setAttribute('aria-label', 'Expand Observatory');
-    expBtn.setAttribute('title', 'Expand Observatory');
     expBtn.innerHTML = telExpandSvg();
     expBtn.addEventListener('click', function (ev) {
       ev.stopPropagation();
       closeAgyTelPicker();
       openAgyTelObservatory(doc, 'overview');
     });
-    hr.appendChild(liveBtn);
-    hr.appendChild(expBtn);
-    hdr.appendChild(hl);
-    hdr.appendChild(hr);
+    hr.appendChild(liveBtn); hr.appendChild(expBtn);
+    hdr.appendChild(hl); hdr.appendChild(hr);
     root.appendChild(hdr);
 
-    var filterCtrl = createFilterBarController(doc, false, function (resetScroll) {
+    var filterCtrl = createFilterBarController(doc, false, true, function (resetScroll) {
       updateAgyTelLivePulse(doc, false, resetScroll);
     });
     root.appendChild(filterCtrl.el);
-
     var scroll = doc.createElement('div');
     scroll.className = 'agy-tel-scroll';
     bindTelScrollGuard(scroll);
     root.appendChild(scroll);
-
-    var footerCtrl = createFooterController(doc, function (force) {
-      updateAgyTelLivePulse(doc, false, force);
-    });
+    var footerCtrl = createFooterController(doc, function (force) { updateAgyTelLivePulse(doc, false, force); });
     root.appendChild(footerCtrl.el);
-
     container.appendChild(root);
-    refs = {
-      container: container,
-      root: root,
-      liveBtn: liveBtn,
-      filterCtrl: filterCtrl,
-      scroll: scroll,
-      footerCtrl: footerCtrl
-    };
+    refs = { container: container, root: root, liveBtn: liveBtn, filterCtrl: filterCtrl, scroll: scroll, footerCtrl: footerCtrl };
     agyTelState.sheetRefs = refs;
     agyTelState.lastSheetSig = '';
   }
-
-  updateAgyTelLivePulse(doc, !!isPoll, false);
+  updateAgyTelLivePulse(doc, false, false);
 }
 
 function updateAgyTelLivePulse(doc, isPoll, resetScroll) {
   var refs = agyTelState.sheetRefs;
   if (!refs || !refs.root) return;
   if (isPoll && isTelUserInteracting()) return;
-
   var snap = fetchAgyTelSnapshot();
   var sig = buildTelSnapSig(snap, 'sheet');
   updateAgyTelLivePill(refs.liveBtn);
   refs.filterCtrl.update(snap, false);
   refs.footerCtrl.update();
-
   if (isPoll && sig === agyTelState.lastSheetSig) return;
   agyTelState.lastSheetSig = sig;
 
@@ -1801,77 +1053,84 @@ function updateAgyTelLivePulse(doc, isPoll, resetScroll) {
   var live = snap.live || { activeStreams: 0, liveTokPerSec: 0, status: 'ok' };
   var scroll = refs.scroll;
   var prevTop = resetScroll ? 0 : scroll.scrollTop;
-
   var frag = doc.createDocumentFragment();
   frag.appendChild(makeStatusBanner(doc, sum, live));
 
   var grid = doc.createElement('div');
   grid.className = 'agy-tel-kpi-grid';
 
+  var decSpd = Number(sum.decodeTokPerSec || sum.tokPerSec || 0);
   var kSpeed = doc.createElement('div');
   kSpeed.className = 'agy-tel-kpi';
-  kSpeed.innerHTML = '<span class="agy-tel-kpi-lbl">Speed</span><div class="agy-tel-kpi-val">' + Number(sum.tokPerSec || 0).toFixed(1) + '<span class="agy-tel-kpi-unit">tok/s</span></div>';
-  kSpeed.appendChild(makeSparklineSvg(doc, snap.series, 24));
+  kSpeed.innerHTML = '<span class="agy-tel-kpi-lbl">Decode Speed</span><div class="agy-tel-kpi-val">' + decSpd.toFixed(1) + '<span class="agy-tel-kpi-unit">tok/s</span></div><span class="agy-tel-kpi-sub">Prefill ' + fmtTelNum(sum.prefillTokPerSec || 0) + '/s · ITL ' + Number(sum.itlMs || 0).toFixed(1) + 'ms</span>';
+  kSpeed.appendChild(makeSparklineSvg(doc, snap.series, 22));
   grid.appendChild(kSpeed);
 
+  var uncIn = Number(sum.uncachedInputTokens != null ? sum.uncachedInputTokens : sum.inputTokens || 0);
   var kTok = doc.createElement('div');
   kTok.className = 'agy-tel-kpi';
   kTok.innerHTML =
-    '<span class="agy-tel-kpi-lbl">Total Tokens</span>' +
+    '<span class="agy-tel-kpi-lbl">Tokens &amp; Thinking</span>' +
     '<div class="agy-tel-kpi-val">' + fmtTelNum(sum.totalTokens) + '</div>' +
     '<div class="agy-tel-tok-meta">' +
-      '<span class="agy-tel-tok-item"><span class="agy-tel-tok-dot" style="background:#3185FF"></span>In ' + fmtTelNum(sum.inputTokens) + '</span>' +
+      '<span class="agy-tel-tok-item"><span class="agy-tel-tok-dot" style="background:#3185FF"></span>In ' + fmtTelNum(uncIn) + '</span>' +
+      '<span class="agy-tel-tok-item"><span class="agy-tel-tok-dot" style="background:#7C3AED"></span>Cache ' + Number(sum.cacheHitRate || 0).toFixed(0) + '%</span>' +
+      '<span class="agy-tel-tok-item"><span class="agy-tel-tok-dot" style="background:#F59E0B"></span>Think ' + fmtTelNum(sum.reasoningTokens || 0) + '</span>' +
       '<span class="agy-tel-tok-item"><span class="agy-tel-tok-dot" style="background:#0D9488"></span>Out ' + fmtTelNum(sum.outputTokens) + '</span>' +
-      '<span class="agy-tel-tok-item"><span class="agy-tel-tok-dot" style="background:#7C3AED"></span>Cache ' + fmtTelNum(sum.cachedTokens) + '</span>' +
     '</div>';
-  kTok.appendChild(makeStackedBar(doc, sum.inputTokens, sum.outputTokens, sum.cachedTokens));
+  kTok.appendChild(makeStackedBar4(doc, uncIn, sum.cachedTokens, sum.reasoningTokens, sum.outputTokens));
   grid.appendChild(kTok);
 
   var kReq = doc.createElement('div');
   kReq.className = 'agy-tel-kpi';
   var errPct = sum.requestCount > 0 ? ((sum.errorCount / sum.requestCount) * 100).toFixed(1) : '0.0';
   kReq.innerHTML =
-    '<span class="agy-tel-kpi-lbl">Requests</span>' +
+    '<span class="agy-tel-kpi-lbl">Requests &amp; Health</span>' +
     '<div class="agy-tel-kpi-val">' + fmtTelNum(sum.requestCount) + '</div>' +
-    '<span class="agy-tel-kpi-sub">' + (sum.errorCount || 0) + ' err · ' + errPct + '%</span>';
+    '<span class="agy-tel-kpi-sub">' + (sum.errorCount || 0) + ' err (' + errPct + '%) · ' + (sum.rateLimitCount || 0) + ' rl</span>';
   grid.appendChild(kReq);
 
-  var kLat = doc.createElement('div');
-  kLat.className = 'agy-tel-kpi';
-  kLat.innerHTML =
-    '<span class="agy-tel-kpi-lbl">Latency</span>' +
-    '<div class="agy-tel-kpi-val">' + fmtTelLat(sum.avgLatencyMs) + '</div>' +
-    '<span class="agy-tel-kpi-sub">TTFT ' + fmtTelLat(sum.ttftMs) + '</span>';
-  grid.appendChild(kLat);
+  var kCost = doc.createElement('div');
+  kCost.className = 'agy-tel-kpi';
+  var savText = Number(sum.cacheSavingsUsd || 0) > 0 ? ('Saved ' + fmtTelCost(sum.cacheSavingsUsd) + ' cache') : 'No cache savings yet';
+  kCost.innerHTML =
+    '<span class="agy-tel-kpi-lbl">Est. Cost</span>' +
+    '<div class="agy-tel-kpi-val">' + fmtTelCost(sum.estCostUsd) + '</div>' +
+    '<span class="agy-tel-kpi-sub" style="color:#15803D">' + escapeTelHtml(savText) + '</span>';
+  grid.appendChild(kCost);
 
   frag.appendChild(grid);
-  frag.appendChild(makeAreaChartCard(doc, 'Live Throughput (tok/s)', snap.series));
+  frag.appendChild(makeScrubAreaChartCard(doc, 'Throughput & TTFT', snap.series, agyTelState.range));
 
   if (!sum.requestCount && !(snap.recent || []).length) {
     var empty = doc.createElement('div');
     empty.className = 'agy-tel-empty';
-    empty.innerHTML = '<strong>No AI traffic recorded yet</strong>Send a message with any Google, Custom API Key, or Local model to start tracking real-time speed, tokens, latency, and service status.';
+    empty.innerHTML = '<strong>No AI traffic recorded yet</strong>Send a message with any Google, Custom API Key, or Local model to start tracking decode speed, tokens, reasoning, cost, and latency.';
     frag.appendChild(empty);
   } else {
     var rLbl = doc.createElement('div');
     rLbl.className = 'agy-tel-sec-lbl';
-    rLbl.textContent = 'Recent Activity';
+    rLbl.textContent = 'Recent Traces';
     frag.appendChild(rLbl);
-    (snap.recent || []).slice(0, 6).forEach(function (r) {
+    (snap.recent || []).slice(0, 5).forEach(function (r) {
       var row = doc.createElement('div');
       row.className = 'agy-tel-row';
+      row.style.cursor = 'pointer';
       var bCls = 'agy-tel-badge' + (r.statusCategory === 'rate_limit' ? ' is-rl' : (r.statusCategory === 'degraded' ? ' is-rl' : (r.statusCategory === 'error' ? ' is-err' : '')));
-      var badgeText = (r.status || 200) + (r.statusCategory === 'degraded' ? ' slow' : '');
+      var speedTxt = r.isShortBurst ? ('burst · ' + Number(r.tokPerSec || 0).toFixed(0) + ' tok/s') : (Number(r.decodeTokPerSec || r.tokPerSec || 0).toFixed(0) + ' tok/s');
       row.innerHTML =
-        '<div class="agy-tel-row-l"><div class="agy-tel-row-name">' + escapeTelHtml(r.modelLabel || r.modelId) +
-        ' <span class="' + bCls + '">' + badgeText + '</span></div>' +
+        '<div class="agy-tel-row-l"><div class="agy-tel-row-name"><span class="agy-tel-ellipsis">' + escapeTelHtml(r.modelLabel || r.modelId) + '</span><span class="' + bCls + '">' + (r.status || 200) + '</span></div>' +
         '<span class="agy-tel-kpi-sub">' + escapeTelHtml(r.accountLabel || r.pool) + ' · ' + fmtTelRelTime(r.tsMs) + '</span></div>' +
-        '<div class="agy-tel-row-r"><strong>' + Number(r.tokPerSec || 0).toFixed(0) + ' tok/s · ' + fmtTelLat(r.totalLatencyMs) + '</strong>' +
-        fmtTelNum(r.inputTokens) + ' in · ' + fmtTelNum(r.outputTokens) + ' out</div>';
+        '<div class="agy-tel-row-r"><strong>' + speedTxt + ' · ' + fmtTelLat(r.totalLatencyMs) + '</strong>' + fmtTelNum(r.inputTokens) + ' in · ' + fmtTelNum(r.outputTokens) + ' out</div>';
+      row.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        agyTelState.expandedReqId = r.id || '';
+        closeAgyTelPicker();
+        openAgyTelObservatory(doc, 'traffic');
+      });
       frag.appendChild(row);
     });
   }
-
   scroll.innerHTML = '';
   scroll.appendChild(frag);
   scroll.scrollTop = prevTop;
@@ -1890,16 +1149,43 @@ function closeAgyTelSheet() {
 }
 
 function handleAgyTelGlobalEscape(ev) {
-  if (ev && ev.key === 'Escape') {
-    if (agyTelState.pickerOpen) {
-      ev.preventDefault();
-      ev.stopPropagation();
-      closeAgyTelPicker();
-    } else if (agyTelState.modalOpen) {
-      ev.preventDefault();
-      ev.stopPropagation();
-      closeAgyTelObservatory();
-    }
+  if (!ev) return;
+  var tag = (ev.target && ev.target.tagName) ? String(ev.target.tagName).toLowerCase() : '';
+  var isTyping = tag === 'input' || tag === 'textarea' || tag === 'select';
+  if (ev.key === 'Escape') {
+    if (agyTelState.pickerOpen) { ev.preventDefault(); ev.stopPropagation(); closeAgyTelPicker(); }
+    else if (agyTelState.drawerOpen && agyTelState.drawerBackdropEl) {
+      ev.preventDefault(); ev.stopPropagation();
+      if (agyTelState.drawerBackdropEl.parentNode) agyTelState.drawerBackdropEl.parentNode.removeChild(agyTelState.drawerBackdropEl);
+      agyTelState.drawerBackdropEl = null; agyTelState.drawerOpen = false;
+    } else if (agyTelState.modalOpen) { ev.preventDefault(); ev.stopPropagation(); closeAgyTelObservatory(); }
+    return;
+  }
+  if (!agyTelState.modalOpen || agyTelState.pickerOpen || agyTelState.drawerOpen || isTyping) return;
+  if (ev.key === ' ' || ev.code === 'Space') {
+    ev.preventDefault();
+    agyTelState.livePaused = !agyTelState.livePaused;
+    agyTelState.lastModalSig = '';
+    renderAgyTelObservatory(agyTelState.sheetDoc, false, false);
+    return;
+  }
+  if (ev.key === '/') {
+    ev.preventDefault();
+    agyTelState.obsTab = 'traffic';
+    agyTelState.lastModalSig = '';
+    renderAgyTelObservatory(agyTelState.sheetDoc, false, true);
+    setTimeout(function () {
+      var inp = agyTelState.modalEl && agyTelState.modalEl.querySelector('.agy-tel-search');
+      if (inp) { try { inp.focus(); } catch (_) {} }
+    }, 40);
+    return;
+  }
+  var tabMap = { '1': 'overview', '2': 'tokens', '3': 'traffic', '4': 'compare', '5': 'status', '6': 'local' };
+  if (tabMap[ev.key] && agyTelState.obsTab !== tabMap[ev.key]) {
+    ev.preventDefault();
+    agyTelState.obsTab = tabMap[ev.key];
+    agyTelState.lastModalSig = '';
+    renderAgyTelObservatory(agyTelState.sheetDoc, false, true);
   }
 }
 
@@ -1909,9 +1195,7 @@ function openAgyTelObservatory(doc, initialTab) {
   if (initialTab) agyTelState.obsTab = initialTab;
   var existing = doc.getElementById(AGY_TEL_MODAL_ID);
   if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
-  if (doc && doc.activeElement && typeof doc.activeElement.focus === 'function') {
-    agyTelState.prevFocusEl = doc.activeElement;
-  }
+  if (doc && doc.activeElement && typeof doc.activeElement.focus === 'function') agyTelState.prevFocusEl = doc.activeElement;
 
   var backdrop = doc.createElement('div');
   backdrop.id = AGY_TEL_MODAL_ID;
@@ -1920,53 +1204,767 @@ function openAgyTelObservatory(doc, initialTab) {
   backdrop.setAttribute('aria-modal', 'true');
   backdrop.setAttribute('aria-label', 'AI Observatory');
   stopTelBubbleOutside(backdrop);
-
   agyTelState.modalEl = backdrop;
   agyTelState.modalOpen = true;
   agyTelState.modalRefs = null;
   agyTelState.lastModalSig = '';
   agyTelState.sheetDoc = doc;
   doc.body.appendChild(backdrop);
-
-  if (doc && typeof doc.addEventListener === 'function') {
-    doc.addEventListener('keydown', handleAgyTelGlobalEscape, true);
-  }
+  refreshTelProfileHealth();
+  if (doc && typeof doc.addEventListener === 'function') doc.addEventListener('keydown', handleAgyTelGlobalEscape, true);
   renderAgyTelObservatory(doc, false, true);
   ensureAgyTelPolling();
 }
 
 function closeAgyTelObservatory() {
   closeAgyTelPicker();
+  if (agyTelState.drawerBackdropEl && agyTelState.drawerBackdropEl.parentNode) {
+    agyTelState.drawerBackdropEl.parentNode.removeChild(agyTelState.drawerBackdropEl);
+  }
+  agyTelState.drawerBackdropEl = null;
+  agyTelState.drawerOpen = false;
+  if (agyTelState.cooldownTimer) {
+    clearInterval(agyTelState.cooldownTimer);
+    agyTelState.cooldownTimer = 0;
+  }
   agyTelState.modalOpen = false;
   agyTelState.modalRefs = null;
   agyTelState.lastModalSig = '';
   var doc = agyTelState.sheetDoc || (typeof document !== 'undefined' ? document : null);
-  if (doc && typeof doc.removeEventListener === 'function') {
-    doc.removeEventListener('keydown', handleAgyTelGlobalEscape, true);
-  }
-  if (agyTelState.modalEl && agyTelState.modalEl.parentNode) {
-    agyTelState.modalEl.parentNode.removeChild(agyTelState.modalEl);
-  }
+  if (doc && typeof doc.removeEventListener === 'function') doc.removeEventListener('keydown', handleAgyTelGlobalEscape, true);
+  if (agyTelState.modalEl && agyTelState.modalEl.parentNode) agyTelState.modalEl.parentNode.removeChild(agyTelState.modalEl);
   agyTelState.modalEl = null;
   var prevFocus = agyTelState.prevFocusEl;
   agyTelState.prevFocusEl = null;
-  if (prevFocus && typeof prevFocus.focus === 'function') {
-    try { prevFocus.focus(); } catch (_) {}
-  }
+  if (prevFocus && typeof prevFocus.focus === 'function') { try { prevFocus.focus(); } catch (_) {} }
   if (!agyTelState.sheetOpen && agyTelState.pollTimer) {
     clearInterval(agyTelState.pollTimer);
     agyTelState.pollTimer = 0;
   }
 }
 
+function renderTelInsightsInto(frag, doc, snap) {
+  var card = doc.createElement('div');
+  card.className = 'agy-tel-card';
+  var t = doc.createElement('span');
+  t.className = 'agy-tel-card-title';
+  t.textContent = 'Optimization Advisor';
+  card.appendChild(t);
+  var list = snap.insights || [];
+  if (!list.length) {
+    var emp = doc.createElement('div');
+    emp.className = 'agy-tel-kpi-sub';
+    emp.textContent = 'Send requests to generate FinOps and latency insights.';
+    card.appendChild(emp);
+  } else {
+    list.forEach(function (it) {
+      var box = doc.createElement('div');
+      var sev = it.severity || 'tip';
+      box.className = 'agy-tel-insight' + (sev === 'warn' ? ' is-warn' : (sev === 'ok' ? ' is-ok' : ' is-tip'));
+      box.innerHTML = '<div class="agy-tel-insight-title">' + escapeTelHtml(it.title || '') + '</div><div class="agy-tel-insight-detail">' + escapeTelHtml(it.detail || '') + '</div>';
+      card.appendChild(box);
+    });
+  }
+  frag.appendChild(card);
+}
+
+function renderTelTrafficTab(frag, doc, snap, rerender) {
+  var sum = snap.summary || emptyAgyTelSnapshot().summary;
+  var hud = doc.createElement('div');
+  hud.className = 'agy-tel-kpi-grid-4';
+  hud.innerHTML =
+    '<div class="agy-tel-kpi"><span class="agy-tel-kpi-lbl">Decode Speed</span><div class="agy-tel-kpi-val">' + Number(sum.decodeTokPerSec || sum.tokPerSec || 0).toFixed(0) + '<span class="agy-tel-kpi-unit">tok/s</span></div></div>' +
+    '<div class="agy-tel-kpi"><span class="agy-tel-kpi-lbl">Requests</span><div class="agy-tel-kpi-val">' + fmtTelNum(sum.requestCount) + '</div></div>' +
+    '<div class="agy-tel-kpi"><span class="agy-tel-kpi-lbl">Avg TTFT</span><div class="agy-tel-kpi-val">' + fmtTelLat(sum.ttftMs) + '</div></div>' +
+    '<div class="agy-tel-kpi"><span class="agy-tel-kpi-lbl">Est. Cost</span><div class="agy-tel-kpi-val">' + fmtTelCost(sum.estCostUsd) + '</div></div>';
+  frag.appendChild(hud);
+
+  var ctrlCard = doc.createElement('div');
+  ctrlCard.className = 'agy-tel-card';
+  var topRow = doc.createElement('div');
+  topRow.style.cssText = 'display:flex;gap:6px;align-items:center;flex-wrap:wrap;';
+  var search = doc.createElement('input');
+  search.type = 'text';
+  search.className = 'agy-tel-search';
+  search.style.cssText = 'flex:1 1 160px;min-width:120px;';
+  search.placeholder = 'Search model, account, status, error...';
+  search.value = agyTelState.trafficSearch || '';
+  search.addEventListener('input', function () {
+    agyTelState.trafficSearch = search.value || '';
+    var selStart = search.selectionStart;
+    var selEnd = search.selectionEnd;
+    agyTelState.lastModalSig = '';
+    renderAgyTelObservatory(doc, false, false);
+    var again = agyTelState.modalEl && agyTelState.modalEl.querySelector('.agy-tel-search');
+    if (again) {
+      try {
+        again.focus();
+        if (typeof selStart === 'number' && typeof selEnd === 'number') again.setSelectionRange(selStart, selEnd);
+      } catch (_) {}
+    }
+  });
+  topRow.appendChild(search);
+  var sortSel = doc.createElement('select');
+  sortSel.className = 'agy-tel-input';
+  sortSel.style.cssText = 'width:auto;min-width:118px;';
+  [
+    { id: 'newest', label: 'Newest' }, { id: 'slowest', label: 'Slowest' },
+    { id: 'largest', label: 'Largest Ctx' }, { id: 'cost', label: 'Highest Cost' }, { id: 'fastest', label: 'Fastest Decode' }
+  ].forEach(function (s) {
+    var o = doc.createElement('option');
+    o.value = s.id; o.textContent = s.label;
+    if ((agyTelState.trafficSort || 'newest') === s.id) o.selected = true;
+    sortSel.appendChild(o);
+  });
+  sortSel.addEventListener('change', function () {
+    agyTelState.trafficSort = sortSel.value || 'newest';
+    rerender();
+  });
+  topRow.appendChild(sortSel);
+  ctrlCard.appendChild(topRow);
+
+  var chips = doc.createElement('div');
+  chips.className = 'agy-tel-chips';
+  [
+    { id: 'all', label: 'All' }, { id: 'slow', label: 'Slow' }, { id: 'rate_limit', label: '429' },
+    { id: 'error', label: 'Errors' }, { id: 'cached', label: 'Cached' }, { id: 'thinking', label: 'Thinking' },
+    { id: 'retried', label: 'Retried' }, { id: 'hybrid', label: 'Hybrid' }
+  ].forEach(function (ch) {
+    var b = doc.createElement('button');
+    b.type = 'button';
+    b.className = 'agy-tel-chip' + ((agyTelState.trafficChip || 'all') === ch.id ? ' is-active' : '');
+    b.textContent = ch.label;
+    b.addEventListener('click', function (ev) {
+      ev.stopPropagation();
+      agyTelState.trafficChip = ch.id;
+      rerender();
+    });
+    chips.appendChild(b);
+  });
+  ctrlCard.appendChild(chips);
+  frag.appendChild(ctrlCard);
+
+  var q = String(agyTelState.trafficSearch || '').trim().toLowerCase();
+  var chip = agyTelState.trafficChip || 'all';
+  var reqs = (snap.recent || []).filter(function (r) {
+    if (chip === 'slow' && r.statusCategory !== 'degraded') return false;
+    if (chip === 'rate_limit' && r.statusCategory !== 'rate_limit' && r.status !== 429) return false;
+    if (chip === 'error' && r.statusCategory !== 'error' && r.statusCategory !== 'rate_limit') return false;
+    if (chip === 'cached' && Number(r.cachedTokens || 0) <= 0) return false;
+    if (chip === 'thinking' && Number(r.reasoningTokens || 0) <= 0 && Number(r.thinkingMs || 0) <= 0) return false;
+    if (chip === 'retried' && Number(r.retryCount || 0) <= 0) return false;
+    if (chip === 'hybrid' && !r.isHybrid) return false;
+    if (q) {
+      var hay = [r.id, r.modelId, r.modelLabel, r.accountLabel, r.pool, r.status, r.errorSnippet, r.finishReason].join(' ').toLowerCase();
+      if (hay.indexOf(q) < 0) return false;
+    }
+    return true;
+  });
+  var sortKey = agyTelState.trafficSort || 'newest';
+  reqs.sort(function (a, b) {
+    if (sortKey === 'slowest') return Number(b.totalLatencyMs || 0) - Number(a.totalLatencyMs || 0);
+    if (sortKey === 'largest') return Number(b.inputTokens || 0) - Number(a.inputTokens || 0);
+    if (sortKey === 'cost') return Number(b.estCostUsd || 0) - Number(a.estCostUsd || 0);
+    if (sortKey === 'fastest') return Number(b.decodeTokPerSec || b.tokPerSec || 0) - Number(a.decodeTokPerSec || a.tokPerSec || 0);
+    return Number(b.tsMs || 0) - Number(a.tsMs || 0);
+  });
+
+  if (!reqs.length) {
+    var empT = doc.createElement('div');
+    empT.className = 'agy-tel-empty';
+    empT.innerHTML = '<strong>No matching traces</strong>Adjust search, status chips, or time filters to inspect requests.';
+    frag.appendChild(empT);
+    return;
+  }
+
+  reqs.forEach(function (r) {
+    var expanded = agyTelState.expandedReqId === r.id;
+    var card = doc.createElement('div');
+    var stCls = (r.statusCategory === 'rate_limit' || r.statusCategory === 'degraded') ? ' is-rl' : (r.statusCategory === 'error' ? ' is-err' : '');
+    card.className = 'agy-tel-req-card' + stCls + (expanded ? ' is-expanded' : '');
+    var bCls = 'agy-tel-badge' + ((r.statusCategory === 'rate_limit' || r.statusCategory === 'degraded') ? ' is-rl' : (r.statusCategory === 'error' ? ' is-err' : ''));
+    var badgeTxt = String(r.status || 200) + (r.statusCategory === 'degraded' ? ' slow' : (r.statusCategory === 'rate_limit' ? ' 429' : ''));
+    var speedBadge = r.isShortBurst ? '<span class="agy-tel-badge is-pool">burst · ' + Number(r.tokPerSec || 0).toFixed(0) + ' tok/s</span>' : '';
+    var finBadge = r.finishReason ? '<span class="agy-tel-badge is-pool">' + escapeTelHtml(r.finishReason) + '</span>' : '';
+    var top = doc.createElement('div');
+    top.className = 'agy-tel-card-hdr';
+    top.innerHTML =
+      '<div class="agy-tel-row-name" style="flex:1 1 auto"><span class="agy-tel-ellipsis">' + escapeTelHtml(r.modelLabel || r.modelId) + '</span>' +
+      '<span class="agy-tel-badge is-pool">' + escapeTelHtml(r.accountLabel || r.pool) + '</span>' +
+      '<span class="' + bCls + '">' + badgeTxt + '</span>' + finBadge + speedBadge + '</div>' +
+      '<span class="agy-tel-kpi-sub" style="font-variant-numeric:tabular-nums">' + fmtTelFullTime(r.tsMs) + ' · ' + fmtTelRelTime(r.tsMs) + '</span>';
+    card.appendChild(top);
+
+    var decStr = r.isShortBurst ? ('burst · E2E ' + Number(r.tokPerSec || 0).toFixed(1) + ' tok/s') : (Number(r.decodeTokPerSec || r.tokPerSec || 0).toFixed(1) + ' tok/s');
+    var meta = doc.createElement('div');
+    meta.className = 'agy-tel-kpi-sub';
+    meta.textContent = decStr + ' · TTFT ' + fmtTelLat(r.ttftMs) + ' · Total ' + fmtTelLat(r.totalLatencyMs) + ' · ' + fmtTelCost(r.estCostUsd) + (r.retryCount > 0 ? (' · Retry ' + r.retryCount) : '');
+    card.appendChild(meta);
+
+    if (expanded) {
+      var cacheDenom = r.promptIncludesCache ? Number(r.inputTokens || 0) : (Number(r.inputTokens || 0) + Number(r.cachedTokens || 0));
+      var cPct = cacheDenom > 0 ? Math.round((Number(r.cachedTokens || 0) / cacheDenom) * 100) : 0;
+      var uncIn = r.promptIncludesCache ? Math.max(0, Number(r.inputTokens || 0) - Number(r.cachedTokens || 0)) : Number(r.inputTokens || 0);
+      var pills = doc.createElement('div');
+      pills.className = 'agy-tel-legend';
+      pills.innerHTML =
+        '<span class="agy-tel-badge is-pool">Uncached In ' + fmtTelNum(uncIn) + '</span>' +
+        '<span class="agy-tel-badge is-pool">Cache ' + fmtTelNum(r.cachedTokens) + ' (' + cPct + '%)</span>' +
+        '<span class="agy-tel-badge is-pool">Think ' + fmtTelNum(r.reasoningTokens) + '</span>' +
+        '<span class="agy-tel-badge is-pool">Out ' + fmtTelNum(r.outputTokens) + '</span>' +
+        '<span class="agy-tel-badge is-ok-soft">Cost ' + fmtTelCost(r.estCostUsd) + '</span>';
+      card.appendChild(pills);
+      card.appendChild(makeGanttWaterfall(doc, r));
+      if (r.errorSnippet) {
+        var eb = doc.createElement('div');
+        eb.className = 'agy-tel-err-box';
+        eb.textContent = r.errorSnippet;
+        card.appendChild(eb);
+      }
+      var actRow = doc.createElement('div');
+      actRow.className = 'agy-tel-btn-row';
+      var copyBtn = doc.createElement('button');
+      copyBtn.type = 'button';
+      copyBtn.className = 'agy-tel-pill-btn';
+      copyBtn.textContent = 'Copy JSON';
+      copyBtn.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        try {
+          var txt = JSON.stringify(r, null, 2);
+          if (navigator && navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(txt);
+          else if (window.Android && typeof window.Android.copyToClipboard === 'function') window.Android.copyToClipboard(getAgyTelBridgeToken(), txt);
+        } catch (_) {}
+        copyBtn.textContent = 'Copied!';
+        setTimeout(function () { copyBtn.textContent = 'Copy JSON'; }, 1500);
+      });
+      actRow.appendChild(copyBtn);
+      card.appendChild(actRow);
+    }
+    card.addEventListener('click', function () {
+      agyTelState.expandedReqId = expanded ? '' : (r.id || '');
+      rerender();
+    });
+    frag.appendChild(card);
+  });
+}
+
+function renderTelTokensTab(frag, doc, snap, rerender) {
+  var sum = snap.summary || emptyAgyTelSnapshot().summary;
+  var budget = loadTelDailyBudget();
+  var dailyProjected = Number(sum.estCostUsd || 0);
+  var budgetPct = Math.min(100, Math.max(0, (dailyProjected / Math.max(0.01, budget)) * 100));
+  var monthlyProj = dailyProjected * 30;
+
+  var fin3 = doc.createElement('div');
+  fin3.className = 'agy-tel-bento-3';
+
+  // 1. Est Spend & Budget
+  var cSpend = doc.createElement('div');
+  cSpend.className = 'agy-tel-card';
+  cSpend.innerHTML =
+    '<span class="agy-tel-kpi-lbl">Est. Total Spend</span>' +
+    '<div class="agy-tel-kpi-val">' + fmtTelCost(sum.estCostUsd) + '</div>' +
+    '<span class="agy-tel-kpi-sub">30d projection: ' + fmtTelCost(monthlyProj) + ' · Budget ' + fmtTelCost(budget) + '</span>' +
+    '<div class="agy-tel-pct-track" style="margin-top:4px"><div class="agy-tel-pct-fill" style="width:' + budgetPct.toFixed(1) + '%;background:' + (budgetPct >= 90 ? '#EF4444' : '#3185FF') + '"></div></div>';
+  var editBtn = doc.createElement('button');
+  editBtn.type = 'button';
+  editBtn.className = 'agy-tel-pill-btn';
+  editBtn.textContent = 'Edit Budget & Rates';
+  editBtn.addEventListener('click', function (ev) {
+    ev.stopPropagation();
+    var bWrap = doc.createElement('div');
+    bWrap.className = 'agy-tel-form-row';
+    var bInp = doc.createElement('input');
+    bInp.type = 'number'; bInp.step = '0.5'; bInp.className = 'agy-tel-input'; bInp.value = String(budget);
+    bWrap.innerHTML = '<span>Daily $</span>';
+    bWrap.appendChild(bInp);
+
+    var mWrap = doc.createElement('div');
+    mWrap.className = 'agy-tel-form-row';
+    var mInp = doc.createElement('input');
+    mInp.type = 'text'; mInp.className = 'agy-tel-input'; mInp.placeholder = 'e.g. deepseek-v4.1-flash:0.14,0.035,0.56';
+    var curP = loadTelCustomPrices();
+    mInp.value = Object.keys(curP).map(function (k) { var v = curP[k]; return k + ':' + [v.input, v.cachedInput, v.output].join(','); }).join('; ');
+    mWrap.innerHTML = '<span>Rates</span>';
+    mWrap.appendChild(mInp);
+
+    var saveB = doc.createElement('button');
+    saveB.type = 'button';
+    saveB.className = 'agy-tel-pill-btn is-primary';
+    saveB.textContent = 'Save FinOps Settings';
+    saveB.addEventListener('click', function (ev2) {
+      ev2.stopPropagation();
+      saveTelDailyBudget(Number(bInp.value || 10));
+      var parsed = {};
+      String(mInp.value || '').split(';').forEach(function (entry) {
+        var parts = entry.split(':');
+        if (parts.length === 2 && parts[0].trim()) {
+          var nums = parts[1].split(',').map(Number);
+          if (nums.length >= 3 && nums.every(function (x) { return isFinite(x) && x >= 0; })) {
+            parsed[parts[0].trim()] = { input: nums[0], cachedInput: nums[1], output: nums[2], reasoning: nums[3] != null ? nums[3] : nums[2] };
+          }
+        }
+      });
+      saveTelCustomPrices(parsed);
+      if (agyTelState.drawerBackdropEl && agyTelState.drawerBackdropEl.parentNode) agyTelState.drawerBackdropEl.parentNode.removeChild(agyTelState.drawerBackdropEl);
+      agyTelState.drawerBackdropEl = null; agyTelState.drawerOpen = false;
+      rerender();
+    });
+    var note = doc.createElement('div');
+    note.className = 'agy-tel-kpi-sub';
+    note.textContent = 'Rates format (USD per 1M tokens): modelSubstring:input,cachedInput,output[,reasoning]';
+    openTelDrawer(doc, 'FinOps Budget & Custom Rates', [bWrap, mWrap, note, saveB]);
+  });
+  cSpend.appendChild(editBtn);
+  fin3.appendChild(cSpend);
+
+  // 2. Prompt Cache ROI
+  var cCache = doc.createElement('div');
+  cCache.className = 'agy-tel-card';
+  cCache.innerHTML =
+    '<span class="agy-tel-kpi-lbl">Prompt Cache ROI</span>' +
+    '<div class="agy-tel-kpi-val" style="color:#15803D">' + fmtTelCost(sum.cacheSavingsUsd) + ' saved</div>' +
+    '<div class="agy-tel-kpi-sub">Cache Hit ' + Number(sum.cacheHitRate || 0).toFixed(1) + '% · ' + fmtTelNum(sum.cachedTokens) + ' cached</div>' +
+    '<div class="agy-tel-kpi-sub">Est. prefill time saved: ' + fmtTelLat(sum.prefillSavedMs || 0) + '</div>';
+  fin3.appendChild(cCache);
+
+  // 3. Live Provider Balances
+  var cBal = doc.createElement('div');
+  cBal.className = 'agy-tel-card';
+  var balHdr = doc.createElement('div');
+  balHdr.className = 'agy-tel-card-hdr';
+  balHdr.innerHTML = '<span class="agy-tel-kpi-lbl">Provider Balances</span>';
+  var syncBalBtn = doc.createElement('button');
+  syncBalBtn.type = 'button';
+  syncBalBtn.className = 'agy-tel-chip';
+  syncBalBtn.textContent = 'Sync';
+  syncBalBtn.addEventListener('click', function (ev) {
+    ev.stopPropagation();
+    var cfg = loadTelAiConfigSafe();
+    var profs = (cfg.profiles || []).filter(function (p) {
+      var pid = String(p.providerId || '').toLowerCase();
+      return pid === 'openrouter' || pid === 'deepseek' || pid === 'commandcode' || pid === 'xai';
+    });
+    if (!profs.length) {
+      syncBalBtn.textContent = 'No Keys';
+      return;
+    }
+    syncBalBtn.textContent = 'Syncing...';
+    Promise.all(profs.map(function (p) { return telProfileUsage(p.id).then(function (res) { return { p: p, res: res }; }); })).then(function () {
+      rerender();
+    });
+  });
+  balHdr.appendChild(syncBalBtn);
+  cBal.appendChild(balHdr);
+
+  var cfg = loadTelAiConfigSafe();
+  var supportedProfs = (cfg.profiles || []).filter(function (p) {
+    var pid = String(p.providerId || '').toLowerCase();
+    return pid === 'openrouter' || pid === 'deepseek' || pid === 'commandcode' || pid === 'xai';
+  });
+  if (!supportedProfs.length) {
+    var nb = doc.createElement('div');
+    nb.className = 'agy-tel-kpi-sub';
+    nb.textContent = 'Add OpenRouter, DeepSeek, CommandCode, or xAI keys to sync live balances.';
+    cBal.appendChild(nb);
+  } else {
+    supportedProfs.slice(0, 4).forEach(function (p) {
+      var row = doc.createElement('div');
+      row.className = 'agy-tel-kpi-sub';
+      row.style.color = 'var(--foreground, #111827)';
+      var cached = agyTelState.providerBalances[p.id];
+      var balText = 'Tap Sync';
+      if (cached && cached.quota) {
+        var q = cached.quota;
+        if (q.creditsRemaining != null) balText = fmtTelCost(q.creditsRemaining) + ' left';
+        else if (q.remainingPercent != null && q.remainingPercent >= 0) balText = q.remainingPercent + '% quota left';
+        else if (q.balances && q.balances.length) balText = q.balances[0].totalBalance + ' ' + (q.balances[0].currency || '');
+        else balText = cached.ok ? 'Synced' : 'Unavailable';
+      }
+      row.innerHTML = '<span class="agy-tel-ellipsis">' + escapeTelHtml(p.name || p.providerId) + '</span> <strong style="float:right">' + escapeTelHtml(balText) + '</strong>';
+      cBal.appendChild(row);
+    });
+  }
+  fin3.appendChild(cBal);
+  frag.appendChild(fin3);
+
+  var row2 = doc.createElement('div');
+  row2.className = 'agy-tel-bento-2';
+  var leftCol = doc.createElement('div');
+  leftCol.style.cssText = 'display:flex;flex-direction:column;gap:10px;min-width:0;';
+  leftCol.appendChild(makeTokenBreakdownChartCard(doc, '4-Segment Token Composition', snap.series, agyTelState.range, agyTelState.chartMode, agyTelState.trimIdle, function (m, t) {
+    agyTelState.chartMode = m; agyTelState.trimIdle = Boolean(t); agyTelState.lastModalSig = ''; renderAgyTelObservatory(doc, false, false);
+  }));
+  leftCol.appendChild(makeContextHistogramCard(doc, snap.contextHistogram));
+  row2.appendChild(leftCol);
+
+  var rightCol = doc.createElement('div');
+  rightCol.style.cssText = 'display:flex;flex-direction:column;gap:10px;min-width:0;';
+  var tmpFrag = doc.createDocumentFragment();
+  renderTelInsightsInto(tmpFrag, doc, snap);
+  while (tmpFrag.firstChild) rightCol.appendChild(tmpFrag.firstChild);
+
+  // Top Models by Cost table
+  var tblCard = doc.createElement('div');
+  tblCard.className = 'agy-tel-card';
+  tblCard.innerHTML = '<span class="agy-tel-card-title">Models by Token &amp; Cost</span>';
+  var wrap = doc.createElement('div');
+  wrap.className = 'agy-tel-matrix-wrap';
+  var tbl = doc.createElement('table');
+  tbl.className = 'agy-tel-matrix';
+  tbl.innerHTML = '<thead><tr><th>Model</th><th>Calls</th><th>Avg Ctx</th><th>Cache</th><th>Think/Out</th><th>Cost</th></tr></thead><tbody></tbody>';
+  var tb = tbl.querySelector('tbody');
+  (snap.models || []).slice(0, 8).forEach(function (m) {
+    var tr = doc.createElement('tr');
+    var avgCtx = m.requestCount > 0 ? Math.round(Number(m.inputTokens || 0) / Number(m.requestCount)) : 0;
+    tr.innerHTML =
+      '<td><span class="agy-tel-ellipsis" style="max-width:140px;display:inline-block;font-weight:600">' + escapeTelHtml(m.modelLabel || m.modelId) + '</span></td>' +
+      '<td>' + (m.requestCount || 0) + '</td><td>' + fmtTelNum(avgCtx) + '</td>' +
+      '<td>' + Number(m.cacheHitRate || 0).toFixed(0) + '%</td>' +
+      '<td>' + fmtTelNum(m.reasoningTokens || 0) + ' / ' + fmtTelNum(m.outputTokens || 0) + '</td>' +
+      '<td><strong>' + fmtTelCost(m.estCostUsd) + '</strong></td>';
+    tb.appendChild(tr);
+  });
+  wrap.appendChild(tbl);
+  tblCard.appendChild(wrap);
+  rightCol.appendChild(tblCard);
+  row2.appendChild(rightCol);
+  frag.appendChild(row2);
+}
+
+function renderTelCompareTab(frag, doc, snap, rerender) {
+  var modeRow = doc.createElement('div');
+  modeRow.className = 'agy-tel-seg';
+  [{ id: 'models', label: 'Models' }, { id: 'accounts', label: 'Accounts / Keys' }].forEach(function (opt) {
+    var b = doc.createElement('button');
+    b.type = 'button';
+    b.className = 'agy-tel-seg-btn' + (agyTelState.compareMode === opt.id ? ' is-active' : '');
+    b.textContent = opt.label;
+    b.addEventListener('click', function (ev) {
+      ev.stopPropagation();
+      agyTelState.compareMode = opt.id;
+      rerender();
+    });
+    modeRow.appendChild(b);
+  });
+  frag.appendChild(modeRow);
+
+  var compareList = agyTelState.compareMode === 'accounts' ? (snap.accounts || []) : (snap.models || []);
+  var grid2 = doc.createElement('div');
+  grid2.className = 'agy-tel-bento-2';
+  grid2.appendChild(makeParetoScatterCard(doc, compareList, agyTelState.paretoMode, function (m) {
+    agyTelState.paretoMode = m; rerender();
+  }));
+  grid2.appendChild(makeMultiLineChartCard(
+    doc,
+    agyTelState.compareMode === 'accounts' ? 'Account Speed Comparison (tok/s)' : 'Model Speed Comparison (tok/s)',
+    compareList, snap.series, agyTelState.compareMode, agyTelState.range
+  ));
+  frag.appendChild(grid2);
+
+  frag.appendChild(makeActivityMatrixCard(doc, snap, agyTelState, {
+    onChange: rerender,
+    onHmClick: function () { rerender(); },
+    onPunchClick: function (dow, hr) {
+      agyTelState.obsTab = 'traffic';
+      agyTelState.trafficChip = 'all';
+      agyTelState.trafficSearch = '';
+      rerender();
+    }
+  }));
+
+  var mList = (agyTelState.compareMode === 'accounts' ? (snap.accounts || []) : (snap.models || [])).slice();
+  mList.forEach(function (item) {
+    var c = doc.createElement('div');
+    c.className = 'agy-tel-card';
+    c.style.cursor = 'pointer';
+    var name = item.accountLabel || item.modelLabel || item.modelId || item.accountId;
+    var stCls = 'agy-tel-badge' + (item.status === 'degraded' ? ' is-rl' : (item.status === 'error' ? ' is-err' : ''));
+    var stLbl = item.status === 'degraded' ? 'Slow/Limit' : (item.status === 'error' ? 'Error' : 'Operational');
+    var idVal = agyTelState.compareMode === 'accounts' ? item.accountId : item.modelId;
+    c.innerHTML =
+      '<div class="agy-tel-card-hdr"><span class="agy-tel-card-title agy-tel-ellipsis">' + escapeTelHtml(name) + '</span>' +
+      '<div class="agy-tel-btn-row"><span class="agy-tel-badge is-pool">Score ' + (item.efficiencyScore || 0) + '</span><span class="' + stCls + '">' + stLbl + '</span></div></div>' +
+      '<div class="agy-tel-card-hdr"><span class="agy-tel-kpi-sub">' + fmtTelNum(item.requestCount) + ' req · Decode ' + Number(item.decodeTokPerSec || item.tokPerSec || 0).toFixed(0) + ' tok/s · TTFT ' + fmtTelLat(item.ttftMs || 0) + ' · P95 ' + fmtTelLat(item.p95Ms || 0) + ' · Cache ' + Number(item.cacheHitRate || 0).toFixed(0) + '% · ' + fmtTelCost(item.estCostUsd) + '</span>' +
+      '<strong>' + fmtTelNum(item.totalTokens) + ' tok</strong></div>';
+    c.appendChild(makeStackedBar4(doc, item.uncachedInputTokens != null ? item.uncachedInputTokens : item.inputTokens, item.cachedTokens, item.reasoningTokens, item.outputTokens));
+    c.appendChild(makeUptimeStrip(doc, item.uptimeSlots));
+    c.addEventListener('click', function () {
+      if (agyTelState.compareMode === 'accounts') agyTelState.account = idVal;
+      else agyTelState.model = idVal;
+      agyTelState.obsTab = 'traffic';
+      rerender();
+    });
+    frag.appendChild(c);
+  });
+}
+
+function renderTelStatusTab(frag, doc, snap, rerender) {
+  var sum = snap.summary || emptyAgyTelSnapshot().summary;
+  var relCard = doc.createElement('div');
+  relCard.className = 'agy-tel-card';
+  var relHdr = doc.createElement('div');
+  relHdr.className = 'agy-tel-card-hdr';
+  relHdr.innerHTML = '<span class="agy-tel-card-title">Global Reliability · ' + Number(sum.successRate || 100).toFixed(1) + '% OK</span>';
+  var sloSeg = doc.createElement('div');
+  sloSeg.className = 'agy-tel-seg';
+  [{ id: 'smart', label: 'Smart SLO' }, { id: 'strict', label: 'Strict' }].forEach(function (o) {
+    var b = doc.createElement('button');
+    b.type = 'button';
+    b.className = 'agy-tel-seg-btn' + (agyTelState.sloMode === o.id ? ' is-active' : '');
+    b.textContent = o.label;
+    b.addEventListener('click', function (ev) {
+      ev.stopPropagation();
+      agyTelState.sloMode = o.id;
+      saveTelSloMode(o.id);
+      rerender();
+    });
+    sloSeg.appendChild(b);
+  });
+  relHdr.appendChild(sloSeg);
+  relCard.appendChild(relHdr);
+  relCard.appendChild(makeUptimeStrip(doc, snap.uptimeSlots));
+  var tax = snap.errorTaxonomy || {};
+  var taxRow = doc.createElement('div');
+  taxRow.className = 'agy-tel-chips';
+  [
+    { l: '429 Rate Limit', v: tax.rateLimit || 0 },
+    { l: '5xx Server', v: tax.server5xx || 0 },
+    { l: 'Network/TLS', v: tax.network || 0 },
+    { l: '401/403 Auth', v: tax.auth || 0 },
+    { l: 'Client 4xx', v: tax.client4xx || 0 },
+    { l: 'Aborted', v: tax.aborted || 0 }
+  ].forEach(function (t) {
+    var sp = doc.createElement('span');
+    sp.className = 'agy-tel-badge ' + (t.v > 0 ? 'is-rl' : 'is-pool');
+    sp.textContent = t.l + ': ' + t.v;
+    taxRow.appendChild(sp);
+  });
+  relCard.appendChild(taxRow);
+  frag.appendChild(relCard);
+
+  var health = refreshTelProfileHealth();
+  var cfg = loadTelAiConfigSafe();
+  var profByAcct = {};
+  (cfg.profiles || []).forEach(function (p) {
+    profByAcct['byok:' + p.id] = p;
+    profByAcct['local:' + p.id] = p;
+    profByAcct['google:' + p.id] = p;
+  });
+
+  var accts = snap.accounts || [];
+  if (!accts.length) {
+    var empS = doc.createElement('div');
+    empS.className = 'agy-tel-empty';
+    empS.innerHTML = '<strong>No providers tracked yet</strong>Health status, cooldown timers, and circuit-breaker actions appear after your first request.';
+    frag.appendChild(empS);
+  } else {
+    accts.forEach(function (a) {
+      var pid = String(a.accountId || '').replace(/^[^:]+:/, '');
+      var pHealth = (health.profiles && health.profiles[pid]) || null;
+      var prof = profByAcct[a.accountId] || null;
+      var rawStatus = pHealth && pHealth.inCooldown ? 'cooldown' : (pHealth ? pHealth.status : a.status);
+      var isErrSt = rawStatus === 'error' || rawStatus === 'auth_error' || rawStatus === 'server_error' || rawStatus === 'network_error';
+      var isDegSt = rawStatus === 'degraded' || rawStatus === 'rate_limited' || rawStatus === 'exhausted' || rawStatus === 'cooldown';
+      var row = doc.createElement('div');
+      row.className = 'agy-tel-card';
+      var bCls = 'agy-tel-badge' + (isErrSt ? ' is-err' : (isDegSt ? ' is-rl' : ''));
+      var cooldownUntil = (rawStatus === 'cooldown' && pHealth) ? Number(pHealth.cooldownUntilMs || 0) : 0;
+      var cooldownAttr = cooldownUntil > Date.now() ? (' data-cooldown-until="' + cooldownUntil + '"') : '';
+      var lbl = rawStatus === 'cooldown'
+        ? ('Cooldown ' + fmtTelCountdown(Math.max(0, cooldownUntil - Date.now())))
+        : (isErrSt ? 'Error' : (isDegSt ? 'Rate Limited' : 'Healthy'));
+      var hdr = doc.createElement('div');
+      hdr.className = 'agy-tel-card-hdr';
+      hdr.innerHTML =
+        '<div class="agy-tel-row-name" style="flex:1 1 auto"><span class="agy-tel-ellipsis">' + escapeTelHtml(a.accountLabel || a.accountId) + '</span><span class="' + bCls + '"' + cooldownAttr + '>' + lbl + '</span></div>' +
+        '<div style="text-align:right"><strong>' + fmtTelLat(a.avgLatencyMs) + '</strong> <span class="agy-tel-kpi-sub">' + Number(a.decodeTokPerSec || a.tokPerSec || 0).toFixed(0) + ' tok/s</span></div>';
+      row.appendChild(hdr);
+
+      var sub = doc.createElement('div');
+      sub.className = 'agy-tel-kpi-sub';
+      sub.textContent = fmtTelNum(a.requestCount) + ' req · ' + (a.rateLimitCount || 0) + ' rl · ' + (a.errorCount || 0) + ' err' + (pHealth && pHealth.lastError ? (' · ' + pHealth.lastError) : (a.lastError ? (' · ' + a.lastError) : ''));
+      row.appendChild(sub);
+      row.appendChild(makeUptimeStrip(doc, a.uptimeSlots));
+
+      var actRow = doc.createElement('div');
+      actRow.className = 'agy-tel-btn-row-sm';
+      if (a.lastError || (pHealth && pHealth.lastError)) {
+        var fullErr = (pHealth && pHealth.lastError) || a.lastError;
+        var viewErrBtn = doc.createElement('button');
+        viewErrBtn.type = 'button';
+        viewErrBtn.className = 'agy-tel-pill-btn';
+        viewErrBtn.textContent = 'View Full Error';
+        viewErrBtn.addEventListener('click', function (ev) {
+          ev.stopPropagation();
+          var box = doc.createElement('div');
+          box.className = 'agy-tel-err-box';
+          box.textContent = fullErr;
+          openTelDrawer(doc, 'Full Error · ' + (a.accountLabel || a.accountId), [box]);
+        });
+        actRow.appendChild(viewErrBtn);
+      }
+      if (prof) {
+        var testBtn = doc.createElement('button');
+        testBtn.type = 'button';
+        testBtn.className = 'agy-tel-pill-btn is-primary';
+        var testRes = agyTelState.profileTestResults[prof.id];
+        testBtn.textContent = testRes ? (testRes.ok ? ('Ping OK (' + fmtTelLat(testRes.latencyMs) + ')') : 'Ping Failed') : 'Ping Test';
+        testBtn.addEventListener('click', function (ev) {
+          ev.stopPropagation();
+          testBtn.textContent = 'Pinging...';
+          telProfileTest(prof).then(function (r) {
+            agyTelState.profileTestResults[prof.id] = r;
+            rerender();
+          });
+        });
+        actRow.appendChild(testBtn);
+
+        var rstBtn = doc.createElement('button');
+        rstBtn.type = 'button';
+        rstBtn.className = 'agy-tel-pill-btn' + (isDegSt || isErrSt ? ' is-danger' : '');
+        rstBtn.textContent = isDegSt || isErrSt ? 'Clear Cooldown' : 'Reset Health';
+        rstBtn.addEventListener('click', function (ev) {
+          ev.stopPropagation();
+          try {
+            if (window.Android && typeof window.Android.resetAiProfileHealth === 'function') {
+              window.Android.resetAiProfileHealth(getAgyTelBridgeToken(), String(prof.id || ''));
+            }
+          } catch (_) {}
+          refreshTelProfileHealth();
+          rerender();
+        });
+        actRow.appendChild(rstBtn);
+      }
+      row.appendChild(actRow);
+      frag.appendChild(row);
+    });
+  }
+
+  var switches = (health && health.recentSwitches) || [];
+  var swCard = doc.createElement('div');
+  swCard.className = 'agy-tel-card';
+  swCard.innerHTML = '<span class="agy-tel-card-title">Recent Failover Switches</span>';
+  if (!switches.length) {
+    var nsw = doc.createElement('div');
+    nsw.className = 'agy-tel-kpi-sub';
+    nsw.textContent = 'No failover switches recorded.';
+    swCard.appendChild(nsw);
+  } else {
+    switches.slice(0, 6).forEach(function (sw) {
+      var row = doc.createElement('div');
+      row.className = 'agy-tel-row';
+      row.innerHTML =
+        '<div class="agy-tel-row-l"><div class="agy-tel-row-name"><span>' + escapeTelHtml(sw.fromName || sw.fromId || 'prev') + ' → ' + escapeTelHtml(sw.toName || sw.toId || 'next') + '</span></div>' +
+        '<span class="agy-tel-kpi-sub">' + escapeTelHtml(sw.reason || '') + ' · ' + escapeTelHtml(sw.modelUsed || '') + '</span></div>' +
+        '<div class="agy-tel-row-r">' + fmtTelRelTime(sw.timestampMs) + '</div>';
+      swCard.appendChild(row);
+    });
+  }
+  frag.appendChild(swCard);
+}
+
+function renderTelLocalAiTab(frag, doc, snap) {
+  var local = refreshTelLocalAiState() || {};
+  var hw = local.resources || local.hardware || local.device || local;
+  var vramUsed = Number(hw.vramUsedMb || hw.gpuVramMb || 0);
+  var vramTotal = Number(hw.vramTotalMb || hw.gpuVramMb || 0);
+  var vramPct = vramTotal > 0 ? Math.round((vramUsed / vramTotal) * 100) : 0;
+  var gpuName = hw.gpuName || 'No GPU detected';
+  var ramTotal = Number(hw.totalRamMb || 0);
+  var ramAvail = Number(hw.availRamMb || 0);
+
+  var grid2 = doc.createElement('div');
+  grid2.className = 'agy-tel-bento-2';
+
+  var gpuCard = doc.createElement('div');
+  gpuCard.className = 'agy-tel-card';
+  gpuCard.appendChild(makeRingGaugeSvg(doc, vramPct, gpuName, vramTotal > 0 ? (fmtTelNum(vramUsed) + ' / ' + fmtTelNum(vramTotal) + ' MB VRAM') : 'GPU VRAM telemetry unavailable', '#3185FF'));
+  var caps = doc.createElement('div');
+  caps.className = 'agy-tel-chips';
+  [
+    { l: 'CUDA', on: Boolean(hw.cudaReady) },
+    { l: 'Vulkan', on: Boolean(hw.vulkanReady) },
+    { l: 'OpenCL', on: Boolean(hw.openclReady) },
+    { l: 'NPU', on: Boolean(hw.npuDetected) }
+  ].forEach(function (c) {
+    var sp = doc.createElement('span');
+    sp.className = 'agy-tel-badge ' + (c.on ? 'is-ok-soft' : 'is-pool');
+    sp.textContent = c.l + (c.on ? ' Ready' : ' Off');
+    caps.appendChild(sp);
+  });
+  gpuCard.appendChild(caps);
+  grid2.appendChild(gpuCard);
+
+  var sysCard = doc.createElement('div');
+  sysCard.className = 'agy-tel-card';
+  sysCard.innerHTML =
+    '<span class="agy-tel-card-title">Local Runtime &amp; Host</span>' +
+    '<div class="agy-tel-kpi-sub">CPU: ' + escapeTelHtml(hw.cpuName || hw.socModel || hw.cpuArchLabel || 'Unknown') + ' (' + (hw.cpuCores || hw.logicalCores || 0) + ' cores)</div>' +
+    '<div class="agy-tel-kpi-sub">RAM: ' + (ramTotal > 0 ? (fmtTelNum(ramAvail) + ' / ' + fmtTelNum(ramTotal) + ' MB available') : 'N/A') + '</div>' +
+    '<div class="agy-tel-kpi-sub">Server: ' + (local.running ? 'Running' : 'Stopped') + (local.activeModelId ? (' · Model ' + escapeTelHtml(local.activeModelId)) : '') + '</div>' +
+    '<div class="agy-tel-kpi-sub">Backend: ' + escapeTelHtml(local.backend || hw.recommendedBackend || 'auto') + (local.port ? (' · Port ' + local.port) : '') + '</div>';
+  grid2.appendChild(sysCard);
+  frag.appendChild(grid2);
+
+  // Local Pool telemetry KPIs
+  var localSnap = fetchAgyTelSnapshot({ account: 'local' }, { silentGlobal: true });
+  var lsum = (localSnap && localSnap.summary) || {};
+  var lhud = doc.createElement('div');
+  lhud.className = 'agy-tel-kpi-grid-4';
+  lhud.innerHTML =
+    '<div class="agy-tel-kpi"><span class="agy-tel-kpi-lbl">Local Decode</span><div class="agy-tel-kpi-val">' + Number(lsum.decodeTokPerSec || lsum.tokPerSec || 0).toFixed(1) + '<span class="agy-tel-kpi-unit">tok/s</span></div></div>' +
+    '<div class="agy-tel-kpi"><span class="agy-tel-kpi-lbl">Local Requests</span><div class="agy-tel-kpi-val">' + fmtTelNum(lsum.requestCount || 0) + '</div></div>' +
+    '<div class="agy-tel-kpi"><span class="agy-tel-kpi-lbl">Local Tokens</span><div class="agy-tel-kpi-val">' + fmtTelNum(lsum.totalTokens || 0) + '</div></div>' +
+    '<div class="agy-tel-kpi"><span class="agy-tel-kpi-lbl">Local Latency</span><div class="agy-tel-kpi-val">' + fmtTelLat(lsum.avgLatencyMs || 0) + '</div></div>';
+  frag.appendChild(lhud);
+}
+
+function syncAgyTelCooldownTicker(doc) {
+  if (agyTelState.cooldownTimer) {
+    clearInterval(agyTelState.cooldownTimer);
+    agyTelState.cooldownTimer = 0;
+  }
+  if (!agyTelState.modalOpen || agyTelState.obsTab !== 'status' || !agyTelState.modalEl) return;
+  var nodes = agyTelState.modalEl.querySelectorAll('[data-cooldown-until]');
+  if (!nodes || !nodes.length) return;
+  agyTelState.cooldownTimer = setInterval(function () {
+    try {
+      if (!agyTelState.modalOpen || agyTelState.obsTab !== 'status' || !agyTelState.modalEl) {
+        clearInterval(agyTelState.cooldownTimer);
+        agyTelState.cooldownTimer = 0;
+        return;
+      }
+      var current = agyTelState.modalEl.querySelectorAll('[data-cooldown-until]');
+      var anyExpired = false;
+      var now = Date.now();
+      for (var i = 0; i < current.length; i++) {
+        var until = Number(current[i].getAttribute('data-cooldown-until') || 0);
+        var rem = until - now;
+        if (rem <= 0) {
+          anyExpired = true;
+          current[i].textContent = 'Cooldown 00:00';
+        } else {
+          current[i].textContent = 'Cooldown ' + fmtTelCountdown(rem);
+        }
+      }
+      if (anyExpired) {
+        clearInterval(agyTelState.cooldownTimer);
+        agyTelState.cooldownTimer = 0;
+        refreshTelProfileHealth();
+        agyTelState.lastModalSig = '';
+        renderAgyTelObservatory(doc || agyTelState.sheetDoc, false, false);
+      }
+    } catch (_) {}
+  }, 1000);
+}
+
 function renderAgyTelObservatory(doc, isPoll, resetScroll) {
   var el = agyTelState.modalEl;
   if (!el) return;
-
   var refs = agyTelState.modalRefs;
   if (!refs || refs.el !== el) {
     el.innerHTML = '';
-
     var hdr = doc.createElement('div');
     hdr.className = 'agy-tel-hdr';
     var hl = doc.createElement('div');
@@ -1980,9 +1978,7 @@ function renderAgyTelObservatory(doc, isPoll, resetScroll) {
     var title = doc.createElement('span');
     title.className = 'agy-tel-title';
     title.textContent = 'Observatory';
-    hl.appendChild(backBtn);
-    hl.appendChild(title);
-
+    hl.appendChild(backBtn); hl.appendChild(title);
     var hr = doc.createElement('div');
     hr.className = 'agy-tel-hdr-r';
     var liveBtn = doc.createElement('button');
@@ -2011,11 +2007,8 @@ function renderAgyTelObservatory(doc, isPoll, resetScroll) {
     closeBtn.setAttribute('aria-label', 'Close');
     closeBtn.innerHTML = telCloseSvg();
     closeBtn.addEventListener('click', function (ev) { ev.stopPropagation(); closeAgyTelObservatory(); });
-    hr.appendChild(liveBtn);
-    hr.appendChild(refBtn);
-    hr.appendChild(closeBtn);
-    hdr.appendChild(hl);
-    hdr.appendChild(hr);
+    hr.appendChild(liveBtn); hr.appendChild(refBtn); hr.appendChild(closeBtn);
+    hdr.appendChild(hl); hdr.appendChild(hr);
     el.appendChild(hdr);
 
     var tabs = doc.createElement('div');
@@ -2023,10 +2016,11 @@ function renderAgyTelObservatory(doc, isPoll, resetScroll) {
     var tabBtns = {};
     [
       { id: 'overview', label: 'Overview' },
-      { id: 'tokens', label: 'Tokens' },
+      { id: 'tokens', label: 'Tokens & Cost' },
       { id: 'traffic', label: 'Traffic' },
       { id: 'compare', label: 'Compare' },
-      { id: 'status', label: 'Status' }
+      { id: 'status', label: 'Status & Failover' },
+      { id: 'local', label: 'Local AI' }
     ].forEach(function (tb) {
       var b = doc.createElement('button');
       b.type = 'button';
@@ -2044,7 +2038,7 @@ function renderAgyTelObservatory(doc, isPoll, resetScroll) {
     });
     el.appendChild(tabs);
 
-    var filterCtrl = createFilterBarController(doc, true, function (shouldReset) {
+    var filterCtrl = createFilterBarController(doc, true, false, function (shouldReset) {
       agyTelState.lastModalSig = '';
       renderAgyTelObservatory(doc, false, shouldReset);
     });
@@ -2061,19 +2055,11 @@ function renderAgyTelObservatory(doc, isPoll, resetScroll) {
     });
     el.appendChild(footerCtrl.el);
 
-    refs = {
-      el: el,
-      liveBtn: liveBtn,
-      tabBtns: tabBtns,
-      filterCtrl: filterCtrl,
-      scroll: scroll,
-      footerCtrl: footerCtrl
-    };
+    refs = { el: el, liveBtn: liveBtn, tabBtns: tabBtns, filterCtrl: filterCtrl, scroll: scroll, footerCtrl: footerCtrl };
     agyTelState.modalRefs = refs;
   }
 
   if (isPoll && isTelUserInteracting()) return;
-
   var snap = fetchAgyTelSnapshot();
   var sig = buildTelSnapSig(snap, 'modal');
   updateAgyTelLivePill(refs.liveBtn);
@@ -2082,7 +2068,6 @@ function renderAgyTelObservatory(doc, isPoll, resetScroll) {
   });
   refs.filterCtrl.update(snap, agyTelState.obsTab === 'traffic');
   refs.footerCtrl.update();
-
   if (isPoll && sig === agyTelState.lastModalSig) return;
   agyTelState.lastModalSig = sig;
 
@@ -2092,245 +2077,80 @@ function renderAgyTelObservatory(doc, isPoll, resetScroll) {
     agyTelState.lastModalSig = '';
     renderAgyTelObservatory(doc, false, false);
   };
-
   var scroll = refs.scroll;
   var prevTop = resetScroll ? 0 : scroll.scrollTop;
+  var outer = doc.createElement('div');
+  outer.className = 'agy-tel-obs-cols';
   var frag = doc.createDocumentFragment();
 
   if (agyTelState.obsTab === 'overview') {
-    var k3 = doc.createElement('div');
-    k3.className = 'agy-tel-kpi-grid-3';
-    k3.innerHTML =
-      '<div class="agy-tel-kpi"><div class="agy-tel-kpi-val">' + Number(sum.tokPerSec || 0).toFixed(1) + '</div><span class="agy-tel-kpi-lbl">tok/s</span></div>' +
-      '<div class="agy-tel-kpi"><div class="agy-tel-kpi-val">' + fmtTelNum(sum.totalTokens) + '</div><span class="agy-tel-kpi-lbl">Total tok</span></div>' +
-      '<div class="agy-tel-kpi"><div class="agy-tel-kpi-val">' + Number(sum.successRate || 100).toFixed(1) + '%</div><span class="agy-tel-kpi-lbl">Success</span></div>';
-    frag.appendChild(k3);
+    var delta = sum.delta || {};
+    var dSpeed = delta.hasPrev && delta.tokPerSecPct ? (' <span style="font-size:11px;color:' + (delta.tokPerSecPct >= 0 ? '#15803D' : '#DC2626') + '">' + (delta.tokPerSecPct >= 0 ? '+' : '') + Number(delta.tokPerSecPct).toFixed(1) + '%</span>') : '';
+    var k4 = doc.createElement('div');
+    k4.className = 'agy-tel-kpi-grid-4';
+    k4.innerHTML =
+      '<div class="agy-tel-kpi"><span class="agy-tel-kpi-lbl">Decode Speed</span><div class="agy-tel-kpi-val">' + Number(sum.decodeTokPerSec || sum.tokPerSec || 0).toFixed(1) + '<span class="agy-tel-kpi-unit">tok/s</span>' + dSpeed + '</div><span class="agy-tel-kpi-sub">Prefill ' + fmtTelNum(sum.prefillTokPerSec || 0) + '/s · ITL ' + Number(sum.itlMs || 0).toFixed(1) + 'ms</span></div>' +
+      '<div class="agy-tel-kpi"><span class="agy-tel-kpi-lbl">Total Tokens</span><div class="agy-tel-kpi-val">' + fmtTelNum(sum.totalTokens) + '</div><span class="agy-tel-kpi-sub">In ' + fmtTelNum(sum.uncachedInputTokens != null ? sum.uncachedInputTokens : sum.inputTokens) + ' · Cache ' + fmtTelNum(sum.cachedTokens) + ' · Think ' + fmtTelNum(sum.reasoningTokens || 0) + '</span></div>' +
+      '<div class="agy-tel-kpi"><span class="agy-tel-kpi-lbl">Est. Spend</span><div class="agy-tel-kpi-val">' + fmtTelCost(sum.estCostUsd) + '</div><span class="agy-tel-kpi-sub" style="color:#15803D">Saved ' + fmtTelCost(sum.cacheSavingsUsd) + ' cache</span></div>' +
+      '<div class="agy-tel-kpi"><span class="agy-tel-kpi-lbl">SLO Health</span><div class="agy-tel-kpi-val">' + Number(sum.successRate || 100).toFixed(1) + '%</div><span class="agy-tel-kpi-sub">' + fmtTelNum(sum.requestCount) + ' req · ' + (sum.errorCount || 0) + ' err</span></div>';
+    frag.appendChild(k4);
     frag.appendChild(makeStatusBanner(doc, sum, live));
-    frag.appendChild(makeStackedBarChartCard(doc, 'Token Breakdown', snap.series, rerender));
 
+    var b2 = doc.createElement('div');
+    b2.className = 'agy-tel-bento-2';
+    b2.appendChild(makeTokenBreakdownChartCard(doc, 'Token Breakdown', snap.series, agyTelState.range, agyTelState.chartMode, agyTelState.trimIdle, function (m, t) {
+      agyTelState.chartMode = m; agyTelState.trimIdle = Boolean(t); rerender();
+    }));
+    b2.appendChild(makeScrubAreaChartCard(doc, 'Throughput & TTFT', snap.series, agyTelState.range));
+    frag.appendChild(b2);
+
+    var b2b = doc.createElement('div');
+    b2b.className = 'agy-tel-bento-2';
     var latCard = doc.createElement('div');
     latCard.className = 'agy-tel-card';
-    latCard.innerHTML = '<span class="agy-tel-card-title">Latency Percentiles</span>';
-    var maxL = Math.max(1000, Number(sum.p95Ms || 0), Number(sum.avgLatencyMs || 0));
+    latCard.innerHTML = '<span class="agy-tel-card-title">Latency Distribution</span>' +
+      '<div class="agy-tel-legend"><span class="agy-tel-badge is-pool">Avg Context: ' + fmtTelNum(sum.avgPromptTokens || 0) + ' tok</span><span class="agy-tel-badge is-pool">ITL: ' + Number(sum.itlMs || 0).toFixed(1) + 'ms</span><span class="agy-tel-badge is-pool">TTFT: ' + fmtTelLat(sum.ttftMs || 0) + '</span></div>';
+    var maxL = Math.max(1000, Number(sum.p99Ms || 0), Number(sum.p95Ms || 0), Number(sum.avgLatencyMs || 0));
     [
       { lbl: 'TTFT', val: sum.ttftMs, color: '#0D9488' },
       { lbl: 'P50', val: sum.p50Ms, color: '#3185FF' },
-      { lbl: 'P95', val: sum.p95Ms, color: '#F59E0B', missing: sum.requestCount > 0 && !Number(sum.p95Ms || 0) }
+      { lbl: 'P95', val: sum.p95Ms, color: '#F59E0B', missing: sum.requestCount > 0 && !Number(sum.p95Ms || 0) },
+      { lbl: 'P99', val: sum.p99Ms, color: '#EF4444', missing: sum.requestCount > 0 && !Number(sum.p99Ms || 0) }
     ].forEach(function (item) {
       var pr = doc.createElement('div');
       pr.className = 'agy-tel-pct-row';
       var pct = item.missing ? 0 : Math.min(100, Math.max(item.val > 0 ? 6 : 0, (Number(item.val || 0) / maxL) * 100));
       var valTxt = item.missing ? '—' : fmtTelLat(item.val);
-      pr.innerHTML =
-        '<span class="agy-tel-kpi-sub">' + item.lbl + '</span>' +
-        '<div class="agy-tel-pct-track"><div class="agy-tel-pct-fill" style="width:' + pct.toFixed(1) + '%;background:' + item.color + '"></div></div>' +
-        '<span style="text-align:right;font-weight:600">' + valTxt + '</span>';
+      pr.innerHTML = '<span class="agy-tel-kpi-sub">' + item.lbl + '</span><div class="agy-tel-pct-track"><div class="agy-tel-pct-fill" style="width:' + pct.toFixed(1) + '%;background:' + item.color + '"></div></div><span style="text-align:right;font-weight:600">' + valTxt + '</span>';
       latCard.appendChild(pr);
     });
-    frag.appendChild(latCard);
+    b2b.appendChild(latCard);
+    renderTelInsightsInto(b2b, doc, snap);
+    frag.appendChild(b2b);
   } else if (agyTelState.obsTab === 'tokens') {
-    var kg = doc.createElement('div');
-    kg.className = 'agy-tel-kpi-grid';
-    kg.innerHTML =
-      '<div class="agy-tel-kpi"><span class="agy-tel-kpi-lbl">Input Tokens</span><div class="agy-tel-kpi-val" style="color:#3185FF">' + fmtTelNum(sum.inputTokens) + '</div></div>' +
-      '<div class="agy-tel-kpi"><span class="agy-tel-kpi-lbl">Output Tokens</span><div class="agy-tel-kpi-val" style="color:#0D9488">' + fmtTelNum(sum.outputTokens) + '</div></div>' +
-      '<div class="agy-tel-kpi"><span class="agy-tel-kpi-lbl">Cache Tokens</span><div class="agy-tel-kpi-val" style="color:#7C3AED">' + fmtTelNum(sum.cachedTokens) + '</div></div>' +
-      '<div class="agy-tel-kpi"><span class="agy-tel-kpi-lbl">Cache Hit Rate</span><div class="agy-tel-kpi-val">' + Number(sum.cacheHitRate || 0).toFixed(1) + '%</div></div>';
-    frag.appendChild(kg);
-    frag.appendChild(makeStackedBarChartCard(doc, 'Input / Output / Cache History', snap.series, rerender));
+    renderTelTokensTab(frag, doc, snap, rerender);
   } else if (agyTelState.obsTab === 'traffic') {
-    var hud = doc.createElement('div');
-    hud.className = 'agy-tel-kpi-grid-3';
-    hud.innerHTML =
-      '<div class="agy-tel-kpi"><div class="agy-tel-kpi-val">' + Number(sum.tokPerSec || 0).toFixed(0) + '</div><span class="agy-tel-kpi-lbl">tok/s</span></div>' +
-      '<div class="agy-tel-kpi"><div class="agy-tel-kpi-val">' + fmtTelNum(sum.requestCount) + '</div><span class="agy-tel-kpi-lbl">Requests</span></div>' +
-      '<div class="agy-tel-kpi"><div class="agy-tel-kpi-val">' + fmtTelLat(sum.avgLatencyMs) + '</div><span class="agy-tel-kpi-lbl">Avg lat</span></div>';
-    frag.appendChild(hud);
-
-    var reqs = snap.recent || [];
-    if (!reqs.length) {
-      var empT = doc.createElement('div');
-      empT.className = 'agy-tel-empty';
-      empT.innerHTML = '<strong>No matching requests</strong>Adjust filters or send a prompt to inspect real-time traffic and waterfall timing.';
-      frag.appendChild(empT);
-    } else {
-      reqs.forEach(function (r) {
-        var expanded = agyTelState.expandedReqId === r.id;
-        var card = doc.createElement('div');
-        var stCls = (r.statusCategory === 'rate_limit' || r.statusCategory === 'degraded') ? ' is-rl' : (r.statusCategory === 'error' ? ' is-err' : '');
-        card.className = 'agy-tel-req-card' + stCls + (expanded ? ' is-expanded' : '');
-
-        var bCls = 'agy-tel-badge' + ((r.statusCategory === 'rate_limit' || r.statusCategory === 'degraded') ? ' is-rl' : (r.statusCategory === 'error' ? ' is-err' : ''));
-        var badgeTxt = (r.status || 200) + (r.statusCategory === 'degraded' ? ' slow' : '');
-        var top = doc.createElement('div');
-        top.className = 'agy-tel-card-hdr';
-        top.innerHTML =
-          '<div class="agy-tel-row-name">' + escapeTelHtml(r.modelLabel || r.modelId) +
-          ' <span class="agy-tel-badge is-pool">' + escapeTelHtml(r.accountLabel || r.pool) + '</span>' +
-          ' <span class="' + bCls + '">' + badgeTxt + '</span></div>' +
-          '<span class="agy-tel-kpi-sub">' + fmtTelRelTime(r.tsMs) + '</span>';
-        card.appendChild(top);
-
-        var meta = doc.createElement('div');
-        meta.className = 'agy-tel-kpi-sub';
-        meta.textContent = Number(r.tokPerSec || 0).toFixed(1) + ' tok/s · TTFT ' + fmtTelLat(r.ttftMs) + ' · Total ' + fmtTelLat(r.totalLatencyMs) + (r.retryCount > 0 ? (' · Retry ' + r.retryCount) : '');
-        card.appendChild(meta);
-
-        if (expanded) {
-          var cacheDenom = r.promptIncludesCache ? Number(r.inputTokens || 0) : (Number(r.inputTokens || 0) + Number(r.cachedTokens || 0));
-          var cPct = cacheDenom > 0 ? Math.round((Number(r.cachedTokens || 0) / cacheDenom) * 100) : 0;
-          var pills = doc.createElement('div');
-          pills.className = 'agy-tel-legend';
-          pills.innerHTML =
-            '<span class="agy-tel-badge is-pool">In ' + fmtTelNum(r.inputTokens) + '</span>' +
-            '<span class="agy-tel-badge is-pool">Out ' + fmtTelNum(r.outputTokens) + '</span>' +
-            '<span class="agy-tel-badge is-pool">Cache ' + fmtTelNum(r.cachedTokens) + ' (' + cPct + '%)</span>';
-          card.appendChild(pills);
-
-          var totL = Math.max(1, Number(r.totalLatencyMs || 1));
-          var dns = Math.min(totL, Number(r.dnsAuthMs || 0));
-          var waitT = Math.max(0, Number(r.ttftMs || 0) - dns);
-          var strm = Math.max(0, Number(r.streamMs || 0));
-          var wf = doc.createElement('div');
-          wf.className = 'agy-tel-wf-bar';
-          wf.innerHTML =
-            '<div style="width:' + ((dns / totL) * 100).toFixed(1) + '%;background:#94A3B8"></div>' +
-            '<div style="width:' + ((waitT / totL) * 100).toFixed(1) + '%;background:#3185FF"></div>' +
-            '<div style="width:' + ((strm / totL) * 100).toFixed(1) + '%;background:#0D9488"></div>';
-          card.appendChild(wf);
-
-          var wfLeg = doc.createElement('div');
-          wfLeg.className = 'agy-tel-legend';
-          wfLeg.innerHTML =
-            '<span class="agy-tel-leg-item"><span class="agy-tel-leg-dot" style="background:#94A3B8"></span>Connect/Headers ' + fmtTelLat(dns) + '</span>' +
-            '<span class="agy-tel-leg-item"><span class="agy-tel-leg-dot" style="background:#3185FF"></span>TTFT ' + fmtTelLat(waitT) + '</span>' +
-            '<span class="agy-tel-leg-item"><span class="agy-tel-leg-dot" style="background:#0D9488"></span>Stream ' + fmtTelLat(strm) + '</span>';
-          card.appendChild(wfLeg);
-
-          if (r.errorSnippet) {
-            var eb = doc.createElement('div');
-            eb.className = 'agy-tel-err-box';
-            eb.textContent = r.errorSnippet;
-            card.appendChild(eb);
-          }
-        }
-        card.addEventListener('click', function () {
-          agyTelState.expandedReqId = expanded ? '' : r.id;
-          rerender();
-        });
-        frag.appendChild(card);
-      });
-    }
+    renderTelTrafficTab(frag, doc, snap, rerender);
   } else if (agyTelState.obsTab === 'compare') {
-    var modeRow = doc.createElement('div');
-    modeRow.className = 'agy-tel-seg';
-    [
-      { id: 'models', label: 'Models' },
-      { id: 'accounts', label: 'Accounts / Keys' }
-    ].forEach(function (opt) {
-      var b = doc.createElement('button');
-      b.type = 'button';
-      b.className = 'agy-tel-seg-btn' + (agyTelState.compareMode === opt.id ? ' is-active' : '');
-      b.textContent = opt.label;
-      b.addEventListener('click', function () {
-        agyTelState.compareMode = opt.id;
-        rerender();
-      });
-      modeRow.appendChild(b);
-    });
-    frag.appendChild(modeRow);
-    var compareList = agyTelState.compareMode === 'accounts' ? (snap.accounts || []) : (snap.models || []);
-    var compareTitle = agyTelState.compareMode === 'accounts' ? 'Account Speed Comparison (tok/s)' : 'Model Speed Comparison (tok/s)';
-    frag.appendChild(makeMultiLineChartCard(doc, compareTitle, compareList, snap.series, agyTelState.compareMode));
-
-    var hmCard = doc.createElement('div');
-    hmCard.className = 'agy-tel-card';
-    var hmHdr = doc.createElement('div');
-    hmHdr.className = 'agy-tel-card-hdr';
-    var hmTitle = doc.createElement('span');
-    hmTitle.className = 'agy-tel-card-title';
-    hmTitle.textContent = 'Activity Heatmap (30 Days)';
-    var hmSub = doc.createElement('span');
-    hmSub.className = 'agy-tel-kpi-sub';
-    hmSub.textContent = 'Less → More';
-    var hmDays = snap.heatmap || [];
-    if (agyTelState.selectedHmDate) {
-      for (var hi = 0; hi < hmDays.length; hi++) {
-        if (hmDays[hi].date === agyTelState.selectedHmDate) {
-          hmSub.textContent = hmDays[hi].date + ' · ' + (hmDays[hi].requestCount || 0) + ' req · ' + fmtTelNum(hmDays[hi].totalTokens || 0) + ' tok';
-          break;
-        }
-      }
-    }
-    hmHdr.appendChild(hmTitle);
-    hmHdr.appendChild(hmSub);
-    hmCard.appendChild(hmHdr);
-    var hmGrid = doc.createElement('div');
-    hmGrid.className = 'agy-tel-heatmap';
-    hmDays.forEach(function (d) {
-      var cell = doc.createElement('button');
-      cell.type = 'button';
-      var selDay = agyTelState.selectedHmDate === d.date;
-      cell.className = 'agy-tel-hm-cell' + (d.level > 0 ? (' lvl-' + d.level) : '') + (selDay ? ' is-selected' : '');
-      cell.setAttribute('aria-label', (d.date || '') + ': ' + (d.requestCount || 0) + ' req · ' + fmtTelNum(d.totalTokens || 0) + ' tok');
-      cell.title = (d.date || '') + ': ' + (d.requestCount || 0) + ' req · ' + fmtTelNum(d.totalTokens || 0) + ' tok';
-      cell.addEventListener('click', function () {
-        agyTelState.selectedHmDate = (agyTelState.selectedHmDate === d.date) ? '' : d.date;
-        rerender();
-      });
-      hmGrid.appendChild(cell);
-    });
-    hmCard.appendChild(hmGrid);
-    frag.appendChild(hmCard);
-
-    var list = agyTelState.compareMode === 'accounts' ? (snap.accounts || []) : (snap.models || []);
-    list.forEach(function (item) {
-      var c = doc.createElement('div');
-      c.className = 'agy-tel-card';
-      var name = item.accountLabel || item.modelLabel || item.modelId || item.accountId;
-      var stCls = 'agy-tel-badge' + (item.status === 'degraded' ? ' is-rl' : (item.status === 'error' ? ' is-err' : ''));
-      var stLbl = item.status === 'degraded' ? 'Slow/Limit' : (item.status === 'error' ? 'Error' : 'OK');
-      c.innerHTML =
-        '<div class="agy-tel-card-hdr"><span class="agy-tel-card-title">' + escapeTelHtml(name) + '</span><span class="' + stCls + '">' + stLbl + '</span></div>' +
-        '<div class="agy-tel-card-hdr"><span class="agy-tel-kpi-sub">' + fmtTelNum(item.requestCount) + ' req · Cache ' + Number(item.cacheHitRate || 0).toFixed(0) + '% · ' + fmtTelLat(item.avgLatencyMs) + '</span>' +
-        '<strong>' + fmtTelNum(item.totalTokens) + ' tok</strong></div>';
-      c.appendChild(makeStackedBar(doc, item.inputTokens, item.outputTokens, item.cachedTokens));
-      frag.appendChild(c);
-    });
+    renderTelCompareTab(frag, doc, snap, rerender);
   } else if (agyTelState.obsTab === 'status') {
-    frag.appendChild(makeStatusBanner(doc, sum, live));
-    var accts = snap.accounts || [];
-    if (!accts.length) {
-      var empS = doc.createElement('div');
-      empS.className = 'agy-tel-empty';
-      empS.innerHTML = '<strong>No providers tracked yet</strong>Health status per Google Account, Custom API Key, and Local model will appear automatically after your first request.';
-      frag.appendChild(empS);
-    } else {
-      accts.forEach(function (a) {
-        var row = doc.createElement('div');
-        row.className = 'agy-tel-row';
-        var bCls = 'agy-tel-badge' + (a.status === 'degraded' ? ' is-rl' : (a.status === 'error' ? ' is-err' : ''));
-        var lbl = a.status === 'degraded' ? 'Degraded' : (a.status === 'error' ? 'Error' : 'Operational');
-        row.innerHTML =
-          '<div class="agy-tel-row-l"><div class="agy-tel-row-name">' + escapeTelHtml(a.accountLabel || a.accountId) +
-          ' <span class="' + bCls + '">' + lbl + '</span></div>' +
-          '<span class="agy-tel-kpi-sub">' + fmtTelNum(a.requestCount) + ' req · ' + (a.rateLimitCount || 0) + ' rl · ' + (a.errorCount || 0) + ' err' + (a.lastError ? (' · ' + escapeTelHtml(a.lastError.slice(0, 60))) : '') + '</span></div>' +
-          '<div class="agy-tel-row-r"><strong>' + fmtTelLat(a.avgLatencyMs) + '</strong>' + Number(a.tokPerSec || 0).toFixed(0) + ' tok/s</div>';
-        frag.appendChild(row);
-      });
-    }
+    renderTelStatusTab(frag, doc, snap, rerender);
+  } else if (agyTelState.obsTab === 'local') {
+    renderTelLocalAiTab(frag, doc, snap);
   }
 
+  while (frag.firstChild) outer.appendChild(frag.firstChild);
   scroll.innerHTML = '';
-  scroll.appendChild(frag);
+  scroll.appendChild(outer);
   scroll.scrollTop = prevTop;
+  syncAgyTelCooldownTicker(doc);
 }
 
 function ensureAgyTelPolling() {
   if (agyTelState.pollTimer) return;
   agyTelState.pollTimer = setInterval(function () {
     try {
-      if (agyTelState.livePaused || agyTelState.pickerOpen) return;
+      if (agyTelState.livePaused || agyTelState.pickerOpen || agyTelState.drawerOpen) return;
       var doc = agyTelState.sheetDoc || (typeof document !== 'undefined' ? document : null);
       if (!doc || doc.visibilityState === 'hidden') return;
       if (agyTelState.modalOpen && agyTelState.modalEl) {

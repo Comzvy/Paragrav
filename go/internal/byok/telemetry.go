@@ -2,10 +2,13 @@ package byok
 
 import (
 	"bytes"
+	"context"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"math"
 	"net/http"
+	"net/http/httptrace"
 	"os"
 	"path/filepath"
 	"sort"
@@ -30,79 +33,113 @@ const (
 
 // TelemetryRecord captures one completed (or failed) AI inference request.
 type TelemetryRecord struct {
-	ID                 string  `json:"id"`
-	TsMs               int64   `json:"tsMs"`
-	ModelID            string  `json:"modelId"`
-	ModelLabel         string  `json:"modelLabel"`
-	Provider           string  `json:"provider"`
-	AccountID          string  `json:"accountId"`
-	AccountLabel       string  `json:"accountLabel"`
-	Pool               string  `json:"pool"` // "google" | "byok" | "local"
-	IsHybrid           bool    `json:"isHybrid,omitempty"`
-	Status             int     `json:"status"`
-	StatusCategory     string  `json:"statusCategory"` // "ok" | "rate_limit" | "degraded" | "error"
-	InputTokens        int64   `json:"inputTokens"`
-	OutputTokens       int64   `json:"outputTokens"`
-	CachedTokens       int64   `json:"cachedTokens"`
-	TotalTokens        int64   `json:"totalTokens"`
-	ReasoningTokens    int64   `json:"reasoningTokens,omitempty"`
-	PromptIncludesCache bool   `json:"promptIncludesCache,omitempty"`
-	DNSAuthMs          int64   `json:"dnsAuthMs"`
-	TTFTMs             int64   `json:"ttftMs"`
-	StreamMs           int64   `json:"streamMs"`
-	TotalLatencyMs     int64   `json:"totalLatencyMs"`
-	TokPerSec          float64 `json:"tokPerSec"`
-	TPSDurMs           int64   `json:"tpsDurMs,omitempty"`
-	RetryCount         int     `json:"retryCount,omitempty"`
-	ErrorSnippet       string  `json:"errorSnippet,omitempty"`
+	ID                  string  `json:"id"`
+	TsMs                int64   `json:"tsMs"`
+	ModelID             string  `json:"modelId"`
+	ModelLabel          string  `json:"modelLabel"`
+	Provider            string  `json:"provider"`
+	AccountID           string  `json:"accountId"`
+	AccountLabel        string  `json:"accountLabel"`
+	Pool                string  `json:"pool"` // "google" | "byok" | "local"
+	IsHybrid            bool    `json:"isHybrid,omitempty"`
+	Status              int     `json:"status"`
+	StatusCategory      string  `json:"statusCategory"` // "ok" | "rate_limit" | "degraded" | "error"
+	InputTokens         int64   `json:"inputTokens"`
+	OutputTokens        int64   `json:"outputTokens"`
+	CachedTokens        int64   `json:"cachedTokens"`
+	TotalTokens         int64   `json:"totalTokens"`
+	ReasoningTokens     int64   `json:"reasoningTokens,omitempty"`
+	PromptIncludesCache bool    `json:"promptIncludesCache,omitempty"`
+	DNSAuthMs           int64   `json:"dnsAuthMs"`
+	UploadQueueMs       int64   `json:"uploadQueueMs,omitempty"`
+	TTFTMs              int64   `json:"ttftMs"`
+	StreamMs            int64   `json:"streamMs"`
+	ThinkingMs          int64   `json:"thinkingMs,omitempty"`
+	TotalLatencyMs      int64   `json:"totalLatencyMs"`
+	TokPerSec           float64 `json:"tokPerSec"`
+	DecodeTokPerSec     float64 `json:"decodeTokPerSec,omitempty"`
+	PrefillTokPerSec    float64 `json:"prefillTokPerSec,omitempty"`
+	ITLMs               float64 `json:"itlMs,omitempty"`
+	IsShortBurst        bool    `json:"isShortBurst,omitempty"`
+	TPSDurMs            int64   `json:"tpsDurMs,omitempty"`
+	RetryCount          int     `json:"retryCount,omitempty"`
+	FinishReason        string  `json:"finishReason,omitempty"`
+	EstCostUSD          float64 `json:"estCostUsd,omitempty"`
+	CacheSavingsUSD     float64 `json:"cacheSavingsUsd,omitempty"`
+	ErrorKind           string  `json:"errorKind,omitempty"`
+	ErrorSnippet        string  `json:"errorSnippet,omitempty"`
+}
+
+// TelemetryPriceRate holds USD-per-1M-token pricing for FinOps cost estimation.
+type TelemetryPriceRate struct {
+	Input       float64 `json:"input"`
+	CachedInput float64 `json:"cachedInput"`
+	Output      float64 `json:"output"`
+	Reasoning   float64 `json:"reasoning"`
 }
 
 type telemetryStatusAgg struct {
-	InputTokens  int64   `json:"in"`
-	OutputTokens int64   `json:"out"`
-	CachedTokens int64   `json:"ca"`
-	TotalTokens  int64   `json:"tot"`
-	CacheDenom   int64   `json:"cin,omitempty"`
-	RequestCount int64   `json:"req"`
-	LatencySumMs int64   `json:"lat"`
-	TTFTSumMs    int64   `json:"ttft"`
-	TTFTCount    int64   `json:"tc"`
-	TokPerSecSum float64 `json:"tps"`
-	TokPerSecCnt int64   `json:"tpsc"`
-	TPSOutputTok int64   `json:"tpso,omitempty"`
-	TPSDurMs     int64   `json:"tpsd,omitempty"`
+	InputTokens     int64   `json:"in"`
+	OutputTokens    int64   `json:"out"`
+	CachedTokens    int64   `json:"ca"`
+	TotalTokens     int64   `json:"tot"`
+	CacheDenom      int64   `json:"cin,omitempty"`
+	RequestCount    int64   `json:"req"`
+	LatencySumMs    int64   `json:"lat"`
+	TTFTSumMs       int64   `json:"ttft"`
+	TTFTCount       int64   `json:"tc"`
+	TokPerSecSum    float64 `json:"tps"`
+	TokPerSecCnt    int64   `json:"tpsc"`
+	TPSOutputTok    int64   `json:"tpso,omitempty"`
+	TPSDurMs        int64   `json:"tpsd,omitempty"`
+	ReasoningTokens int64   `json:"re,omitempty"`
+	UncachedInput   int64   `json:"uin,omitempty"`
+	EstCostUSD      float64 `json:"cost,omitempty"`
+	CacheSavingsUSD float64 `json:"csav,omitempty"`
+	PrefillInTok    int64   `json:"pin,omitempty"`
+	PrefillTTFTMs   int64   `json:"pttft,omitempty"`
+	DecodeOutTok    int64   `json:"dout,omitempty"`
+	DecodeStreamMs  int64   `json:"dstr,omitempty"`
 }
 
 // telemetryBucket stores aggregated counters for one (bucketKey, modelId, accountId, pool).
 type telemetryBucket struct {
-	BucketKey     string                        `json:"b"` // "2026-12-31T05" (hour) or "2026-12-31" (day)
-	TsMs          int64                         `json:"t"`
-	ModelID       string                        `json:"m"`
-	ModelLabel    string                        `json:"ml"`
-	Provider      string                        `json:"pr"`
-	AccountID     string                        `json:"a"`
-	AccountLabel  string                        `json:"al"`
-	Pool          string                        `json:"p"`
-	InputTokens   int64                         `json:"in"`
-	OutputTokens  int64                         `json:"out"`
-	CachedTokens  int64                         `json:"ca"`
-	TotalTokens   int64                         `json:"tot"`
-	CacheInputDen int64                         `json:"cin,omitempty"`
-	RequestCount  int64                         `json:"req"`
-	OKCount       int64                         `json:"ok"`
-	ErrorCount    int64                         `json:"err"`
-	RateLimitCnt  int64                         `json:"rl"`
-	LatencySumMs  int64                         `json:"lat"`
-	TTFTSumMs     int64                         `json:"ttft"`
-	TTFTCount     int64                         `json:"tc"`
-	TokPerSecSum  float64                       `json:"tps"`
-	TokPerSecCnt  int64                         `json:"tpsc"`
-	TPSOutputTok  int64                         `json:"tpso,omitempty"`
-	TPSDurMs      int64                         `json:"tpsd,omitempty"`
-	LastStatus    int                           `json:"ls"`
-	LastError     string                        `json:"le,omitempty"`
-	LastSeenMs    int64                         `json:"lm"`
-	StatusStats   map[string]telemetryStatusAgg `json:"s,omitempty"`
+	BucketKey       string                        `json:"b"` // "2026-12-31T05" (hour) or "2026-12-31" (day)
+	TsMs            int64                         `json:"t"`
+	ModelID         string                        `json:"m"`
+	ModelLabel      string                        `json:"ml"`
+	Provider        string                        `json:"pr"`
+	AccountID       string                        `json:"a"`
+	AccountLabel    string                        `json:"al"`
+	Pool            string                        `json:"p"`
+	InputTokens     int64                         `json:"in"`
+	OutputTokens    int64                         `json:"out"`
+	CachedTokens    int64                         `json:"ca"`
+	TotalTokens     int64                         `json:"tot"`
+	CacheInputDen   int64                         `json:"cin,omitempty"`
+	RequestCount    int64                         `json:"req"`
+	OKCount         int64                         `json:"ok"`
+	ErrorCount      int64                         `json:"err"`
+	RateLimitCnt    int64                         `json:"rl"`
+	LatencySumMs    int64                         `json:"lat"`
+	TTFTSumMs       int64                         `json:"ttft"`
+	TTFTCount       int64                         `json:"tc"`
+	TokPerSecSum    float64                       `json:"tps"`
+	TokPerSecCnt    int64                         `json:"tpsc"`
+	TPSOutputTok    int64                         `json:"tpso,omitempty"`
+	TPSDurMs        int64                         `json:"tpsd,omitempty"`
+	ReasoningTokens int64                         `json:"re,omitempty"`
+	UncachedInput   int64                         `json:"uin,omitempty"`
+	EstCostUSD      float64                       `json:"cost,omitempty"`
+	CacheSavingsUSD float64                       `json:"csav,omitempty"`
+	PrefillInTok    int64                         `json:"pin,omitempty"`
+	PrefillTTFTMs   int64                         `json:"pttft,omitempty"`
+	DecodeOutTok    int64                         `json:"dout,omitempty"`
+	DecodeStreamMs  int64                         `json:"dstr,omitempty"`
+	LastStatus      int                           `json:"ls"`
+	LastError       string                        `json:"le,omitempty"`
+	LastSeenMs      int64                         `json:"lm"`
+	StatusStats     map[string]telemetryStatusAgg `json:"s,omitempty"`
 }
 
 type telemetryPersisted struct {
@@ -127,11 +164,13 @@ type TelemetryRawSnapshot struct {
 
 // TelemetryQuery defines filter parameters for querying telemetry snapshots.
 type TelemetryQuery struct {
-	Range   string `json:"range"`   // "hour" | "day" | "month"
-	Model   string `json:"model"`   // "" / "all" or modelId
-	Account string `json:"account"` // "" / "all" or accountId or pool
-	Status  string `json:"status"`  // "" / "all" | "ok" | "degraded" | "error" | "rate_limit"
-	Limit   int    `json:"limit"`   // optional recent feed limit (1..telemetryMaxRecent, default 80)
+	Range   string                        `json:"range"`             // "15m" | "hour" | "6h" | "day" | "week" | "month"
+	Model   string                        `json:"model"`             // "" / "all" or modelId
+	Account string                        `json:"account"`           // "" / "all" or accountId or pool
+	Status  string                        `json:"status"`            // "" / "all" | "ok" | "degraded" | "error" | "rate_limit"
+	SLOMode string                        `json:"sloMode,omitempty"` // "" / "smart" | "strict"
+	Prices  map[string]TelemetryPriceRate `json:"prices,omitempty"`  // optional USD/1M overrides per model
+	Limit   int                           `json:"limit"`             // optional recent feed limit (1..telemetryMaxRecent, default 80)
 }
 
 type TelemetryLive struct {
@@ -140,46 +179,107 @@ type TelemetryLive struct {
 	Status        string  `json:"status"` // "ok" | "streaming" | "degraded" | "error"
 }
 
+type TelemetryPeriodDelta struct {
+	HasPrev      bool    `json:"hasPrev"`
+	TokPerSecPct float64 `json:"tokPerSecPct,omitempty"`
+	LatencyPct   float64 `json:"latencyPct,omitempty"`
+	TokensPct    float64 `json:"tokensPct,omitempty"`
+	CacheHitPct  float64 `json:"cacheHitPct,omitempty"`
+}
+
 type TelemetrySummary struct {
-	TokPerSec          float64 `json:"tokPerSec"`
-	InputTokens        int64   `json:"inputTokens"`
-	OutputTokens       int64   `json:"outputTokens"`
-	CachedTokens       int64   `json:"cachedTokens"`
-	TotalTokens        int64   `json:"totalTokens"`
-	RequestCount       int64   `json:"requestCount"`
-	OKCount            int64   `json:"okCount"`
-	ErrorCount         int64   `json:"errorCount"`
-	RateLimitCount     int64   `json:"rateLimitCount"`
-	SuccessRate        float64 `json:"successRate"`
-	CacheHitRate       float64 `json:"cacheHitRate"`
-	AvgLatencyMs       int64   `json:"avgLatencyMs"`
-	TTFTMs             int64   `json:"ttftMs"`
-	P50Ms              int64   `json:"p50Ms"`
-	P95Ms              int64   `json:"p95Ms"`
-	LatencySampleCount int     `json:"latencySampleCount"`
-	P95Estimated       bool    `json:"p95Estimated"`
-	ServiceStatus      string  `json:"serviceStatus"` // "operational" | "degraded" | "error"
+	TokPerSec           float64               `json:"tokPerSec"`
+	DecodeTokPerSec     float64               `json:"decodeTokPerSec,omitempty"`
+	PrefillTokPerSec    float64               `json:"prefillTokPerSec,omitempty"`
+	ITLMs               float64               `json:"itlMs,omitempty"`
+	InputTokens         int64                 `json:"inputTokens"`
+	UncachedInputTokens int64                 `json:"uncachedInputTokens,omitempty"`
+	OutputTokens        int64                 `json:"outputTokens"`
+	CachedTokens        int64                 `json:"cachedTokens"`
+	ReasoningTokens     int64                 `json:"reasoningTokens,omitempty"`
+	TotalTokens         int64                 `json:"totalTokens"`
+	RequestCount        int64                 `json:"requestCount"`
+	OKCount             int64                 `json:"okCount"`
+	ErrorCount          int64                 `json:"errorCount"`
+	RateLimitCount      int64                 `json:"rateLimitCount"`
+	SuccessRate         float64               `json:"successRate"`
+	CacheHitRate        float64               `json:"cacheHitRate"`
+	AvgLatencyMs        int64                 `json:"avgLatencyMs"`
+	TTFTMs              int64                 `json:"ttftMs"`
+	P50Ms               int64                 `json:"p50Ms"`
+	P95Ms               int64                 `json:"p95Ms"`
+	P99Ms               int64                 `json:"p99Ms"`
+	LatencySampleCount  int                   `json:"latencySampleCount"`
+	P95Estimated        bool                  `json:"p95Estimated"`
+	AvgPromptTokens     int64                 `json:"avgPromptTokens,omitempty"`
+	EstCostUSD          float64               `json:"estCostUsd,omitempty"`
+	CacheSavingsUSD     float64               `json:"cacheSavingsUsd,omitempty"`
+	PrefillSavedMs      int64                 `json:"prefillSavedMs,omitempty"`
+	SLOMode             string                `json:"sloMode,omitempty"`
+	Delta               *TelemetryPeriodDelta `json:"delta,omitempty"`
+	ServiceStatus       string                `json:"serviceStatus"` // "operational" | "degraded" | "error"
 }
 
 type TelemetrySeriesPoint struct {
-	Key          string  `json:"key"`
-	Label        string  `json:"label"`
-	TsMs         int64   `json:"tsMs"`
-	InputTokens  int64   `json:"inputTokens"`
-	OutputTokens int64   `json:"outputTokens"`
-	CachedTokens int64   `json:"cachedTokens"`
-	TotalTokens  int64   `json:"totalTokens"`
-	RequestCount int64   `json:"requestCount"`
-	ErrorCount   int64   `json:"errorCount"`
-	AvgLatencyMs int64   `json:"avgLatencyMs"`
-	TokPerSec    float64 `json:"tokPerSec"`
+	Key                 string  `json:"key"`
+	Label               string  `json:"label"`
+	TsMs                int64   `json:"tsMs"`
+	InputTokens         int64   `json:"inputTokens"`
+	UncachedInputTokens int64   `json:"uncachedInputTokens,omitempty"`
+	OutputTokens        int64   `json:"outputTokens"`
+	CachedTokens        int64   `json:"cachedTokens"`
+	ReasoningTokens     int64   `json:"reasoningTokens,omitempty"`
+	TotalTokens         int64   `json:"totalTokens"`
+	RequestCount        int64   `json:"requestCount"`
+	ErrorCount          int64   `json:"errorCount"`
+	RateLimitCount      int64   `json:"rateLimitCount,omitempty"`
+	AvgLatencyMs        int64   `json:"avgLatencyMs"`
+	TTFTMs              int64   `json:"ttftMs,omitempty"`
+	TokPerSec           float64 `json:"tokPerSec"`
+	EstCostUSD          float64 `json:"estCostUsd,omitempty"`
 }
 
 type TelemetryHeatmapDay struct {
-	Date         string `json:"date"`
-	RequestCount int64  `json:"requestCount"`
-	TotalTokens  int64  `json:"totalTokens"`
-	Level        int    `json:"level"` // 0..4
+	Date         string  `json:"date"`
+	RequestCount int64   `json:"requestCount"`
+	TotalTokens  int64   `json:"totalTokens"`
+	ErrorCount   int64   `json:"errorCount,omitempty"`
+	EstCostUSD   float64 `json:"estCostUsd,omitempty"`
+	Level        int     `json:"level"` // 0..4
+}
+
+type TelemetryContextBucket struct {
+	Label     string `json:"label"`
+	MinTok    int64  `json:"minTok"`
+	MaxTok    int64  `json:"maxTok"`
+	Count     int64  `json:"count"`
+	Tokens    int64  `json:"tokens"`
+	AvgTTFTMs int64  `json:"avgTtftMs"`
+}
+
+type TelemetryPunchcardCell struct {
+	Dow          int   `json:"dow"` // 0=Sun..6=Sat
+	Hour         int   `json:"hour"`
+	RequestCount int64 `json:"requestCount"`
+	TotalTokens  int64 `json:"totalTokens"`
+	RateLimitCnt int64 `json:"rateLimitCount,omitempty"`
+	ErrorCount   int64 `json:"errorCount,omitempty"`
+}
+
+type TelemetryErrorTaxonomy struct {
+	RateLimit int64 `json:"rateLimit"`
+	Server5xx int64 `json:"server5xx"`
+	Auth      int64 `json:"auth"`
+	Network   int64 `json:"network"`
+	Client4xx int64 `json:"client4xx"`
+	Aborted   int64 `json:"aborted"`
+}
+
+type TelemetryInsight struct {
+	Severity string `json:"severity"` // "warn" | "tip" | "ok"
+	Code     string `json:"code"`
+	Title    string `json:"title"`
+	Detail   string `json:"detail"`
 }
 
 type TelemetryFilterOption struct {
@@ -194,61 +294,96 @@ type TelemetryFilters struct {
 }
 
 type TelemetryModelBreakdown struct {
-	ModelID      string    `json:"modelId"`
-	ModelLabel   string    `json:"modelLabel"`
-	Provider     string    `json:"provider"`
-	Pool         string    `json:"pool"`
-	RequestCount int64     `json:"requestCount"`
-	ErrorCount   int64     `json:"errorCount"`
-	InputTokens  int64     `json:"inputTokens"`
-	OutputTokens int64     `json:"outputTokens"`
-	CachedTokens int64     `json:"cachedTokens"`
-	TotalTokens  int64     `json:"totalTokens"`
-	CacheHitRate float64   `json:"cacheHitRate"`
-	AvgLatencyMs int64     `json:"avgLatencyMs"`
-	TokPerSec    float64   `json:"tokPerSec"`
-	Status       string    `json:"status"`
-	SeriesTPS    []float64 `json:"seriesTps"`
+	ModelID             string    `json:"modelId"`
+	ModelLabel          string    `json:"modelLabel"`
+	Provider            string    `json:"provider"`
+	Pool                string    `json:"pool"`
+	RequestCount        int64     `json:"requestCount"`
+	ErrorCount          int64     `json:"errorCount"`
+	InputTokens         int64     `json:"inputTokens"`
+	UncachedInputTokens int64     `json:"uncachedInputTokens,omitempty"`
+	OutputTokens        int64     `json:"outputTokens"`
+	CachedTokens        int64     `json:"cachedTokens"`
+	ReasoningTokens     int64     `json:"reasoningTokens,omitempty"`
+	TotalTokens         int64     `json:"totalTokens"`
+	CacheHitRate        float64   `json:"cacheHitRate"`
+	AvgLatencyMs        int64     `json:"avgLatencyMs"`
+	TTFTMs              int64     `json:"ttftMs,omitempty"`
+	P50Ms               int64     `json:"p50Ms,omitempty"`
+	P95Ms               int64     `json:"p95Ms,omitempty"`
+	P99Ms               int64     `json:"p99Ms,omitempty"`
+	TokPerSec           float64   `json:"tokPerSec"`
+	DecodeTokPerSec     float64   `json:"decodeTokPerSec,omitempty"`
+	PrefillTokPerSec    float64   `json:"prefillTokPerSec,omitempty"`
+	EstCostUSD          float64   `json:"estCostUsd,omitempty"`
+	CacheSavingsUSD     float64   `json:"cacheSavingsUsd,omitempty"`
+	EfficiencyScore     int       `json:"efficiencyScore,omitempty"`
+	Status              string    `json:"status"`
+	UptimeSlots         []int     `json:"uptimeSlots,omitempty"`
+	SeriesTPS           []float64 `json:"seriesTps"`
 }
 
 type TelemetryAccountBreakdown struct {
-	AccountID      string  `json:"accountId"`
-	AccountLabel   string  `json:"accountLabel"`
-	Pool           string  `json:"pool"`
-	Provider       string  `json:"provider"`
-	RequestCount   int64   `json:"requestCount"`
-	ErrorCount     int64   `json:"errorCount"`
-	RateLimitCount int64   `json:"rateLimitCount"`
-	InputTokens    int64   `json:"inputTokens"`
-	OutputTokens   int64   `json:"outputTokens"`
-	CachedTokens   int64   `json:"cachedTokens"`
-	TotalTokens    int64   `json:"totalTokens"`
-	CacheHitRate   float64 `json:"cacheHitRate"`
-	AvgLatencyMs   int64     `json:"avgLatencyMs"`
-	TokPerSec      float64   `json:"tokPerSec"`
-	Status         string    `json:"status"`
-	LastSeenMs     int64     `json:"lastSeenMs"`
-	LastError      string    `json:"lastError,omitempty"`
-	SeriesTPS      []float64 `json:"seriesTps"`
+	AccountID           string    `json:"accountId"`
+	AccountLabel        string    `json:"accountLabel"`
+	Pool                string    `json:"pool"`
+	Provider            string    `json:"provider"`
+	RequestCount        int64     `json:"requestCount"`
+	ErrorCount          int64     `json:"errorCount"`
+	RateLimitCount      int64     `json:"rateLimitCount"`
+	InputTokens         int64     `json:"inputTokens"`
+	UncachedInputTokens int64     `json:"uncachedInputTokens,omitempty"`
+	OutputTokens        int64     `json:"outputTokens"`
+	CachedTokens        int64     `json:"cachedTokens"`
+	ReasoningTokens     int64     `json:"reasoningTokens,omitempty"`
+	TotalTokens         int64     `json:"totalTokens"`
+	CacheHitRate        float64   `json:"cacheHitRate"`
+	AvgLatencyMs        int64     `json:"avgLatencyMs"`
+	TTFTMs              int64     `json:"ttftMs,omitempty"`
+	P50Ms               int64     `json:"p50Ms,omitempty"`
+	P95Ms               int64     `json:"p95Ms,omitempty"`
+	P99Ms               int64     `json:"p99Ms,omitempty"`
+	TokPerSec           float64   `json:"tokPerSec"`
+	DecodeTokPerSec     float64   `json:"decodeTokPerSec,omitempty"`
+	PrefillTokPerSec    float64   `json:"prefillTokPerSec,omitempty"`
+	EstCostUSD          float64   `json:"estCostUsd,omitempty"`
+	CacheSavingsUSD     float64   `json:"cacheSavingsUsd,omitempty"`
+	EfficiencyScore     int       `json:"efficiencyScore,omitempty"`
+	Status              string    `json:"status"`
+	LastSeenMs          int64     `json:"lastSeenMs"`
+	LastError           string    `json:"lastError,omitempty"`
+	UptimeSlots         []int     `json:"uptimeSlots,omitempty"`
+	SeriesTPS           []float64 `json:"seriesTps"`
 }
 
 type TelemetrySnapshot struct {
-	OK            bool                        `json:"ok"`
-	Range         string                      `json:"range"`
-	GeneratedAtMs int64                       `json:"generatedAtMs"`
-	Live          TelemetryLive               `json:"live"`
-	Summary       TelemetrySummary            `json:"summary"`
-	Filters       TelemetryFilters            `json:"filters"`
-	Series        []TelemetrySeriesPoint      `json:"series"`
-	Heatmap       []TelemetryHeatmapDay       `json:"heatmap"`
-	Recent        []TelemetryRecord           `json:"recent"`
-	Models        []TelemetryModelBreakdown   `json:"models"`
-	Accounts      []TelemetryAccountBreakdown `json:"accounts"`
+	OK               bool                        `json:"ok"`
+	Range            string                      `json:"range"`
+	GeneratedAtMs    int64                       `json:"generatedAtMs"`
+	Live             TelemetryLive               `json:"live"`
+	Summary          TelemetrySummary            `json:"summary"`
+	Filters          TelemetryFilters            `json:"filters"`
+	Series           []TelemetrySeriesPoint      `json:"series"`
+	Heatmap          []TelemetryHeatmapDay       `json:"heatmap"`
+	ContextHistogram []TelemetryContextBucket    `json:"contextHistogram,omitempty"`
+	Punchcard        []TelemetryPunchcardCell    `json:"punchcard,omitempty"`
+	ErrorTaxonomy    TelemetryErrorTaxonomy      `json:"errorTaxonomy"`
+	UptimeSlots      []int                       `json:"uptimeSlots,omitempty"`
+	Insights         []TelemetryInsight          `json:"insights,omitempty"`
+	Recent           []TelemetryRecord           `json:"recent"`
+	Models           []TelemetryModelBreakdown   `json:"models"`
+	Accounts         []TelemetryAccountBreakdown `json:"accounts"`
 }
 
 // TelemetryStore holds real-time and 30-day persistent AI usage telemetry.
+type telemetrySaveJob struct {
+	snap telemetryPersisted
+	done chan struct{}
+}
+
 type TelemetryStore struct {
 	mu            sync.Mutex
+	saveMu        sync.Mutex
 	filePath      string
 	hourly        map[string]telemetryBucket
 	daily         map[string]telemetryBucket
@@ -256,6 +391,9 @@ type TelemetryStore struct {
 	dirty         bool
 	lastSaveMs    int64
 	seq           uint64
+	saveCh        chan telemetrySaveJob
+	saveDone      chan struct{}
+	saveOnce      sync.Once
 	activeStreams atomic.Int64
 	liveTPSBits   atomic.Uint64
 }
@@ -269,6 +407,7 @@ func NewTelemetryStore(filePath string) *TelemetryStore {
 		recent:   make([]TelemetryRecord, 0, 64),
 	}
 	if s.filePath != "" {
+		s.startWriter()
 		s.loadFromDiskLocked()
 	}
 	return s
@@ -359,8 +498,17 @@ func (s *TelemetryStore) Record(rec TelemetryRecord) {
 	if rec.DNSAuthMs < 0 {
 		rec.DNSAuthMs = 0
 	}
+	if rec.UploadQueueMs < 0 {
+		rec.UploadQueueMs = 0
+	}
 	if rec.StreamMs <= 0 && rec.TotalLatencyMs > rec.TTFTMs {
 		rec.StreamMs = rec.TotalLatencyMs - rec.TTFTMs
+	}
+	if rec.ThinkingMs < 0 {
+		rec.ThinkingMs = 0
+	}
+	if rec.ThinkingMs > rec.StreamMs && rec.StreamMs > 0 {
+		rec.ThinkingMs = rec.StreamMs
 	}
 	if rec.ReasoningTokens < 0 {
 		rec.ReasoningTokens = 0
@@ -382,11 +530,33 @@ func (s *TelemetryStore) Record(rec TelemetryRecord) {
 	if rec.TokPerSec <= 0 && effGenOut > 0 && rec.TPSDurMs > 0 {
 		rec.TokPerSec = round1(float64(effGenOut) / (float64(rec.TPSDurMs) / 1000.0))
 	}
+	// v2 honest speed metrics alongside legacy TokPerSec.
+	if effGenOut > 0 {
+		if rec.StreamMs >= telemetryMinStreamMsTPS {
+			rec.DecodeTokPerSec = round1(float64(effGenOut) / (float64(rec.StreamMs) / 1000.0))
+			rec.ITLMs = round1(float64(rec.StreamMs) / float64(effGenOut))
+			rec.IsShortBurst = false
+		} else {
+			rec.IsShortBurst = true
+			rec.DecodeTokPerSec = 0
+		}
+	}
+	if rec.InputTokens > 0 && rec.TTFTMs > 0 {
+		rec.PrefillTokPerSec = round1(float64(rec.InputTokens) / (float64(rec.TTFTMs) / 1000.0))
+	}
+	if rec.EstCostUSD <= 0 && rec.CacheSavingsUSD <= 0 {
+		costUSD, savedUSD := computeRecordFinOps(rec, nil)
+		rec.EstCostUSD = costUSD
+		rec.CacheSavingsUSD = savedUSD
+	}
 	if rec.StatusCategory == "" {
-		rec.StatusCategory = classifyTelemetryStatus(rec.Status, rec.TotalLatencyMs)
+		rec.StatusCategory = classifyTelemetryStatusForContextWithOutput(rec.Status, rec.TotalLatencyMs, rec.InputTokens, rec.OutputTokens+rec.ReasoningTokens)
 	}
 	if rec.ErrorSnippet != "" {
 		rec.ErrorSnippet = truncateText(RedactSecrets(rec.ErrorSnippet), 180)
+	}
+	if rec.ErrorKind == "" && (rec.Status >= 400 || rec.Status == 0) {
+		rec.ErrorKind = classifyErrorKind(rec.Status, rec.StatusCategory, rec.ErrorSnippet)
 	}
 
 	s.mu.Lock()
@@ -410,7 +580,7 @@ func (s *TelemetryStore) Record(rec TelemetryRecord) {
 		s.liveTPSBits.Store(math.Float64bits(0))
 	}
 	if s.filePath != "" && (nowMs-s.lastSaveMs >= 1500 || rec.StatusCategory != "ok") {
-		s.saveToDiskLocked(nowMs)
+		s.enqueueDiskSaveLocked(nowMs)
 	}
 }
 
@@ -419,10 +589,33 @@ func (s *TelemetryStore) Flush() {
 		return
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.dirty && s.filePath != "" {
-		s.saveToDiskLocked(time.Now().UnixMilli())
+	if s.filePath == "" {
+		s.mu.Unlock()
+		return
 	}
+	nowMs := time.Now().UnixMilli()
+	if s.saveCh != nil {
+		snap := s.clonePersistedLocked(nowMs)
+		s.dirty = false
+		s.lastSaveMs = nowMs
+		s.mu.Unlock()
+		done := make(chan struct{})
+		// Drain any queued non-wait job first so our snapshot is written in order.
+		select {
+		case stale := <-s.saveCh:
+			if stale.done != nil {
+				close(stale.done)
+			}
+		default:
+		}
+		s.saveCh <- telemetrySaveJob{snap: snap, done: done}
+		<-done
+		return
+	}
+	if s.dirty {
+		s.saveToDiskLocked(nowMs)
+	}
+	s.mu.Unlock()
 }
 
 func (s *TelemetryStore) Reset() {
@@ -504,11 +697,16 @@ func (s *TelemetryStore) mergeIntoBucket(m map[string]telemetryBucket, bucketKey
 	b.OutputTokens += rec.OutputTokens
 	b.CachedTokens += rec.CachedTokens
 	b.TotalTokens += rec.TotalTokens
+	b.ReasoningTokens += rec.ReasoningTokens
 	cacheDenom := rec.InputTokens + rec.CachedTokens
 	if rec.PromptIncludesCache {
 		cacheDenom = rec.InputTokens
 	}
 	b.CacheInputDen += cacheDenom
+	uncachedIn := computeUncachedInput(rec.InputTokens, rec.CachedTokens, rec.PromptIncludesCache)
+	b.UncachedInput += uncachedIn
+	b.EstCostUSD = round6(b.EstCostUSD + rec.EstCostUSD)
+	b.CacheSavingsUSD = round6(b.CacheSavingsUSD + rec.CacheSavingsUSD)
 	b.RequestCount++
 	catKey := "ok"
 	switch rec.StatusCategory {
@@ -530,6 +728,10 @@ func (s *TelemetryStore) mergeIntoBucket(m map[string]telemetryBucket, bucketKey
 	if rec.TTFTMs > 0 {
 		b.TTFTSumMs += rec.TTFTMs
 		b.TTFTCount++
+		if rec.InputTokens > 0 {
+			b.PrefillInTok += rec.InputTokens
+			b.PrefillTTFTMs += rec.TTFTMs
+		}
 	}
 	if rec.TokPerSec > 0 {
 		b.TokPerSecSum += rec.TokPerSec
@@ -539,6 +741,10 @@ func (s *TelemetryStore) mergeIntoBucket(m map[string]telemetryBucket, bucketKey
 		b.TPSOutputTok += rec.OutputTokens + rec.ReasoningTokens
 		b.TPSDurMs += rec.TPSDurMs
 	}
+	if rec.DecodeTokPerSec > 0 && !rec.IsShortBurst && rec.StreamMs >= telemetryMinStreamMsTPS && rec.OutputTokens+rec.ReasoningTokens > 0 {
+		b.DecodeOutTok += rec.OutputTokens + rec.ReasoningTokens
+		b.DecodeStreamMs += rec.StreamMs
+	}
 	if b.StatusStats == nil {
 		b.StatusStats = make(map[string]telemetryStatusAgg)
 	}
@@ -547,12 +753,20 @@ func (s *TelemetryStore) mergeIntoBucket(m map[string]telemetryBucket, bucketKey
 	st.OutputTokens += rec.OutputTokens
 	st.CachedTokens += rec.CachedTokens
 	st.TotalTokens += rec.TotalTokens
+	st.ReasoningTokens += rec.ReasoningTokens
+	st.UncachedInput += uncachedIn
+	st.EstCostUSD = round6(st.EstCostUSD + rec.EstCostUSD)
+	st.CacheSavingsUSD = round6(st.CacheSavingsUSD + rec.CacheSavingsUSD)
 	st.CacheDenom += cacheDenom
 	st.RequestCount++
 	st.LatencySumMs += rec.TotalLatencyMs
 	if rec.TTFTMs > 0 {
 		st.TTFTSumMs += rec.TTFTMs
 		st.TTFTCount++
+		if rec.InputTokens > 0 {
+			st.PrefillInTok += rec.InputTokens
+			st.PrefillTTFTMs += rec.TTFTMs
+		}
 	}
 	if rec.TokPerSec > 0 {
 		st.TokPerSecSum += rec.TokPerSec
@@ -561,6 +775,10 @@ func (s *TelemetryStore) mergeIntoBucket(m map[string]telemetryBucket, bucketKey
 	if rec.OutputTokens+rec.ReasoningTokens > 0 && rec.TPSDurMs > 0 {
 		st.TPSOutputTok += rec.OutputTokens + rec.ReasoningTokens
 		st.TPSDurMs += rec.TPSDurMs
+	}
+	if rec.DecodeTokPerSec > 0 && !rec.IsShortBurst && rec.StreamMs >= telemetryMinStreamMsTPS && rec.OutputTokens+rec.ReasoningTokens > 0 {
+		st.DecodeOutTok += rec.OutputTokens + rec.ReasoningTokens
+		st.DecodeStreamMs += rec.StreamMs
 	}
 	b.StatusStats[catKey] = st
 	b.LastStatus = rec.Status
@@ -643,18 +861,66 @@ func (s *TelemetryStore) loadFromDiskLocked() {
 	s.lastSaveMs = p.SavedAt
 }
 
-func (s *TelemetryStore) saveToDiskLocked(nowMs int64) {
-	dir := filepath.Dir(s.filePath)
+func (s *TelemetryStore) startWriter() {
+	s.saveOnce.Do(func() {
+		if s.filePath == "" {
+			return
+		}
+		s.saveCh = make(chan telemetrySaveJob, 1)
+		s.saveDone = make(chan struct{})
+		go func() {
+			defer close(s.saveDone)
+			for job := range s.saveCh {
+				s.saveMu.Lock()
+				writeTelemetrySnapshotToDisk(s.filePath, job.snap)
+				s.saveMu.Unlock()
+				if job.done != nil {
+					close(job.done)
+				}
+			}
+		}()
+	})
+}
+
+func (s *TelemetryStore) clonePersistedLocked(nowMs int64) telemetryPersisted {
+	hourlyCopy := make(map[string]telemetryBucket, len(s.hourly))
+	for k, b := range s.hourly {
+		if len(b.StatusStats) > 0 {
+			stCopy := make(map[string]telemetryStatusAgg, len(b.StatusStats))
+			for sk, sv := range b.StatusStats {
+				stCopy[sk] = sv
+			}
+			b.StatusStats = stCopy
+		}
+		hourlyCopy[k] = b
+	}
+	dailyCopy := make(map[string]telemetryBucket, len(s.daily))
+	for k, b := range s.daily {
+		if len(b.StatusStats) > 0 {
+			stCopy := make(map[string]telemetryStatusAgg, len(b.StatusStats))
+			for sk, sv := range b.StatusStats {
+				stCopy[sk] = sv
+			}
+			b.StatusStats = stCopy
+		}
+		dailyCopy[k] = b
+	}
+	recentCopy := make([]TelemetryRecord, len(s.recent))
+	copy(recentCopy, s.recent)
+	return telemetryPersisted{
+		Version: telemetrySchemaVersion,
+		SavedAt: nowMs,
+		Hourly:  hourlyCopy,
+		Daily:   dailyCopy,
+		Recent:  recentCopy,
+	}
+}
+
+func writeTelemetrySnapshotToDisk(filePath string, p telemetryPersisted) {
+	dir := filepath.Dir(filePath)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		logTelemetryStderr("mkdir %s: %v", dir, err)
 		return
-	}
-	p := telemetryPersisted{
-		Version: telemetrySchemaVersion,
-		SavedAt: nowMs,
-		Hourly:  s.hourly,
-		Daily:   s.daily,
-		Recent:  s.recent,
 	}
 	data, err := json.Marshal(&p)
 	if err != nil {
@@ -679,11 +945,36 @@ func (s *TelemetryStore) saveToDiskLocked(nowMs int64) {
 		return
 	}
 	_ = os.Chmod(tmpName, 0o600)
-	if err := os.Rename(tmpName, s.filePath); err != nil {
+	if err := os.Rename(tmpName, filePath); err != nil {
 		_ = os.Remove(tmpName)
-		logTelemetryStderr("rename %s: %v", s.filePath, err)
+		logTelemetryStderr("rename %s: %v", filePath, err)
 		return
 	}
+}
+
+func (s *TelemetryStore) enqueueDiskSaveLocked(nowMs int64) {
+	if s.filePath == "" {
+		return
+	}
+	if s.saveCh == nil {
+		return
+	}
+	snap := s.clonePersistedLocked(nowMs)
+	select {
+	case s.saveCh <- telemetrySaveJob{snap: snap}:
+		s.dirty = false
+		s.lastSaveMs = nowMs
+	default:
+		// Writer is currently flushing previous snapshot; drop intermediate snapshot
+		// (next save will include latest state) so Record() never blocks on disk I/O.
+	}
+}
+
+func (s *TelemetryStore) saveToDiskLocked(nowMs int64) {
+	snap := s.clonePersistedLocked(nowMs)
+	s.saveMu.Lock()
+	writeTelemetrySnapshotToDisk(s.filePath, snap)
+	s.saveMu.Unlock()
 	s.dirty = false
 	s.lastSaveMs = nowMs
 }
@@ -694,13 +985,24 @@ func (s *TelemetryStore) Query(q TelemetryQuery) TelemetrySnapshot {
 
 	rng := strings.ToLower(strings.TrimSpace(q.Range))
 	switch rng {
+	case "15m":
+		rng = "15m"
 	case "hour", "1h", "h":
 		rng = "hour"
+	case "6h":
+		rng = "6h"
+	case "week", "7d", "w":
+		rng = "week"
 	case "month", "30d", "m":
 		rng = "month"
 	default:
 		rng = "day"
 	}
+	sloMode := strings.ToLower(strings.TrimSpace(q.SLOMode))
+	if sloMode != "strict" {
+		sloMode = "smart"
+	}
+	priceOverrides := q.Prices
 	modelFilter := strings.TrimSpace(q.Model)
 	if strings.EqualFold(modelFilter, "all") {
 		modelFilter = ""
@@ -761,7 +1063,9 @@ func (s *TelemetryStore) Query(q TelemetryQuery) TelemetrySnapshot {
 	for _, v := range accountOptMap {
 		accountOpts = append(accountOpts, v)
 	}
-	sort.Slice(accountOpts, func(i, j int) bool { return strings.ToLower(accountOpts[i].Label) < strings.ToLower(accountOpts[j].Label) })
+	sort.Slice(accountOpts, func(i, j int) bool {
+		return strings.ToLower(accountOpts[i].Label) < strings.ToLower(accountOpts[j].Label)
+	})
 
 	matchModel := func(mid, mlbl string) bool {
 		if modelFilter == "" {
@@ -794,23 +1098,51 @@ func (s *TelemetryStore) Query(q TelemetryQuery) TelemetrySnapshot {
 	seriesOrder := make([]string, 0, 32)
 	addSeriesSlot := func(key, label string, tsMs int64) {
 		pt := &TelemetrySeriesPoint{Key: key, Label: label, TsMs: tsMs}
+		// Pre-populate cost/token fields so price overrides and deltas accumulate cleanly.
 		seriesMap[key] = pt
 		seriesOrder = append(seriesOrder, key)
 	}
 
 	var rangeCutoffMs int64
+	var rangeDurationMs int64
 	switch rng {
+	case "15m":
+		rangeDurationMs = 15 * 60 * 1000
+		rangeCutoffMs = nowMs - rangeDurationMs
+		endSlot := now.Truncate(1 * time.Minute)
+		for i := 14; i >= 0; i-- {
+			slot := endSlot.Add(-time.Duration(i) * time.Minute)
+			addSeriesSlot(slot.Format("15:04"), slot.Format("15:04"), slot.UnixMilli())
+		}
 	case "hour":
 		// Last 60 minutes grouped into 12 x 5-minute buckets from recent ring buffer
-		rangeCutoffMs = nowMs - 60*60*1000
+		rangeDurationMs = 60 * 60 * 1000
+		rangeCutoffMs = nowMs - rangeDurationMs
 		endSlot := now.Truncate(5 * time.Minute)
 		for i := 11; i >= 0; i-- {
 			slot := endSlot.Add(-time.Duration(i) * 5 * time.Minute)
 			addSeriesSlot(slot.Format("15:04"), slot.Format("15:04"), slot.UnixMilli())
 		}
+	case "6h":
+		rangeDurationMs = 6 * 60 * 60 * 1000
+		rangeCutoffMs = nowMs - rangeDurationMs
+		endSlot := now.Truncate(30 * time.Minute)
+		for i := 11; i >= 0; i-- {
+			slot := endSlot.Add(-time.Duration(i) * 30 * time.Minute)
+			addSeriesSlot(slot.Format("2006-01-02T15:04"), slot.Format("15:04"), slot.UnixMilli())
+		}
+	case "week":
+		rangeDurationMs = 7 * 24 * 3600 * 1000
+		rangeCutoffMs = nowMs - rangeDurationMs
+		today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+		for i := 6; i >= 0; i-- {
+			d := today.AddDate(0, 0, -i)
+			addSeriesSlot(d.Format("2006-01-02"), d.Format("01/02"), d.UnixMilli())
+		}
 	case "month":
 		// Last 30 days grouped daily
-		rangeCutoffMs = nowMs - 30*24*3600*1000
+		rangeDurationMs = 30 * 24 * 3600 * 1000
+		rangeCutoffMs = nowMs - rangeDurationMs
 		today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
 		for i := 29; i >= 0; i-- {
 			d := today.AddDate(0, 0, -i)
@@ -818,7 +1150,8 @@ func (s *TelemetryStore) Query(q TelemetryQuery) TelemetrySnapshot {
 		}
 	default:
 		// Last 24 hours grouped hourly
-		rangeCutoffMs = nowMs - 24*3600*1000
+		rangeDurationMs = 24 * 3600 * 1000
+		rangeCutoffMs = nowMs - rangeDurationMs
 		endHr := now.Truncate(time.Hour)
 		for i := 23; i >= 0; i-- {
 			h := endHr.Add(-time.Duration(i) * time.Hour)
@@ -851,13 +1184,77 @@ func (s *TelemetryStore) Query(q TelemetryQuery) TelemetrySnapshot {
 	acctSeriesTPS := make(map[string]map[string]*tpsAgg)
 
 	var sumIn, sumOut, sumCache, sumTotal, sumCacheDenom, sumReq, sumOK, sumErr, sumRL, latSum, ttftSum, ttftCnt, tpsCnt, tpsOutSum, tpsDurSum int64
+	var sumReas, sumUncached, sumPrefillIn, sumPrefillTTFT, sumDecodeOut, sumDecodeMs, sumRsvUsdMicros int64
+	var sumCostUSD, sumCacheSavUSD float64
 	var tpsSum float64
 	latSamples := make([]int64, 0, 64)
+
+	type sampleStats struct {
+		lats     []int64
+		ttfts    []int64
+		inTokSum int64
+		cnt      int64
+	}
+	modelSamples := make(map[string]*sampleStats)
+	acctSamples := make(map[string]*sampleStats)
+	seriesUptime := make(map[string]*slotUptimeFlag)
+	modelSlotUptime := make(map[string]map[string]*slotUptimeFlag)
+	acctSlotUptime := make(map[string]map[string]*slotUptimeFlag)
+	type rateAgg struct{ inTok, ttftMs, decOut, decMs int64 }
+	modelRateAgg := make(map[string]*rateAgg)
+	acctRateAgg := make(map[string]*rateAgg)
+	recStats := func(m map[string]*sampleStats, k string) *sampleStats {
+		s := m[k]
+		if s == nil {
+			s = &sampleStats{}
+			m[k] = s
+		}
+		return s
+	}
+	markUptime := func(u *slotUptimeFlag, okCnt, errCnt, rlCnt, reqCnt, latMs, inTok int64) {
+		if errCnt > rlCnt {
+			u.err = true
+		}
+		if rlCnt > 0 {
+			u.deg = true
+		}
+		if okCnt > 0 {
+			u.ok = true
+			if latMs > 0 && reqCnt > 0 && deriveEntityStatusV2(reqCnt, errCnt, rlCnt, latMs/reqCnt, inTok/reqCnt, sloMode) == "degraded" {
+				u.deg = true
+			}
+		}
+	}
+
+	ctxHist := []TelemetryContextBucket{
+		{Label: "<16K", MinTok: 0, MaxTok: 16_000},
+		{Label: "16K–64K", MinTok: 16_000, MaxTok: 64_000},
+		{Label: "64K–256K", MinTok: 64_000, MaxTok: 256_000},
+		{Label: "256K–512K", MinTok: 256_000, MaxTok: 512_000},
+		{Label: "512K+", MinTok: 512_000, MaxTok: 0},
+	}
+	var ctxHistCounts, ctxHistToks, ctxHistTTFT []int64 = make([]int64, 5), make([]int64, 5), make([]int64, 5)
+	idxCtxBucket := func(inTok int64) int {
+		switch {
+		case inTok < 16_000:
+			return 0
+		case inTok < 64_000:
+			return 1
+		case inTok < 256_000:
+			return 2
+		case inTok < 512_000:
+			return 3
+		default:
+			return 4
+		}
+	}
 
 	addToAggs := func(
 		slotKey, modelID, modelLabel, provider, accountID, accountLabel, pool string,
 		inTok, outTok, cacheTok, totTok, cacheDenom, reqCnt, okCnt, errCnt, rlCnt, latMs, ttftMs, ttftC int64,
 		tpsS float64, tpsC, tpsO, tpsD int64, lastErr string, lastSeen int64,
+		reasTok, uncachedIn, prefillIn, prefillTTFT, decodeOut, decodeMs int64,
+		costUSD, cacheSavUSD float64,
 	) {
 		effCacheDenom := cacheDenom
 		if effCacheDenom <= 0 {
@@ -867,7 +1264,11 @@ func (s *TelemetryStore) Query(q TelemetryQuery) TelemetrySnapshot {
 		sumOut += outTok
 		sumCache += cacheTok
 		sumTotal += totTok
+		sumReas += reasTok
+		sumUncached += uncachedIn
 		sumCacheDenom += effCacheDenom
+		sumCostUSD = round6(sumCostUSD + costUSD)
+		sumCacheSavUSD = round6(sumCacheSavUSD + cacheSavUSD)
 		sumReq += reqCnt
 		sumOK += okCnt
 		sumErr += errCnt
@@ -875,20 +1276,84 @@ func (s *TelemetryStore) Query(q TelemetryQuery) TelemetrySnapshot {
 		latSum += latMs
 		ttftSum += ttftMs
 		ttftCnt += ttftC
+		sumPrefillIn += prefillIn
+		sumPrefillTTFT += prefillTTFT
 		tpsSum += tpsS
 		tpsCnt += tpsC
 		if tpsO > 0 && tpsD > 0 {
 			tpsOutSum += tpsO
 			tpsDurSum += tpsD
 		}
+		if decodeOut > 0 && decodeMs >= telemetryMinStreamMsTPS {
+			sumDecodeOut += decodeOut
+			sumDecodeMs += decodeMs
+		}
+		if su := seriesUptime[slotKey]; su == nil {
+			su = &slotUptimeFlag{}
+			seriesUptime[slotKey] = su
+			markUptime(su, okCnt, errCnt, rlCnt, reqCnt, latMs, inTok)
+		} else {
+			markUptime(su, okCnt, errCnt, rlCnt, reqCnt, latMs, inTok)
+		}
+		if mm := modelSlotUptime[modelID]; mm == nil {
+			mm = make(map[string]*slotUptimeFlag)
+			modelSlotUptime[modelID] = mm
+			mu := &slotUptimeFlag{}
+			mm[slotKey] = mu
+			markUptime(mu, okCnt, errCnt, rlCnt, reqCnt, latMs, inTok)
+		} else {
+			mu := mm[slotKey]
+			if mu == nil {
+				mu = &slotUptimeFlag{}
+				mm[slotKey] = mu
+			}
+			markUptime(mu, okCnt, errCnt, rlCnt, reqCnt, latMs, inTok)
+		}
+		if am := acctSlotUptime[accountID]; am == nil {
+			am = make(map[string]*slotUptimeFlag)
+			acctSlotUptime[accountID] = am
+			au := &slotUptimeFlag{}
+			am[slotKey] = au
+			markUptime(au, okCnt, errCnt, rlCnt, reqCnt, latMs, inTok)
+		} else {
+			au := am[slotKey]
+			if au == nil {
+				au = &slotUptimeFlag{}
+				am[slotKey] = au
+			}
+			markUptime(au, okCnt, errCnt, rlCnt, reqCnt, latMs, inTok)
+		}
+		if mra := modelRateAgg[modelID]; mra == nil {
+			modelRateAgg[modelID] = &rateAgg{inTok: prefillIn, ttftMs: prefillTTFT, decOut: decodeOut, decMs: decodeMs}
+		} else {
+			mra.inTok += prefillIn
+			mra.ttftMs += prefillTTFT
+			mra.decOut += decodeOut
+			mra.decMs += decodeMs
+		}
+		if ara := acctRateAgg[accountID]; ara == nil {
+			acctRateAgg[accountID] = &rateAgg{inTok: prefillIn, ttftMs: prefillTTFT, decOut: decodeOut, decMs: decodeMs}
+		} else {
+			ara.inTok += prefillIn
+			ara.ttftMs += prefillTTFT
+			ara.decOut += decodeOut
+			ara.decMs += decodeMs
+		}
 
 		if sp, ok := seriesMap[slotKey]; ok {
 			sp.InputTokens += inTok
+			sp.UncachedInputTokens += uncachedIn
 			sp.OutputTokens += outTok
 			sp.CachedTokens += cacheTok
+			sp.ReasoningTokens += reasTok
 			sp.TotalTokens += totTok
 			sp.RequestCount += reqCnt
 			sp.ErrorCount += errCnt
+			sp.RateLimitCount += rlCnt
+			sp.EstCostUSD = round6(sp.EstCostUSD + costUSD)
+			if ttftC > 0 && ttftMs > 0 {
+				sp.TTFTMs = ttftMs / ttftC
+			}
 			la := seriesLat[slotKey]
 			if la == nil {
 				la = &latAgg{}
@@ -924,13 +1389,20 @@ func (s *TelemetryStore) Query(q TelemetryQuery) TelemetrySnapshot {
 		mb.RequestCount += reqCnt
 		mb.ErrorCount += errCnt
 		mb.InputTokens += inTok
+		mb.UncachedInputTokens += uncachedIn
 		mb.OutputTokens += outTok
 		mb.CachedTokens += cacheTok
+		mb.ReasoningTokens += reasTok
 		mb.TotalTokens += totTok
+		mb.EstCostUSD = round6(mb.EstCostUSD + costUSD)
+		mb.CacheSavingsUSD = round6(mb.CacheSavingsUSD + cacheSavUSD)
 		modelCacheDenom[modelID] += effCacheDenom
 		modelRLAgg[modelID] += rlCnt
 		modelLatAgg[modelID].sum += latMs
 		modelLatAgg[modelID].cnt += reqCnt
+		if prefillIn > 0 && prefillTTFT > 0 {
+			mb.PrefillTokPerSec = 0
+		}
 		if tpsC > 0 || (tpsO > 0 && tpsD > 0) {
 			modelTPSAgg[modelID].sum += tpsS
 			modelTPSAgg[modelID].cnt += tpsC
@@ -963,9 +1435,13 @@ func (s *TelemetryStore) Query(q TelemetryQuery) TelemetrySnapshot {
 		ab.ErrorCount += errCnt
 		ab.RateLimitCount += rlCnt
 		ab.InputTokens += inTok
+		ab.UncachedInputTokens += uncachedIn
 		ab.OutputTokens += outTok
 		ab.CachedTokens += cacheTok
+		ab.ReasoningTokens += reasTok
 		ab.TotalTokens += totTok
+		ab.EstCostUSD = round6(ab.EstCostUSD + costUSD)
+		ab.CacheSavingsUSD = round6(ab.CacheSavingsUSD + cacheSavUSD)
 		acctCacheDenom[accountID] += effCacheDenom
 		acctLatAgg[accountID].sum += latMs
 		acctLatAgg[accountID].cnt += reqCnt
@@ -993,8 +1469,32 @@ func (s *TelemetryStore) Query(q TelemetryQuery) TelemetrySnapshot {
 			ab.LastSeenMs = lastSeen
 		}
 	}
+	_ = sumRsvUsdMicros
 
-	if rng == "hour" {
+	costForRec := func(modelID, pool string, inTok, outTok, cacheTok, reasTok int64, promptIncludesCache bool) (float64, float64) {
+		if len(priceOverrides) == 0 {
+			return 0, 0
+		}
+		r := lookupTelemetryModelPrice(modelID, pool, priceOverrides)
+		return computeFinOpsWithRate(inTok, outTok, cacheTok, reasTok, promptIncludesCache, r)
+	}
+	recordSample := func(m map[string]*sampleStats, key, modelID, pool string, inTok, latMs, ttftMs int64) {
+		st := recStats(m, key)
+		st.cnt++
+		st.inTokSum += inTok
+		st.lats = append(st.lats, latMs)
+		if ttftMs > 0 {
+			st.ttfts = append(st.ttfts, ttftMs)
+		}
+		bi := idxCtxBucket(inTok)
+		ctxHistCounts[bi]++
+		ctxHistToks[bi] += inTok
+		if ttftMs > 0 {
+			ctxHistTTFT[bi] += ttftMs
+		}
+	}
+
+	if rng == "15m" || rng == "hour" || rng == "6h" {
 		for _, r := range s.recent {
 			if r.TsMs < rangeCutoffMs {
 				continue
@@ -1002,7 +1502,14 @@ func (s *TelemetryStore) Query(q TelemetryQuery) TelemetrySnapshot {
 			if !matchModel(r.ModelID, r.ModelLabel) || !matchAccount(r.AccountID, r.AccountLabel, r.Pool) || !matchStatus(r.StatusCategory) {
 				continue
 			}
-			slotKey := time.UnixMilli(r.TsMs).UTC().Truncate(5 * time.Minute).Format("15:04")
+			var slotKey string
+			if rng == "15m" {
+				slotKey = time.UnixMilli(r.TsMs).UTC().Truncate(time.Minute).Format("15:04")
+			} else if rng == "hour" {
+				slotKey = time.UnixMilli(r.TsMs).UTC().Truncate(5 * time.Minute).Format("15:04")
+			} else {
+				slotKey = time.UnixMilli(r.TsMs).UTC().Truncate(30 * time.Minute).Format("2006-01-02T15:04")
+			}
 			okC, errC, rlC := int64(0), int64(0), int64(0)
 			switch r.StatusCategory {
 			case "rate_limit":
@@ -1039,17 +1546,38 @@ func (s *TelemetryStore) Query(q TelemetryQuery) TelemetrySnapshot {
 			if r.PromptIncludesCache {
 				recCacheDenom = r.InputTokens
 			}
+			uncIn := computeUncachedInput(r.InputTokens, r.CachedTokens, r.PromptIncludesCache)
+			prefIn, prefTTFT := int64(0), int64(0)
+			if r.InputTokens > 0 && r.TTFTMs > 0 {
+				prefIn, prefTTFT = r.InputTokens, r.TTFTMs
+			}
+			decOut, decMs := int64(0), int64(0)
+			if r.DecodeTokPerSec > 0 && !r.IsShortBurst && r.StreamMs >= telemetryMinStreamMsTPS {
+				decOut, decMs = r.OutputTokens+r.ReasoningTokens, r.StreamMs
+			}
+			costU, savU := costForRec(r.ModelID, r.Pool, r.InputTokens, r.OutputTokens, r.CachedTokens, r.ReasoningTokens, r.PromptIncludesCache)
+			if len(priceOverrides) == 0 {
+				costU, savU = r.EstCostUSD, r.CacheSavingsUSD
+				if costU <= 0 && savU <= 0 && (r.Pool == "local" || r.TotalTokens > 0) {
+					costU, savU = computeRecordFinOps(r, nil)
+				}
+			}
 			addToAggs(slotKey, r.ModelID, r.ModelLabel, r.Provider, r.AccountID, r.AccountLabel, r.Pool,
 				r.InputTokens, r.OutputTokens, r.CachedTokens, r.TotalTokens, recCacheDenom, 1, okC, errC, rlC,
-				r.TotalLatencyMs, r.TTFTMs, ttftC, r.TokPerSec, tpsC, effOut, effDur, r.ErrorSnippet, r.TsMs)
+				r.TotalLatencyMs, r.TTFTMs, ttftC, r.TokPerSec, tpsC, effOut, effDur, r.ErrorSnippet, r.TsMs,
+				r.ReasoningTokens, uncIn, prefIn, prefTTFT, decOut, decMs, costU, savU)
 			latSamples = append(latSamples, r.TotalLatencyMs)
+			recordSample(modelSamples, r.ModelID, r.ModelID, r.Pool, r.InputTokens, r.TotalLatencyMs, r.TTFTMs)
+			recordSample(acctSamples, r.AccountID, r.ModelID, r.Pool, r.InputTokens, r.TotalLatencyMs, r.TTFTMs)
 		}
 	} else {
 		type statusSlice struct {
 			inTok, outTok, cacheTok, totTok, cacheDenom, reqCnt, okCnt, errCnt, rlCnt int64
-			latMs, ttftMs, ttftC                                                     int64
-			tpsS                                                                     float64
-			tpsC, tpsO, tpsD                                                         int64
+			latMs, ttftMs, ttftC                                                      int64
+			tpsS                                                                      float64
+			tpsC, tpsO, tpsD                                                          int64
+			reasTok, uncachedIn, prefillIn, prefillTTFT, decodeOut, decodeMs          int64
+			costUSD, cacheSavUSD                                                      float64
 		}
 		extractLegacyStatus := func(b telemetryBucket) (statusSlice, bool) {
 			isOkOnly := b.RequestCount > 0 && b.OKCount == b.RequestCount
@@ -1058,15 +1586,15 @@ func (s *TelemetryStore) Query(q TelemetryQuery) TelemetrySnapshot {
 			switch statusFilter {
 			case "ok", "degraded":
 				if isOkOnly {
-					return statusSlice{b.InputTokens, b.OutputTokens, b.CachedTokens, b.TotalTokens, b.CacheInputDen, b.OKCount, b.OKCount, 0, 0, b.LatencySumMs, b.TTFTSumMs, b.TTFTCount, b.TokPerSecSum, b.TokPerSecCnt, b.TPSOutputTok, b.TPSDurMs}, true
+					return statusSlice{b.InputTokens, b.OutputTokens, b.CachedTokens, b.TotalTokens, b.CacheInputDen, b.OKCount, b.OKCount, 0, 0, b.LatencySumMs, b.TTFTSumMs, b.TTFTCount, b.TokPerSecSum, b.TokPerSecCnt, b.TPSOutputTok, b.TPSDurMs, b.ReasoningTokens, b.UncachedInput, b.PrefillInTok, b.PrefillTTFTMs, b.DecodeOutTok, b.DecodeStreamMs, b.EstCostUSD, b.CacheSavingsUSD}, true
 				}
 			case "error":
 				if isErrOnly {
-					return statusSlice{b.InputTokens, b.OutputTokens, b.CachedTokens, b.TotalTokens, b.CacheInputDen, b.ErrorCount, 0, b.ErrorCount, b.RateLimitCnt, b.LatencySumMs, b.TTFTSumMs, b.TTFTCount, b.TokPerSecSum, b.TokPerSecCnt, b.TPSOutputTok, b.TPSDurMs}, true
+					return statusSlice{b.InputTokens, b.OutputTokens, b.CachedTokens, b.TotalTokens, b.CacheInputDen, b.ErrorCount, 0, b.ErrorCount, b.RateLimitCnt, b.LatencySumMs, b.TTFTSumMs, b.TTFTCount, b.TokPerSecSum, b.TokPerSecCnt, b.TPSOutputTok, b.TPSDurMs, b.ReasoningTokens, b.UncachedInput, b.PrefillInTok, b.PrefillTTFTMs, b.DecodeOutTok, b.DecodeStreamMs, b.EstCostUSD, b.CacheSavingsUSD}, true
 				}
 			case "rate_limit":
 				if isRlOnly {
-					return statusSlice{b.InputTokens, b.OutputTokens, b.CachedTokens, b.TotalTokens, b.CacheInputDen, b.RateLimitCnt, 0, b.RateLimitCnt, b.RateLimitCnt, b.LatencySumMs, b.TTFTSumMs, b.TTFTCount, b.TokPerSecSum, b.TokPerSecCnt, b.TPSOutputTok, b.TPSDurMs}, true
+					return statusSlice{b.InputTokens, b.OutputTokens, b.CachedTokens, b.TotalTokens, b.CacheInputDen, b.RateLimitCnt, 0, b.RateLimitCnt, b.RateLimitCnt, b.LatencySumMs, b.TTFTSumMs, b.TTFTCount, b.TokPerSecSum, b.TokPerSecCnt, b.TPSOutputTok, b.TPSDurMs, b.ReasoningTokens, b.UncachedInput, b.PrefillInTok, b.PrefillTTFTMs, b.DecodeOutTok, b.DecodeStreamMs, b.EstCostUSD, b.CacheSavingsUSD}, true
 				}
 			}
 			return statusSlice{}, false
@@ -1087,7 +1615,7 @@ func (s *TelemetryStore) Query(q TelemetryQuery) TelemetrySnapshot {
 		}
 
 		source := s.hourly
-		if rng == "month" {
+		if rng == "month" || rng == "week" {
 			source = s.daily
 		}
 		for _, b := range source {
@@ -1098,9 +1626,40 @@ func (s *TelemetryStore) Query(q TelemetryQuery) TelemetrySnapshot {
 				continue
 			}
 			if statusFilter == "" {
+				costU, savU := b.EstCostUSD, b.CacheSavingsUSD
+				if len(priceOverrides) > 0 {
+					r := lookupTelemetryModelPrice(b.ModelID, b.Pool, priceOverrides)
+					costU, savU = computeFinOpsWithRate(b.InputTokens, b.OutputTokens, b.CachedTokens, b.ReasoningTokens, b.CacheInputDen <= b.InputTokens && b.CachedTokens > 0, r)
+				} else if costU <= 0 && savU <= 0 && (b.Pool == "local" || b.TotalTokens > 0) {
+					r := lookupTelemetryModelPrice(b.ModelID, b.Pool, nil)
+					costU, savU = computeFinOpsWithRate(b.InputTokens, b.OutputTokens, b.CachedTokens, b.ReasoningTokens, b.CacheInputDen <= b.InputTokens && b.CachedTokens > 0, r)
+				}
 				addToAggs(b.BucketKey, b.ModelID, b.ModelLabel, b.Provider, b.AccountID, b.AccountLabel, b.Pool,
 					b.InputTokens, b.OutputTokens, b.CachedTokens, b.TotalTokens, b.CacheInputDen, b.RequestCount, b.OKCount, b.ErrorCount, b.RateLimitCnt,
-					b.LatencySumMs, b.TTFTSumMs, b.TTFTCount, b.TokPerSecSum, b.TokPerSecCnt, b.TPSOutputTok, b.TPSDurMs, b.LastError, b.LastSeenMs)
+					b.LatencySumMs, b.TTFTSumMs, b.TTFTCount, b.TokPerSecSum, b.TokPerSecCnt, b.TPSOutputTok, b.TPSDurMs, b.LastError, b.LastSeenMs,
+					b.ReasoningTokens, b.UncachedInput, b.PrefillInTok, b.PrefillTTFTMs, b.DecodeOutTok, b.DecodeStreamMs, costU, savU)
+				recordBucketSamples := func(m map[string]*sampleStats, key string, b telemetryBucket) {
+					st := recStats(m, key)
+					st.cnt += b.RequestCount
+					st.inTokSum += b.InputTokens
+					if b.RequestCount > 0 {
+						avgL := b.LatencySumMs / b.RequestCount
+						addCnt := b.RequestCount
+						if addCnt > 64 {
+							addCnt = 64
+						}
+						for k := int64(0); k < addCnt; k++ {
+							st.lats = append(st.lats, avgL)
+						}
+					} else {
+						st.lats = append(st.lats, b.LatencySumMs)
+					}
+					if b.TTFTCount > 0 {
+						st.ttfts = append(st.ttfts, b.TTFTSumMs/b.TTFTCount)
+					}
+				}
+				recordBucketSamples(modelSamples, b.ModelID, b)
+				recordBucketSamples(acctSamples, b.AccountID, b)
 			} else if len(b.StatusStats) > 0 {
 				for _, cat := range statusCats() {
 					st, ok := b.StatusStats[cat]
@@ -1119,19 +1678,42 @@ func (s *TelemetryStore) Query(q TelemetryQuery) TelemetrySnapshot {
 					default:
 						continue
 					}
+					costU, savU := st.EstCostUSD, st.CacheSavingsUSD
+					if len(priceOverrides) > 0 {
+						r := lookupTelemetryModelPrice(b.ModelID, b.Pool, priceOverrides)
+						costU, savU = computeFinOpsWithRate(st.InputTokens, st.OutputTokens, st.CachedTokens, st.ReasoningTokens, false, r)
+					}
 					addToAggs(b.BucketKey, b.ModelID, b.ModelLabel, b.Provider, b.AccountID, b.AccountLabel, b.Pool,
 						st.InputTokens, st.OutputTokens, st.CachedTokens, st.TotalTokens, st.CacheDenom, st.RequestCount, okC, errC, rlC,
-						st.LatencySumMs, st.TTFTSumMs, st.TTFTCount, st.TokPerSecSum, st.TokPerSecCnt, st.TPSOutputTok, st.TPSDurMs, b.LastError, b.LastSeenMs)
+						st.LatencySumMs, st.TTFTSumMs, st.TTFTCount, st.TokPerSecSum, st.TokPerSecCnt, st.TPSOutputTok, st.TPSDurMs, b.LastError, b.LastSeenMs,
+						st.ReasoningTokens, st.UncachedInput, st.PrefillInTok, st.PrefillTTFTMs, st.DecodeOutTok, st.DecodeStreamMs, costU, savU)
 				}
 			} else if sl, ok := extractLegacyStatus(b); ok {
 				addToAggs(b.BucketKey, b.ModelID, b.ModelLabel, b.Provider, b.AccountID, b.AccountLabel, b.Pool,
 					sl.inTok, sl.outTok, sl.cacheTok, sl.totTok, sl.cacheDenom, sl.reqCnt, sl.okCnt, sl.errCnt, sl.rlCnt,
-					sl.latMs, sl.ttftMs, sl.ttftC, sl.tpsS, sl.tpsC, sl.tpsO, sl.tpsD, b.LastError, b.LastSeenMs)
+					sl.latMs, sl.ttftMs, sl.ttftC, sl.tpsS, sl.tpsC, sl.tpsO, sl.tpsD, b.LastError, b.LastSeenMs,
+					sl.reasTok, sl.uncachedIn, sl.prefillIn, sl.prefillTTFT, sl.decodeOut, sl.decodeMs, sl.costUSD, sl.cacheSavUSD)
 			}
 		}
 		for _, r := range s.recent {
 			if r.TsMs >= rangeCutoffMs && matchModel(r.ModelID, r.ModelLabel) && matchAccount(r.AccountID, r.AccountLabel, r.Pool) && matchStatus(r.StatusCategory) {
 				latSamples = append(latSamples, r.TotalLatencyMs)
+				bi := idxCtxBucket(r.InputTokens)
+				ctxHistCounts[bi]++
+				ctxHistToks[bi] += r.InputTokens
+				if r.TTFTMs > 0 {
+					ctxHistTTFT[bi] += r.TTFTMs
+				}
+				if st := recStats(modelSamples, r.ModelID); st != nil {
+					if r.TTFTMs > 0 {
+						st.ttfts = append(st.ttfts, r.TTFTMs)
+					}
+				}
+				if st := recStats(acctSamples, r.AccountID); st != nil {
+					if r.TTFTMs > 0 {
+						st.ttfts = append(st.ttfts, r.TTFTMs)
+					}
+				}
 			}
 		}
 	}
@@ -1162,6 +1744,24 @@ func (s *TelemetryStore) Query(q TelemetryQuery) TelemetrySnapshot {
 		if ta := modelTPSAgg[mid]; ta != nil {
 			mb.TokPerSec = computeWeightedTPS(ta.out, ta.dur, mb.OutputTokens, mLatSum, ta.sum, ta.cnt)
 		}
+		// v2 derived breakdown fields from accumulated rate agg
+		if mra := modelRateAgg[mid]; mra != nil {
+			if mra.inTok > 0 && mra.ttftMs > 0 {
+				mb.PrefillTokPerSec = round1(float64(mra.inTok) / (float64(mra.ttftMs) / 1000.0))
+			}
+			if mra.decOut > 0 && mra.decMs >= telemetryMinStreamMsTPS {
+				mb.DecodeTokPerSec = round1(float64(mra.decOut) / (float64(mra.decMs) / 1000.0))
+			}
+		}
+		if st := modelSamples[mid]; st != nil && st.cnt > 0 {
+			mb.TTFTMs = avgInt64(st.ttfts)
+			if len(st.lats) > 0 {
+				sort.Slice(st.lats, func(i, j int) bool { return st.lats[i] < st.lats[j] })
+				mb.P50Ms = percentileInt64(st.lats, 0.50)
+				mb.P95Ms = percentileInt64(st.lats, 0.95)
+				mb.P99Ms = percentileInt64(st.lats, 0.99)
+			}
+		}
 		if denom := modelCacheDenom[mid]; denom > 0 {
 			hit := round1(float64(mb.CachedTokens) * 100.0 / float64(denom))
 			if hit > 100 {
@@ -1169,15 +1769,26 @@ func (s *TelemetryStore) Query(q TelemetryQuery) TelemetrySnapshot {
 			}
 			mb.CacheHitRate = hit
 		}
-		mb.Status = deriveEntityStatus(mb.RequestCount, mb.ErrorCount, modelRLAgg[mid], mb.AvgLatencyMs)
+		avgIn := int64(0)
+		if mb.RequestCount > 0 {
+			avgIn = mb.InputTokens / mb.RequestCount
+		}
+		mb.Status = deriveEntityStatusV2(mb.RequestCount, mb.ErrorCount, modelRLAgg[mid], mb.AvgLatencyMs, avgIn, sloMode)
 		mb.SeriesTPS = make([]float64, 0, len(seriesOrder))
+		mb.UptimeSlots = make([]int, 0, len(seriesOrder))
 		for _, sk := range seriesOrder {
 			if mt := modelSeriesTPS[mid][sk]; mt != nil {
 				mb.SeriesTPS = append(mb.SeriesTPS, computeWeightedTPS(mt.out, mt.dur, 0, 0, mt.sum, mt.cnt))
 			} else {
 				mb.SeriesTPS = append(mb.SeriesTPS, 0)
 			}
+			var uf *slotUptimeFlag
+			if mm := modelSlotUptime[mid]; mm != nil {
+				uf = mm[sk]
+			}
+			mb.UptimeSlots = append(mb.UptimeSlots, slotUptimeCode(uf))
 		}
+		mb.EfficiencyScore = computeEfficiencyScore(mb.RequestCount, mb.ErrorCount, mb.CacheHitRate, effectiveDecodeTPS(mb.DecodeTokPerSec, mb.TokPerSec), mb.AvgLatencyMs, avgIn, sloMode)
 		models = append(models, *mb)
 	}
 	sort.Slice(models, func(i, j int) bool { return models[i].TotalTokens > models[j].TotalTokens })
@@ -1193,6 +1804,23 @@ func (s *TelemetryStore) Query(q TelemetryQuery) TelemetrySnapshot {
 		if ta := acctTPSAgg[aid]; ta != nil {
 			ab.TokPerSec = computeWeightedTPS(ta.out, ta.dur, ab.OutputTokens, aLatSum, ta.sum, ta.cnt)
 		}
+		if ara := acctRateAgg[aid]; ara != nil {
+			if ara.inTok > 0 && ara.ttftMs > 0 {
+				ab.PrefillTokPerSec = round1(float64(ara.inTok) / (float64(ara.ttftMs) / 1000.0))
+			}
+			if ara.decOut > 0 && ara.decMs >= telemetryMinStreamMsTPS {
+				ab.DecodeTokPerSec = round1(float64(ara.decOut) / (float64(ara.decMs) / 1000.0))
+			}
+		}
+		if st := acctSamples[aid]; st != nil && st.cnt > 0 {
+			ab.TTFTMs = avgInt64(st.ttfts)
+			if len(st.lats) > 0 {
+				sort.Slice(st.lats, func(i, j int) bool { return st.lats[i] < st.lats[j] })
+				ab.P50Ms = percentileInt64(st.lats, 0.50)
+				ab.P95Ms = percentileInt64(st.lats, 0.95)
+				ab.P99Ms = percentileInt64(st.lats, 0.99)
+			}
+		}
 		if denom := acctCacheDenom[aid]; denom > 0 {
 			hit := round1(float64(ab.CachedTokens) * 100.0 / float64(denom))
 			if hit > 100 {
@@ -1200,15 +1828,26 @@ func (s *TelemetryStore) Query(q TelemetryQuery) TelemetrySnapshot {
 			}
 			ab.CacheHitRate = hit
 		}
-		ab.Status = deriveEntityStatus(ab.RequestCount, ab.ErrorCount, ab.RateLimitCount, ab.AvgLatencyMs)
+		avgIn := int64(0)
+		if ab.RequestCount > 0 {
+			avgIn = ab.InputTokens / ab.RequestCount
+		}
+		ab.Status = deriveEntityStatusV2(ab.RequestCount, ab.ErrorCount, ab.RateLimitCount, ab.AvgLatencyMs, avgIn, sloMode)
 		ab.SeriesTPS = make([]float64, 0, len(seriesOrder))
+		ab.UptimeSlots = make([]int, 0, len(seriesOrder))
 		for _, sk := range seriesOrder {
 			if at := acctSeriesTPS[aid][sk]; at != nil {
 				ab.SeriesTPS = append(ab.SeriesTPS, computeWeightedTPS(at.out, at.dur, 0, 0, at.sum, at.cnt))
 			} else {
 				ab.SeriesTPS = append(ab.SeriesTPS, 0)
 			}
+			var uf *slotUptimeFlag
+			if am := acctSlotUptime[aid]; am != nil {
+				uf = am[sk]
+			}
+			ab.UptimeSlots = append(ab.UptimeSlots, slotUptimeCode(uf))
 		}
+		ab.EfficiencyScore = computeEfficiencyScore(ab.RequestCount, ab.ErrorCount, ab.CacheHitRate, effectiveDecodeTPS(ab.DecodeTokPerSec, ab.TokPerSec), ab.AvgLatencyMs, avgIn, sloMode)
 		accounts = append(accounts, *ab)
 	}
 	sort.Slice(accounts, func(i, j int) bool { return accounts[i].TotalTokens > accounts[j].TotalTokens })
@@ -1231,15 +1870,20 @@ func (s *TelemetryStore) Query(q TelemetryQuery) TelemetrySnapshot {
 	// Build 30-day activity heatmap (filtered by model/account/status)
 	dayReqs := make(map[string]int64)
 	dayToks := make(map[string]int64)
+	dayErrs := make(map[string]int64)
+	dayCost := make(map[string]float64)
 	var maxDayReq int64
 	for _, b := range s.daily {
 		if !matchModel(b.ModelID, b.ModelLabel) || !matchAccount(b.AccountID, b.AccountLabel, b.Pool) {
 			continue
 		}
-		var effReq, effTok int64
+		var effReq, effTok, effErr int64
+		var effCost float64
 		if statusFilter == "" {
 			effReq = b.RequestCount
 			effTok = b.TotalTokens
+			effErr = b.ErrorCount
+			effCost = b.EstCostUSD
 		} else if len(b.StatusStats) > 0 {
 			var cats []string
 			switch statusFilter {
@@ -1256,6 +1900,10 @@ func (s *TelemetryStore) Query(q TelemetryQuery) TelemetrySnapshot {
 				if st, ok := b.StatusStats[ck]; ok {
 					effReq += st.RequestCount
 					effTok += st.TotalTokens
+					effCost += st.EstCostUSD
+					if ck == "error" || ck == "rate_limit" {
+						effErr += st.RequestCount
+					}
 				}
 			}
 		} else {
@@ -1265,15 +1913,15 @@ func (s *TelemetryStore) Query(q TelemetryQuery) TelemetrySnapshot {
 			switch statusFilter {
 			case "ok", "degraded":
 				if isOkOnly {
-					effReq, effTok = b.OKCount, b.TotalTokens
+					effReq, effTok, effCost = b.OKCount, b.TotalTokens, b.EstCostUSD
 				}
 			case "error":
 				if isErrOnly {
-					effReq, effTok = b.ErrorCount, b.TotalTokens
+					effReq, effTok, effErr, effCost = b.ErrorCount, b.TotalTokens, b.ErrorCount, b.EstCostUSD
 				}
 			case "rate_limit":
 				if isRlOnly {
-					effReq, effTok = b.RateLimitCnt, b.TotalTokens
+					effReq, effTok, effErr, effCost = b.RateLimitCnt, b.TotalTokens, b.RateLimitCnt, b.EstCostUSD
 				}
 			}
 		}
@@ -1282,6 +1930,8 @@ func (s *TelemetryStore) Query(q TelemetryQuery) TelemetrySnapshot {
 		}
 		dayReqs[b.BucketKey] += effReq
 		dayToks[b.BucketKey] += effTok
+		dayErrs[b.BucketKey] += effErr
+		dayCost[b.BucketKey] = round6(dayCost[b.BucketKey] + effCost)
 		if dayReqs[b.BucketKey] > maxDayReq {
 			maxDayReq = dayReqs[b.BucketKey]
 		}
@@ -1309,26 +1959,34 @@ func (s *TelemetryStore) Query(q TelemetryQuery) TelemetrySnapshot {
 			Date:         dk,
 			RequestCount: rc,
 			TotalTokens:  dayToks[dk],
+			ErrorCount:   dayErrs[dk],
+			EstCostUSD:   dayCost[dk],
 			Level:        lvl,
 		})
 	}
 
 	// Summary KPIs
 	summary := TelemetrySummary{
-		InputTokens:    sumIn,
-		OutputTokens:   sumOut,
-		CachedTokens:   sumCache,
-		TotalTokens:    sumTotal,
-		RequestCount:   sumReq,
-		OKCount:        sumOK,
-		ErrorCount:     sumErr,
-		RateLimitCount: sumRL,
-		SuccessRate:    100,
-		ServiceStatus:  "operational",
+		InputTokens:         sumIn,
+		UncachedInputTokens: sumUncached,
+		OutputTokens:        sumOut,
+		CachedTokens:        sumCache,
+		ReasoningTokens:     sumReas,
+		TotalTokens:         sumTotal,
+		EstCostUSD:          round6(sumCostUSD),
+		CacheSavingsUSD:     round6(sumCacheSavUSD),
+		RequestCount:        sumReq,
+		OKCount:             sumOK,
+		ErrorCount:          sumErr,
+		RateLimitCount:      sumRL,
+		SuccessRate:         100,
+		SLOMode:             sloMode,
+		ServiceStatus:       "operational",
 	}
 	if sumReq > 0 {
 		summary.SuccessRate = round1(float64(sumOK) * 100.0 / float64(sumReq))
 		summary.AvgLatencyMs = latSum / sumReq
+		summary.AvgPromptTokens = sumIn / sumReq
 	}
 	if sumCacheDenom > 0 {
 		hit := round1(float64(sumCache) * 100.0 / float64(sumCacheDenom))
@@ -1340,6 +1998,16 @@ func (s *TelemetryStore) Query(q TelemetryQuery) TelemetrySnapshot {
 	if ttftCnt > 0 {
 		summary.TTFTMs = ttftSum / ttftCnt
 	}
+	if sumPrefillIn > 0 && sumPrefillTTFT > 0 {
+		summary.PrefillTokPerSec = round1(float64(sumPrefillIn) / (float64(sumPrefillTTFT) / 1000.0))
+	}
+	if sumDecodeOut > 0 && sumDecodeMs >= telemetryMinStreamMsTPS {
+		summary.DecodeTokPerSec = round1(float64(sumDecodeOut) / (float64(sumDecodeMs) / 1000.0))
+		summary.ITLMs = round1(float64(sumDecodeMs) / float64(sumDecodeOut))
+	}
+	if summary.PrefillTokPerSec > 0 && sumCache > 0 {
+		summary.PrefillSavedMs = int64(math.Round(float64(sumCache) / summary.PrefillTokPerSec * 1000.0))
+	}
 	summary.TokPerSec = computeWeightedTPS(tpsOutSum, tpsDurSum, sumOut, latSum, tpsSum, tpsCnt)
 	summary.LatencySampleCount = len(latSamples)
 	summary.P95Estimated = false
@@ -1347,11 +2015,115 @@ func (s *TelemetryStore) Query(q TelemetryQuery) TelemetrySnapshot {
 		sort.Slice(latSamples, func(i, j int) bool { return latSamples[i] < latSamples[j] })
 		summary.P50Ms = percentileInt64(latSamples, 0.50)
 		summary.P95Ms = percentileInt64(latSamples, 0.95)
+		summary.P99Ms = percentileInt64(latSamples, 0.99)
 	} else {
 		summary.P50Ms = summary.AvgLatencyMs
 		summary.P95Ms = 0
+		summary.P99Ms = 0
 	}
-	summary.ServiceStatus = deriveEntityStatus(sumReq, sumErr, sumRL, summary.AvgLatencyMs)
+	summary.ServiceStatus = deriveEntityStatusV2(sumReq, sumErr, sumRL, summary.AvgLatencyMs, summary.AvgPromptTokens, sloMode)
+
+	// Context histogram
+	contextHistogram := make([]TelemetryContextBucket, len(ctxHist))
+	for i, b := range ctxHist {
+		b.Count = ctxHistCounts[i]
+		b.Tokens = ctxHistToks[i]
+		if b.Count > 0 {
+			b.AvgTTFTMs = ctxHistTTFT[i] / b.Count
+		}
+		contextHistogram[i] = b
+	}
+
+	// Uptime slots across global series
+	uptimeSlots := make([]int, 0, len(seriesOrder))
+	for _, sk := range seriesOrder {
+		uptimeSlots = append(uptimeSlots, slotUptimeCode(seriesUptime[sk]))
+	}
+
+	// 7x24 punchcard (sparse non-zero cells from hourly buckets)
+	pcMap := make(map[int]TelemetryPunchcardCell)
+	for _, b := range s.hourly {
+		if b.TsMs < rangeCutoffMs {
+			continue
+		}
+		if !matchModel(b.ModelID, b.ModelLabel) || !matchAccount(b.AccountID, b.AccountLabel, b.Pool) {
+			continue
+		}
+		t := time.UnixMilli(b.TsMs).UTC()
+		k := int(t.Weekday())*100 + t.Hour()
+		cell := pcMap[k]
+		cell.Dow = int(t.Weekday())
+		cell.Hour = t.Hour()
+		cell.RequestCount += b.RequestCount
+		cell.TotalTokens += b.TotalTokens
+		cell.RateLimitCnt += b.RateLimitCnt
+		cell.ErrorCount += b.ErrorCount
+		pcMap[k] = cell
+	}
+	punchcard := make([]TelemetryPunchcardCell, 0, len(pcMap))
+	for _, c := range pcMap {
+		punchcard = append(punchcard, c)
+	}
+	sort.Slice(punchcard, func(i, j int) bool {
+		if punchcard[i].Dow != punchcard[j].Dow {
+			return punchcard[i].Dow < punchcard[j].Dow
+		}
+		return punchcard[i].Hour < punchcard[j].Hour
+	})
+
+	// Error taxonomy
+	errTax := TelemetryErrorTaxonomy{RateLimit: sumRL}
+	for _, r := range recent {
+		if r.ErrorKind == "" {
+			continue
+		}
+		switch r.ErrorKind {
+		case "rate_limit":
+		case "server_5xx":
+			errTax.Server5xx++
+		case "auth":
+			errTax.Auth++
+		case "network":
+			errTax.Network++
+		case "client_4xx":
+			errTax.Client4xx++
+		case "aborted":
+			errTax.Aborted++
+		}
+	}
+
+	// Period-over-period delta vs preceding equal window
+	delta := computePeriodDelta(rng, rangeCutoffMs, rangeDurationMs, nowMs, s, matchModel, matchAccount, matchStatus)
+	summary.Delta = delta
+
+	// Adjust period-over-period delta into true percentage changes against current summary.
+	if delta != nil && delta.HasPrev {
+		prevTPS := delta.TokPerSecPct
+		prevLat := delta.LatencyPct
+		prevOut := delta.TokensPct
+		prevCache := delta.CacheHitPct
+		curTPS := effectiveDecodeTPS(summary.DecodeTokPerSec, summary.TokPerSec)
+		if prevTPS > 0 {
+			delta.TokPerSecPct = round1((curTPS - prevTPS) * 100.0 / prevTPS)
+		} else {
+			delta.TokPerSecPct = 0
+		}
+		if prevLat > 0 {
+			delta.LatencyPct = round1((float64(summary.AvgLatencyMs) - prevLat) * 100.0 / prevLat)
+		} else {
+			delta.LatencyPct = 0
+		}
+		curOut := summary.OutputTokens + summary.ReasoningTokens
+		if prevOut > 0 {
+			delta.TokensPct = round1((float64(curOut) - prevOut) * 100.0 / prevOut)
+		} else {
+			delta.TokensPct = 0
+		}
+		delta.CacheHitPct = round1(summary.CacheHitRate - prevCache)
+	}
+
+	// Actionable insights
+	insights := buildTelemetryInsights(summary, models, contextHistogram, s.recent, rangeCutoffMs, matchModel, matchAccount, matchStatus)
 
 	activeStreams := int(s.activeStreams.Load())
 	liveTPS := math.Float64frombits(s.liveTPSBits.Load())
@@ -1374,30 +2146,72 @@ func (s *TelemetryStore) Query(q TelemetryQuery) TelemetrySnapshot {
 			LiveTokPerSec: liveTPS,
 			Status:        liveStatus,
 		},
-		Summary:  summary,
-		Filters:  TelemetryFilters{Models: modelOpts, Accounts: accountOpts},
-		Series:   series,
-		Heatmap:  heatmap,
-		Recent:   recent,
-		Models:   models,
-		Accounts: accounts,
+		Summary:          summary,
+		Filters:          TelemetryFilters{Models: modelOpts, Accounts: accountOpts},
+		Series:           series,
+		Heatmap:          heatmap,
+		ContextHistogram: contextHistogram,
+		Punchcard:        punchcard,
+		ErrorTaxonomy:    errTax,
+		UptimeSlots:      uptimeSlots,
+		Insights:         insights,
+		Recent:           recent,
+		Models:           models,
+		Accounts:         accounts,
 	}
 }
 
 func classifyTelemetryStatus(httpStatus int, latencyMs int64) string {
+	return classifyTelemetryStatusForContext(httpStatus, latencyMs, 0)
+}
+
+func classifyTelemetryStatusForContext(httpStatus int, latencyMs, inputTokens int64) string {
+	out := int64(0)
+	if inputTokens < 0 {
+		out = -inputTokens - 1
+	}
+	return classifyTelemetryStatusForContextWithOutput(httpStatus, latencyMs, inputTokens, out)
+}
+
+func classifyTelemetryStatusForContextWithOutput(httpStatus int, latencyMs, inputTokens, outputTokens int64) string {
 	switch {
 	case httpStatus == 429:
 		return "rate_limit"
 	case httpStatus >= 400 || httpStatus == 0:
 		return "error"
-	case latencyMs >= 8000:
+	case latencyMs >= smartRecordLatThresholdMsForIO(inputTokens, outputTokens):
 		return "degraded"
 	default:
 		return "ok"
 	}
 }
 
+func smartRecordLatThresholdMs(inputTokens int64) int64 {
+	return smartRecordLatThresholdMsForIO(inputTokens, 0)
+}
+
+func smartRecordLatThresholdMsForIO(inputTokens, outputTokens int64) int64 {
+	if inputTokens < 0 {
+		inputTokens = 0
+	}
+	if outputTokens < 0 {
+		outputTokens = 0
+	}
+	return 8000 + inputTokens/40 + outputTokens/10
+}
+
+func smartEntityLatThresholdMs(avgInputTokens int64) int64 {
+	if avgInputTokens < 0 {
+		avgInputTokens = 0
+	}
+	return 8000 + avgInputTokens/35
+}
+
 func deriveEntityStatus(reqCnt, errCnt, rlCnt, avgLatMs int64) string {
+	return deriveEntityStatusV2(reqCnt, errCnt, rlCnt, avgLatMs, 0, "smart")
+}
+
+func deriveEntityStatusV2(reqCnt, errCnt, rlCnt, avgLatMs, avgInputTok int64, sloMode string) string {
 	if reqCnt == 0 {
 		return "operational"
 	}
@@ -1405,10 +2219,320 @@ func deriveEntityStatus(reqCnt, errCnt, rlCnt, avgLatMs int64) string {
 	if errRate >= 0.25 && errCnt > rlCnt {
 		return "error"
 	}
-	if rlCnt > 0 || errRate >= 0.05 || avgLatMs >= 5000 {
+	if rlCnt > 0 || errRate >= 0.05 {
+		return "degraded"
+	}
+	latThresh := smartEntityLatThresholdMs(avgInputTok)
+	if sloMode == "strict" {
+		latThresh = 5000
+	}
+	if avgLatMs >= latThresh {
 		return "degraded"
 	}
 	return "operational"
+}
+
+func classifyErrorKind(status int, statusCategory, snippet string) string {
+	low := strings.ToLower(snippet)
+	switch {
+	case status == 429 || statusCategory == "rate_limit":
+		return "rate_limit"
+	case status == 401 || status == 403:
+		return "auth"
+	case status == 0:
+		return "network"
+	case status >= 500 && status <= 599:
+		if strings.Contains(low, "abort") || strings.Contains(low, "cancel") {
+			return "aborted"
+		}
+		if strings.Contains(low, "network") || strings.Contains(low, "dial") || strings.Contains(low, "tls") || strings.Contains(low, "eof") || strings.Contains(low, "timeout") || strings.Contains(low, "reset") {
+			return "network"
+		}
+		return "server_5xx"
+	case status >= 400 && status < 500:
+		return "client_4xx"
+	default:
+		return ""
+	}
+}
+
+func computeUncachedInput(inputTok, cachedTok int64, promptIncludesCache bool) int64 {
+	if inputTok < 0 {
+		inputTok = 0
+	}
+	if cachedTok < 0 {
+		cachedTok = 0
+	}
+	if promptIncludesCache {
+		if cachedTok >= inputTok {
+			return 0
+		}
+		return inputTok - cachedTok
+	}
+	return inputTok
+}
+
+func lookupTelemetryModelPrice(modelID, pool string, overrides map[string]TelemetryPriceRate) TelemetryPriceRate {
+	if strings.EqualFold(strings.TrimSpace(pool), "local") {
+		return TelemetryPriceRate{}
+	}
+	low := strings.ToLower(strings.TrimSpace(modelID))
+	if len(overrides) > 0 {
+		for k, v := range overrides {
+			if strings.EqualFold(strings.TrimSpace(k), low) {
+				return v
+			}
+		}
+		for k, v := range overrides {
+			kf := strings.ToLower(strings.TrimSpace(k))
+			if kf != "" && strings.Contains(low, kf) {
+				return v
+			}
+		}
+	}
+	switch {
+	case strings.Contains(low, "deepseek") && (strings.Contains(low, "v4") || strings.Contains(low, "flash")):
+		return TelemetryPriceRate{Input: 0.14, CachedInput: 0.035, Output: 0.56, Reasoning: 0.56}
+	case strings.Contains(low, "deepseek"):
+		return TelemetryPriceRate{Input: 0.27, CachedInput: 0.07, Output: 1.10, Reasoning: 1.10}
+	case strings.Contains(low, "flash-lite"):
+		return TelemetryPriceRate{Input: 0.075, CachedInput: 0.019, Output: 0.30, Reasoning: 0.30}
+	case strings.Contains(low, "helium") || strings.Contains(low, "gemini-2.5-pro") || strings.Contains(low, "gemini-3") || strings.Contains(low, "gemini-4") || strings.Contains(low, "-pro"):
+		return TelemetryPriceRate{Input: 1.25, CachedInput: 0.31, Output: 10.00, Reasoning: 10.00}
+	case strings.Contains(low, "gemini"):
+		return TelemetryPriceRate{Input: 0.15, CachedInput: 0.038, Output: 0.60, Reasoning: 0.60}
+	case strings.Contains(low, "opus"):
+		return TelemetryPriceRate{Input: 15.00, CachedInput: 1.50, Output: 75.00, Reasoning: 75.00}
+	case strings.Contains(low, "sonnet"):
+		return TelemetryPriceRate{Input: 3.00, CachedInput: 0.30, Output: 15.00, Reasoning: 15.00}
+	case strings.Contains(low, "haiku"):
+		return TelemetryPriceRate{Input: 0.80, CachedInput: 0.08, Output: 4.00, Reasoning: 4.00}
+	case strings.Contains(low, "gpt-4o-mini") || strings.Contains(low, "o3-mini") || strings.Contains(low, "o4-mini"):
+		return TelemetryPriceRate{Input: 0.15, CachedInput: 0.075, Output: 0.60, Reasoning: 0.60}
+	case strings.Contains(low, "gpt-5") || strings.Contains(low, "gpt-4o"):
+		return TelemetryPriceRate{Input: 2.50, CachedInput: 0.625, Output: 10.00, Reasoning: 10.00}
+	case strings.Contains(low, "grok"):
+		return TelemetryPriceRate{Input: 2.00, CachedInput: 0.50, Output: 10.00, Reasoning: 10.00}
+	case strings.Contains(low, "qwen") || strings.Contains(low, "glm") || strings.Contains(low, "kimi") || strings.Contains(low, "minimax"):
+		return TelemetryPriceRate{Input: 0.30, CachedInput: 0.075, Output: 1.20, Reasoning: 1.20}
+	default:
+		return TelemetryPriceRate{Input: 0.50, CachedInput: 0.125, Output: 2.00, Reasoning: 2.00}
+	}
+}
+
+func computeFinOpsWithRate(inTok, outTok, cacheTok, reasTok int64, promptIncludesCache bool, r TelemetryPriceRate) (float64, float64) {
+	uncached := computeUncachedInput(inTok, cacheTok, promptIncludesCache)
+	cost := (float64(uncached)*r.Input + float64(cacheTok)*r.CachedInput + float64(outTok)*r.Output + float64(reasTok)*r.Reasoning) / 1_000_000.0
+	sav := float64(cacheTok) * math.Max(0, r.Input-r.CachedInput) / 1_000_000.0
+	return round6(cost), round6(sav)
+}
+
+func computeRecordFinOps(rec TelemetryRecord, overrides map[string]TelemetryPriceRate) (float64, float64) {
+	r := lookupTelemetryModelPrice(rec.ModelID, rec.Pool, overrides)
+	return computeFinOpsWithRate(rec.InputTokens, rec.OutputTokens, rec.CachedTokens, rec.ReasoningTokens, rec.PromptIncludesCache, r)
+}
+
+type slotUptimeFlag struct{ ok, deg, err bool }
+
+func slotUptimeCode(f *slotUptimeFlag) int {
+	if f == nil {
+		return 0
+	}
+	if f.err {
+		return 3
+	}
+	if f.deg {
+		return 2
+	}
+	if f.ok {
+		return 1
+	}
+	return 0
+}
+
+func avgInt64(vals []int64) int64 {
+	if len(vals) == 0 {
+		return 0
+	}
+	var sum int64
+	for _, v := range vals {
+		sum += v
+	}
+	return sum / int64(len(vals))
+}
+
+func effectiveDecodeTPS(decode, fallback float64) float64 {
+	if decode > 0 {
+		return decode
+	}
+	return fallback
+}
+
+func computeEfficiencyScore(reqCnt, errCnt int64, cacheHitPct, decodeTPS float64, avgLatMs, avgInputTok int64, sloMode string) int {
+	if reqCnt <= 0 {
+		return 0
+	}
+	successRate := math.Max(0, 100.0-float64(errCnt)*100.0/float64(reqCnt))
+	speedScore := math.Min(100.0, decodeTPS/4.0)
+	latThresh := float64(smartEntityLatThresholdMs(avgInputTok))
+	if sloMode == "strict" {
+		latThresh = 5000
+	}
+	latScore := 100.0
+	if latThresh > 0 {
+		latScore = math.Max(0, 100.0-(float64(avgLatMs)/latThresh)*60.0)
+	}
+	score := successRate*0.40 + math.Min(100, cacheHitPct)*0.25 + speedScore*0.20 + latScore*0.15
+	return int(math.Round(math.Max(0, math.Min(100, score))))
+}
+
+func computePeriodDelta(rng string, cutoffMs, durMs, nowMs int64, s *TelemetryStore, matchModel func(string, string) bool, matchAccount func(string, string, string) bool, matchStatus func(string) bool) *TelemetryPeriodDelta {
+	if durMs <= 0 {
+		return &TelemetryPeriodDelta{}
+	}
+	prevStart := cutoffMs - durMs
+	prevEnd := cutoffMs
+	var req, out, cache, cacheDenom, latSum int64
+	var decodeOut, decodeMs, tpsOut, tpsDur int64
+	switch rng {
+	case "15m", "hour", "6h", "day":
+		for _, b := range s.hourly {
+			if b.TsMs < prevStart || b.TsMs >= prevEnd {
+				continue
+			}
+			if !matchModel(b.ModelID, b.ModelLabel) || !matchAccount(b.AccountID, b.AccountLabel, b.Pool) {
+				continue
+			}
+			if matchStatus != nil && !matchStatus("ok") && !matchStatus("degraded") && !matchStatus("error") && !matchStatus("rate_limit") {
+				continue
+			}
+			req += b.RequestCount
+			out += b.OutputTokens + b.ReasoningTokens
+			cache += b.CachedTokens
+			cacheDenom += b.CacheInputDen
+			latSum += b.LatencySumMs
+			decodeOut += b.DecodeOutTok
+			decodeMs += b.DecodeStreamMs
+			tpsOut += b.TPSOutputTok
+			tpsDur += b.TPSDurMs
+		}
+	default:
+		for _, b := range s.daily {
+			if b.TsMs < prevStart || b.TsMs >= prevEnd {
+				continue
+			}
+			if !matchModel(b.ModelID, b.ModelLabel) || !matchAccount(b.AccountID, b.AccountLabel, b.Pool) {
+				continue
+			}
+			if matchStatus != nil && !matchStatus("ok") && !matchStatus("degraded") && !matchStatus("error") && !matchStatus("rate_limit") {
+				continue
+			}
+			req += b.RequestCount
+			out += b.OutputTokens + b.ReasoningTokens
+			cache += b.CachedTokens
+			cacheDenom += b.CacheInputDen
+			latSum += b.LatencySumMs
+			decodeOut += b.DecodeOutTok
+			decodeMs += b.DecodeStreamMs
+			tpsOut += b.TPSOutputTok
+			tpsDur += b.TPSDurMs
+		}
+	}
+	if req <= 0 {
+		return &TelemetryPeriodDelta{HasPrev: false}
+	}
+	prevTPS := computeWeightedTPS(tpsOut, tpsDur, 0, 0, 0, 0)
+	if prevTPS <= 0 && decodeMs > 0 && decodeOut > 0 {
+		prevTPS = round1(float64(decodeOut) / (float64(decodeMs) / 1000.0))
+	}
+	prevLat := latSum / req
+	var prevCachePct float64
+	if cacheDenom > 0 {
+		prevCachePct = round1(math.Min(100, float64(cache)*100.0/float64(cacheDenom)))
+	}
+	_ = nowMs
+	return &TelemetryPeriodDelta{
+		HasPrev:      true,
+		TokPerSecPct: round1((prevTPS)),
+		LatencyPct:   float64(prevLat),
+		TokensPct:    float64(out),
+		CacheHitPct:  prevCachePct,
+	}
+}
+
+func buildTelemetryInsights(summary TelemetrySummary, models []TelemetryModelBreakdown, ctxHist []TelemetryContextBucket, recent []TelemetryRecord, cutoffMs int64, matchModel func(string, string) bool, matchAccount func(string, string, string) bool, matchStatus func(string) bool) []TelemetryInsight {
+	out := make([]TelemetryInsight, 0, 4)
+	if summary.RequestCount > 0 {
+		for _, m := range models {
+			if m.RequestCount >= 3 && m.AvgLatencyMs > 0 && m.InputTokens/m.RequestCount >= 50_000 && m.CacheHitRate < 5.0 {
+				avgIn := m.InputTokens / m.RequestCount
+				estSaved := float64(m.CachedTokens) + float64(m.RequestCount)*(float64(avgIn)*0.5)
+				r := lookupTelemetryModelPrice(m.ModelID, m.Pool, nil)
+				potUSD := round6(estSaved * math.Max(0, r.Input-r.CachedInput) / 1_000_000.0)
+				out = append(out, TelemetryInsight{
+					Severity: "warn",
+					Code:     "low_cache_large_ctx",
+					Title:    fmt.Sprintf("Low cache hit on %s (%d calls)", m.ModelLabel, m.RequestCount),
+					Detail:   fmt.Sprintf("Avg prompt %s tokens with %.0f%% cache hit. Enabling stable prefix caching could save ~$%.2f.", formatCompactTokens(avgIn), m.CacheHitRate, potUSD),
+				})
+				break
+			}
+		}
+		for _, m := range models {
+			if m.RequestCount >= 3 && m.CacheHitRate >= 50.0 {
+				out = append(out, TelemetryInsight{
+					Severity: "tip",
+					Code:     "high_cache_efficiency",
+					Title:    fmt.Sprintf("%s caching is paying off (%.0f%% hit)", m.ModelLabel, m.CacheHitRate),
+					Detail:   fmt.Sprintf("%d calls saved ~$%.2f and %s cached tokens.", m.RequestCount, m.CacheSavingsUSD, formatCompactTokens(m.CachedTokens)),
+				})
+				break
+			}
+		}
+		if len(ctxHist) >= 5 && ctxHist[3].Count+ctxHist[4].Count >= 3 {
+			big := ctxHist[3].Count + ctxHist[4].Count
+			pct := round1(float64(big) * 100.0 / float64(summary.RequestCount))
+			if pct >= 25.0 {
+				out = append(out, TelemetryInsight{
+					Severity: "tip",
+					Code:     "context_bloat",
+					Title:    "Large context usage detected",
+					Detail:   fmt.Sprintf("%.0f%% of requests exceed 256K prompt tokens — review conversation compaction to protect prefill latency.", pct),
+				})
+			}
+		}
+		if summary.RateLimitCount > 0 {
+			out = append(out, TelemetryInsight{
+				Severity: "warn",
+				Code:     "rate_limits",
+				Title:    fmt.Sprintf("%d rate-limit response(s) recorded", summary.RateLimitCount),
+				Detail:   "Check Status & Failover for cooldown timers and failover switches.",
+			})
+		}
+		if len(out) == 0 && summary.ErrorCount == 0 {
+			out = append(out, TelemetryInsight{
+				Severity: "ok",
+				Code:     "healthy_routes",
+				Title:    "All active routes healthy",
+				Detail:   fmt.Sprintf("%d requests succeeded with zero errors under %s SLO.", summary.RequestCount, summary.SLOMode),
+			})
+		}
+	}
+	return out
+}
+
+func formatCompactTokens(n int64) string {
+	if n >= 1_000_000 {
+		return fmt.Sprintf("%.2fM", float64(n)/1_000_000.0)
+	}
+	if n >= 1_000 {
+		return fmt.Sprintf("%.1fK", float64(n)/1000.0)
+	}
+	return fmt.Sprintf("%d", n)
+}
+
+func round6(v float64) float64 {
+	return math.Round(v*1_000_000) / 1_000_000
 }
 
 func percentileInt64(sorted []int64, p float64) int64 {
@@ -1487,7 +2611,10 @@ func ParseUsageFromJSONPayload(raw []byte) UsageSnapshot {
 	if um == nil {
 		um, _ = root["usageMetadata"].(map[string]any)
 	}
-	if um != nil {
+	if um, _ := target["usageMetadata"].(map[string]any); um != nil || root["usageMetadata"] != nil {
+		if um == nil {
+			um, _ = root["usageMetadata"].(map[string]any)
+		}
 		inTok, _ := asInt(um["promptTokenCount"])
 		outTok, _ := asInt(um["candidatesTokenCount"])
 		caTok, _ := asInt(um["cachedContentTokenCount"])
@@ -1699,17 +2826,121 @@ func ExtractModelFromRequestJSON(body []byte) string {
 	return ""
 }
 
+// httpTraceTiming captures optional phase timings via net/http/httptrace for BYOK requests.
+type httpTraceTiming struct {
+	mu        sync.Mutex
+	start     time.Time
+	connGot   time.Time
+	tlsDone   time.Time
+	wroteReq  time.Time
+	firstByte time.Time
+}
+
+type httpTraceTimingKey struct{}
+
+func newHTTPTraceTiming() *httpTraceTiming {
+	return &httpTraceTiming{start: time.Now()}
+}
+
+func withTraceTiming(ctx context.Context, t *httpTraceTiming) context.Context {
+	if t == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, httpTraceTimingKey{}, t)
+}
+
+func traceTimingFromContext(ctx context.Context) *httpTraceTiming {
+	if ctx == nil {
+		return nil
+	}
+	t, _ := ctx.Value(httpTraceTimingKey{}).(*httpTraceTiming)
+	return t
+}
+
+func (t *httpTraceTiming) clientTrace() *httptrace.ClientTrace {
+	if t == nil {
+		return nil
+	}
+	return &httptrace.ClientTrace{
+		GotConn: func(_ httptrace.GotConnInfo) {
+			t.mu.Lock()
+			if t.connGot.IsZero() {
+				t.connGot = time.Now()
+			}
+			t.mu.Unlock()
+		},
+		TLSHandshakeDone: func(_ tls.ConnectionState, _ error) {
+			t.mu.Lock()
+			if t.tlsDone.IsZero() {
+				t.tlsDone = time.Now()
+			}
+			t.mu.Unlock()
+		},
+		WroteRequest: func(_ httptrace.WroteRequestInfo) {
+			t.mu.Lock()
+			if t.wroteReq.IsZero() {
+				t.wroteReq = time.Now()
+			}
+			t.mu.Unlock()
+		},
+		GotFirstResponseByte: func() {
+			t.mu.Lock()
+			if t.firstByte.IsZero() {
+				t.firstByte = time.Now()
+			}
+			t.mu.Unlock()
+		},
+	}
+}
+
+func (t *httpTraceTiming) dnsAuthMs() int64 {
+	if t == nil {
+		return 0
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	conn := t.connGot
+	if t.tlsDone.After(conn) {
+		conn = t.tlsDone
+	}
+	if conn.IsZero() || t.start.IsZero() || !conn.After(t.start) {
+		return 0
+	}
+	return conn.Sub(t.start).Milliseconds()
+}
+
+func (t *httpTraceTiming) uploadQueueMs() int64 {
+	if t == nil {
+		return 0
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	conn := t.connGot
+	if t.tlsDone.After(conn) {
+		conn = t.tlsDone
+	}
+	if conn.IsZero() || t.wroteReq.IsZero() || !t.wroteReq.After(conn) {
+		return 0
+	}
+	return t.wroteReq.Sub(conn).Milliseconds()
+}
+
 // telemetryCaptureWriter transparently observes HTTP status, TTFT, streaming bytes,
 // and Gemini usageMetadata without altering the response sent to clients.
 type telemetryCaptureWriter struct {
 	http.ResponseWriter
-	store      *TelemetryStore
-	start      time.Time
-	firstToken time.Time
-	status     int
-	wroteHead  bool
-	isStream   bool
-	endStream  func()
+	store         *TelemetryStore
+	start         time.Time
+	firstToken    time.Time
+	firstThinking time.Time
+	firstVisible  time.Time
+	finishReason  string
+	dnsAuthMs     int64
+	uploadQueueMs int64
+	status        int
+	wroteHead     bool
+	isStream      bool
+	endStream     func()
 	lineBuf       []byte
 	jsonBuf       []byte
 	streamedChars int64
@@ -1770,24 +3001,39 @@ func (tw *telemetryCaptureWriter) observeBytes(p []byte) {
 	}
 	if tw.isStream {
 		tw.lineBuf = append(tw.lineBuf, p...)
+		consumed := 0
 		for {
-			idx := bytes.IndexByte(tw.lineBuf, '\n')
+			idx := bytes.IndexByte(tw.lineBuf[consumed:], '\n')
 			if idx < 0 {
-				if len(tw.lineBuf) > 128*1024 {
-					tw.lineBuf = tw.lineBuf[len(tw.lineBuf)-32*1024:]
-				}
 				break
 			}
-			line := tw.lineBuf[:idx]
-			tw.lineBuf = tw.lineBuf[idx+1:]
-			if ch := sseLineTokenCharCount(line); ch > 0 {
-				tw.streamedChars += ch
+			line := tw.lineBuf[consumed : consumed+idx]
+			consumed += idx + 1
+			info := parseSSELineTelemetry(line)
+			if info.chars > 0 {
+				tw.streamedChars += info.chars
 			}
-			if tw.firstToken.IsZero() && sseLineHasTokenContent(line) {
-				tw.firstToken = time.Now()
+			nowChunk := time.Now()
+			if info.hasThink && tw.firstThinking.IsZero() {
+				tw.firstThinking = nowChunk
+				if tw.firstToken.IsZero() {
+					tw.firstToken = nowChunk
+				}
 			}
-			if u, ok := ExtractUsageFromSSELine(line); ok {
-				tw.mergeUsage(u)
+			if info.hasVis && tw.firstVisible.IsZero() {
+				tw.firstVisible = nowChunk
+				if tw.firstToken.IsZero() {
+					tw.firstToken = nowChunk
+				}
+			}
+			if info.finishReason != "" {
+				tw.finishReason = info.finishReason
+			}
+			if tw.firstToken.IsZero() && info.hasTokenContent {
+				tw.firstToken = nowChunk
+			}
+			if info.usageOK {
+				tw.mergeUsage(info.usage)
 			}
 			if tw.store != nil && !tw.firstToken.IsZero() {
 				elapsed := time.Since(tw.firstToken)
@@ -1805,6 +3051,17 @@ func (tw *telemetryCaptureWriter) observeBytes(p []byte) {
 					}
 				}
 			}
+		}
+		if consumed > 0 {
+			if consumed >= len(tw.lineBuf) {
+				tw.lineBuf = tw.lineBuf[:0]
+			} else {
+				n := copy(tw.lineBuf, tw.lineBuf[consumed:])
+				tw.lineBuf = tw.lineBuf[:n]
+			}
+		}
+		if len(tw.lineBuf) > 128*1024 {
+			tw.lineBuf = tw.lineBuf[len(tw.lineBuf)-32*1024:]
 		}
 	} else if len(tw.jsonBuf) < telemetryMaxJSONBytes {
 		rem := telemetryMaxJSONBytes - len(tw.jsonBuf)
@@ -1899,9 +3156,313 @@ func (tw *telemetryCaptureWriter) finalize(rec TelemetryRecord) {
 	rec.TTFTMs = ttftMs
 	rec.StreamMs = streamMs
 	rec.TotalLatencyMs = totalMs
+	if !tw.firstThinking.IsZero() {
+		var thinkingMs int64
+		if !tw.firstVisible.IsZero() && tw.firstVisible.After(tw.firstThinking) {
+			thinkingMs = tw.firstVisible.Sub(tw.firstThinking).Milliseconds()
+		} else if tw.usage.ReasoningTokens > 0 && tw.usage.OutputTokens == 0 && streamMs > 0 {
+			thinkingMs = streamMs
+		}
+		if thinkingMs < 0 {
+			thinkingMs = 0
+		}
+		if streamMs > 0 && thinkingMs > streamMs {
+			thinkingMs = streamMs
+		}
+		rec.ThinkingMs = thinkingMs
+	}
+	if rec.FinishReason == "" && tw.finishReason != "" {
+		rec.FinishReason = tw.finishReason
+	}
+	if rec.DNSAuthMs == 0 && tw.dnsAuthMs > 0 {
+		rec.DNSAuthMs = tw.dnsAuthMs
+	}
+	if rec.UploadQueueMs == 0 && tw.uploadQueueMs > 0 {
+		rec.UploadQueueMs = tw.uploadQueueMs
+	}
 	if rec.ErrorSnippet == "" && len(tw.errBuf) > 0 && rec.Status >= 400 {
 		rec.ErrorSnippet = strings.TrimSpace(string(tw.errBuf))
 	}
 	tw.store.Record(rec)
 }
 
+type sseTelemetryInfo struct {
+	chars           int64
+	hasThink        bool
+	hasVis          bool
+	finishReason    string
+	hasTokenContent bool
+	usage           UsageSnapshot
+	usageOK         bool
+}
+
+func parseSSELineTelemetry(line []byte) sseTelemetryInfo {
+	var info sseTelemetryInfo
+	trimmed := bytes.TrimSpace(line)
+	if !bytes.HasPrefix(trimmed, []byte("data:")) {
+		return info
+	}
+	payload := bytes.TrimSpace(trimmed[5:])
+	if len(payload) == 0 || bytes.Equal(payload, []byte("[DONE]")) {
+		return info
+	}
+	var root map[string]any
+	if err := json.Unmarshal(payload, &root); err != nil || root == nil {
+		return info
+	}
+	target := root
+	if resp, ok := root["response"].(map[string]any); ok && resp != nil {
+		target = resp
+	}
+	if mv, ok := target["modelVersion"].(string); ok && mv != "" {
+		info.usage.ModelVersion = mv
+	} else if mv, ok := target["model"].(string); ok && mv != "" {
+		info.usage.ModelVersion = mv
+	} else if mv, ok := root["model"].(string); ok && mv != "" {
+		info.usage.ModelVersion = mv
+	}
+	um, _ := target["usageMetadata"].(map[string]any)
+	if um == nil {
+		um, _ = root["usageMetadata"].(map[string]any)
+	}
+	if um != nil {
+		inTok, _ := asInt(um["promptTokenCount"])
+		outTok, _ := asInt(um["candidatesTokenCount"])
+		caTok, _ := asInt(um["cachedContentTokenCount"])
+		totTok, _ := asInt(um["totalTokenCount"])
+		thTok, _ := asInt(um["thoughtsTokenCount"])
+		info.usage.InputTokens = int64(inTok)
+		info.usage.OutputTokens = int64(outTok)
+		info.usage.CachedTokens = int64(caTok)
+		info.usage.TotalTokens = int64(totTok)
+		info.usage.ReasoningTokens = int64(thTok)
+		info.usage.PromptIncludesCache = true
+		if info.usage.TotalTokens <= 0 && (info.usage.InputTokens > 0 || info.usage.OutputTokens > 0) {
+			info.usage.TotalTokens = info.usage.InputTokens + info.usage.OutputTokens
+		}
+		if info.usage.InputTokens > 0 || info.usage.OutputTokens > 0 || info.usage.CachedTokens > 0 || info.usage.TotalTokens > 0 || info.usage.ModelVersion != "" {
+			info.usageOK = true
+		}
+	} else if usage, _ := target["usage"].(map[string]any); usage != nil {
+		_, hasPromptTokens := usage["prompt_tokens"]
+		inTok, _ := asInt(usage["prompt_tokens"])
+		if inTok == 0 {
+			inTok, _ = asInt(usage["input_tokens"])
+		}
+		outTok, _ := asInt(usage["completion_tokens"])
+		if outTok == 0 {
+			outTok, _ = asInt(usage["output_tokens"])
+		}
+		caTok := ccExtractCachedTokens(usage)
+		reasTok, _ := asInt(usage["reasoning_tokens"])
+		if reasTok == 0 {
+			if details, ok := usage["completion_tokens_details"].(map[string]any); ok && details != nil {
+				reasTok, _ = asInt(details["reasoning_tokens"])
+			}
+		}
+		if reasTok == 0 {
+			reasTok = ccExtractReasoningTokens(usage)
+		}
+		totTok, _ := asInt(usage["total_tokens"])
+		info.usage.InputTokens = int64(inTok)
+		info.usage.OutputTokens = int64(outTok)
+		info.usage.CachedTokens = int64(caTok)
+		info.usage.TotalTokens = int64(totTok)
+		info.usage.ReasoningTokens = int64(reasTok)
+		info.usage.PromptIncludesCache = hasPromptTokens
+		if info.usage.TotalTokens <= 0 && (info.usage.InputTokens > 0 || info.usage.OutputTokens > 0) {
+			info.usage.TotalTokens = info.usage.InputTokens + info.usage.OutputTokens
+		}
+		if info.usage.InputTokens > 0 || info.usage.OutputTokens > 0 || info.usage.CachedTokens > 0 || info.usage.TotalTokens > 0 || info.usage.ModelVersion != "" {
+			info.usageOK = true
+		}
+	}
+	if cands, ok := target["candidates"].([]any); ok {
+		for _, item := range cands {
+			c, _ := item.(map[string]any)
+			if c == nil {
+				continue
+			}
+			if fr, ok := c["finishReason"].(string); ok && fr != "" {
+				info.finishReason = fr
+				info.hasTokenContent = true
+			}
+			content, _ := c["content"].(map[string]any)
+			parts, _ := content["parts"].([]any)
+			if len(parts) > 0 {
+				info.hasTokenContent = true
+			}
+			for _, pi := range parts {
+				pm, _ := pi.(map[string]any)
+				if pm == nil {
+					continue
+				}
+				isThought, _ := pm["thought"].(bool)
+				if isThought {
+					info.hasThink = true
+				}
+				if s, _ := pm["text"].(string); len(s) > 0 {
+					info.chars += int64(len([]rune(s)))
+					if !isThought {
+						info.hasVis = true
+					}
+				}
+				if _, ok := pm["functionCall"].(map[string]any); ok {
+					info.hasVis = true
+				}
+			}
+		}
+	}
+	if choices, ok := root["choices"].([]any); ok {
+		for _, item := range choices {
+			ch, _ := item.(map[string]any)
+			if ch == nil {
+				continue
+			}
+			if fr, ok := ch["finish_reason"].(string); ok && fr != "" {
+				info.finishReason = fr
+				info.hasTokenContent = true
+			}
+			delta, _ := ch["delta"].(map[string]any)
+			if delta != nil {
+				if s, _ := delta["reasoning_content"].(string); len(s) > 0 {
+					info.hasThink = true
+					info.chars += int64(len([]rune(s)))
+				}
+				if s, _ := delta["reasoning"].(string); len(s) > 0 {
+					info.hasThink = true
+					info.chars += int64(len([]rune(s)))
+				}
+				if s, _ := delta["content"].(string); len(s) > 0 {
+					info.hasVis = true
+					info.hasTokenContent = true
+					info.chars += int64(len([]rune(s)))
+				}
+				if tc, ok := delta["tool_calls"].([]any); ok && len(tc) > 0 {
+					info.hasVis = true
+					info.hasTokenContent = true
+				}
+			}
+		}
+	}
+	if t, _ := root["type"].(string); t == "content_block_delta" || t == "message_delta" {
+		d, _ := root["delta"].(map[string]any)
+		if d == nil {
+			d, _ = target["delta"].(map[string]any)
+		}
+		if d != nil {
+			if s, _ := d["stop_reason"].(string); s != "" {
+				info.finishReason = s
+			}
+			dt, _ := d["type"].(string)
+			switch dt {
+			case "thinking_delta":
+				info.hasThink = true
+				if s, _ := d["thinking"].(string); len(s) > 0 {
+					info.chars += int64(len([]rune(s)))
+				}
+			case "text_delta", "input_json_delta":
+				info.hasVis = true
+				if s, _ := d["text"].(string); len(s) > 0 {
+					info.chars += int64(len([]rune(s)))
+				}
+			}
+		}
+	}
+	return info
+}
+
+// inspectSSEChunk detects thinking vs visible output streaming chunks and finish reasons
+// across Gemini, OpenAI, and Anthropic SSE formats.
+func inspectSSEChunk(line []byte) (hasThinking, hasVisible bool, finishReason string) {
+	trimmed := bytes.TrimSpace(line)
+	if !bytes.HasPrefix(trimmed, []byte("data:")) {
+		return false, false, ""
+	}
+	payload := bytes.TrimSpace(trimmed[5:])
+	if len(payload) == 0 || bytes.Equal(payload, []byte("[DONE]")) {
+		return false, false, ""
+	}
+	var root map[string]any
+	if err := json.Unmarshal(payload, &root); err != nil {
+		return false, false, ""
+	}
+	target := root
+	if resp, ok := root["response"].(map[string]any); ok && resp != nil {
+		target = resp
+	}
+	if cands, ok := target["candidates"].([]any); ok {
+		for _, item := range cands {
+			c, _ := item.(map[string]any)
+			if c == nil {
+				continue
+			}
+			if fr, ok := c["finishReason"].(string); ok && fr != "" {
+				finishReason = fr
+			}
+			content, _ := c["content"].(map[string]any)
+			parts, _ := content["parts"].([]any)
+			for _, pi := range parts {
+				pm, _ := pi.(map[string]any)
+				if pm == nil {
+					continue
+				}
+				if thought, _ := pm["thought"].(bool); thought {
+					hasThinking = true
+					continue
+				}
+				if s, _ := pm["text"].(string); len(s) > 0 {
+					hasVisible = true
+				}
+				if _, ok := pm["functionCall"].(map[string]any); ok {
+					hasVisible = true
+				}
+			}
+		}
+	}
+	if choices, ok := root["choices"].([]any); ok {
+		for _, item := range choices {
+			ch, _ := item.(map[string]any)
+			if ch == nil {
+				continue
+			}
+			if fr, ok := ch["finish_reason"].(string); ok && fr != "" {
+				finishReason = fr
+			}
+			delta, _ := ch["delta"].(map[string]any)
+			if delta != nil {
+				if s, _ := delta["reasoning_content"].(string); len(s) > 0 {
+					hasThinking = true
+				}
+				if s, _ := delta["reasoning"].(string); len(s) > 0 {
+					hasThinking = true
+				}
+				if s, _ := delta["content"].(string); len(s) > 0 {
+					hasVisible = true
+				}
+				if tc, ok := delta["tool_calls"].([]any); ok && len(tc) > 0 {
+					hasVisible = true
+				}
+			}
+		}
+	}
+	if t, _ := root["type"].(string); t == "content_block_delta" || t == "message_delta" {
+		d, _ := root["delta"].(map[string]any)
+		if d == nil {
+			d, _ = target["delta"].(map[string]any)
+		}
+		if d != nil {
+			if s, _ := d["stop_reason"].(string); s != "" {
+				finishReason = s
+			}
+			dt, _ := d["type"].(string)
+			switch dt {
+			case "thinking_delta":
+				hasThinking = true
+			case "text_delta", "input_json_delta":
+				hasVisible = true
+			}
+		}
+	}
+	return hasThinking, hasVisible, finishReason
+}

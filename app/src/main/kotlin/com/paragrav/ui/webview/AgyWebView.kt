@@ -4,6 +4,8 @@ import android.content.Context
 import android.view.ActionMode
 import android.view.MotionEvent
 import android.view.View
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
 import android.webkit.WebView
 import com.paragrav.bridge.AndroidBridge
 import com.paragrav.ui.touch.TouchHapticsPrefs
@@ -26,6 +28,12 @@ open class AgyWebView(
         overScrollMode = View.OVER_SCROLL_ALWAYS
         isScrollbarFadingEnabled = true
         isHapticFeedbackEnabled = TouchHapticsPrefs.isEnabled(context)
+        ImagePasteHelper.installIfSupported(this, bridge)
+    }
+
+    override fun onCreateInputConnection(outAttrs: EditorInfo?): InputConnection? {
+        val base = super.onCreateInputConnection(outAttrs) ?: return null
+        return ImagePasteHelper.wrapInputConnection(outAttrs, base, context, this, bridge)
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {

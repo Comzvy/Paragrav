@@ -43,6 +43,7 @@ import com.paragrav.ui.lifecycle.BackNavigator
 import com.paragrav.ui.touch.TouchHapticsPrefs
 import com.paragrav.ui.touch.TouchMotionHelper
 import com.paragrav.ui.webview.AgyWebChromeClient
+import com.paragrav.ui.webview.AgyWebView
 import com.paragrav.ui.webview.PopupWindowHandler
 import com.paragrav.ui.webview.WebSettingsFactory
 import com.paragrav.util.ViewParams
@@ -1496,7 +1497,7 @@ class RemoteSessionHost(
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun createNativeRemoteWebView(relayPort: Int): WebView {
-        val wv = WebView(activity)
+        val wv: WebView = AgyWebView(activity, null)
         // Do NOT call wv.clearCache(true): WebView disk cache is process-global and clearing it
         // evicts MainActivity's local IDE assets; RemoteRelayServer already sends Cache-Control: no-store.
         WebSettingsFactory.configure(wv)
